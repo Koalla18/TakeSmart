@@ -27,7 +27,12 @@ _PRICE_CONFIRMATION = re.compile(
     r"(?:сверху\s+(?:нич[её](?:го)?|ничо)|без\s+(?:скрытых\s+)?доплат))\b", re.I,
 )
 _LISTING_ITEM_REFERENCE = re.compile(r"\b(?:из (?:объявления|объявы)|по (?:этому|данному) объявлению|"
-                                     r"(?:то[тй]?|та|ту|те),?\s+что (?:в (?:объявлении|объяве)|на фото))\b", re.I)
+                                     r"(?:то[тй]?|та|ту|те),?\s+что (?:в (?:объявлении|объяве)|на фото)|"
+                                     r"котор\w*\s+(?:тут\s+|здесь\s+)?в объяв(?:лении|е))\b", re.I)
+_POINTS_AT_PRODUCT = re.compile(r"\b(?:эту модель|этот товар|этот|эту)\b", re.I)
+_ADD_PRODUCT = re.compile(r"\s+(?:и\s+(?:(?:ещ[её]|плюс)\s+)?|плюс\s+|заодно\s+)|[,;\n]+\s*", re.I)
+_OWN_TRADE_DETAIL = re.compile(r"\b(?:у (?:мо(?:его|ей)|айфона)|насч[её]т \d{2}|по \d{2}|мо(?:й|его) (?:айфон\w*|телефон\w*)|"
+                               r"сдаваем\w*|на обмен)\b", re.I)
 _AD_PRICE_REFERENCE = re.compile(r"\b(?:цен\w*|сумм\w*|стоимост\w*)\s+(?:в объяв(?:лении|е)|из объяв(?:ления|ы)|на авито)\b", re.I)
 _NON_PRODUCT_AMOUNT = re.compile(
     r"\b(?:цен[ауые]|стоимост\w*)\s+доставк\w*\b|"
@@ -47,11 +52,15 @@ _TRADE_SEPARATOR = re.compile(
     r"(?:сдать|сдавать|сдаю|сдам|примете|принимаете|возьм[её]те|обмен|трейд[\s-]*ин\w*|trade[\s-]*in|"
     r"сколько\s+(?:дадите|за мой)|цен[ауые]|поч[её]м|сколько\s+стоит|гаранти\w*|достав\w*|"
     r"купить|оплат\w*|(?:по\s+)?картой|кредит)\b|"
+    r"(?:а\s+|и\s+)?(?:(?:свой|мой|мою|свою)\s+)?(?:айфон\w*|iphone|самсунг\w*|samsung|телефон\w*)\b"
+    r"[^,?!.;\n]{0,72}\b(?:сдать|сдам|сдавать не буду|примете|возьм[её]те)\b|"
+    r"(?!\d+\s*(?:гб|тб|gb|tb)\b|(?:128|256|512|1024|2048|4096)\b)"
     r"[^,?!.;\n]{1,70}\s+(?:поч[её]м|сколько\s+стоит|есть\s+в\s+наличии|"
     r"примете|принимаете|возьм[её]те)\b)", re.I,
 )
 _TRADE_TOPIC_START = re.compile(
-    r"^(?:(?:а|и|можно|могу|ли|я|вам|вы|хочу|хотел[аи]?\s+бы|еще|ещё|есть|подскажите|скажите|пожалуйста)\W+)*"
+    r"^(?:(?:нет|а|и|можно|могу|ли|я|вам|вы|хочу|хотел[аи]?\s+бы|еще|ещё|есть|подскажите|скажите|пожалуйста)\W+)*"
+    r"(?:в\s+(?=(?:trade|трейд)))?"
     r"(?:сдать|сдам|примете|принимаете|возьм[её]те|выкуп\w*|обмен\w*|трейд[\s-]*ин\w*|trade[\s-]*in|"
     r"сколько\s+(?:дадите|за мо[йеё]))\b", re.I,
 )
@@ -71,13 +80,15 @@ _TRADE_CALLBACK = re.compile(
     r"\b(?:мо(?:й|им|его|ему)\s+(?:(?:trade[\s-]*in|трейд[\s-]*ин)\w*|телефон\w*|айфон\w*)|"
     r"(?:сколько\s+(?:дадите\s+)?за|что\s+(?:там\s+)?с)\s+мо(?:й|им|его)|"
     r"(?:за|с)\s+мо(?:й|им|его)\s+(?:сколько|что|(?:trade[\s-]*in|трейд[\s-]*ин)\w*)|"
-    r"мой\s+во\s+сколько\s+оцените)\b", re.I,
+    r"мой\s+во\s+сколько\s+оцените|доплат\w*\s+с моим)\b", re.I,
 )
 _TRADE_CONDITION = re.compile(
-    r"\b(?:(?:акб|аккумулятор\w*|батаре\w*)\s*\d{1,3}\s*%|(?:экран|дисплей|корпус|акб|аккумулятор)"
-    r"\s+(?:(?:не\s+)?меняли|родн\w*|замен[её]н\w*)\b|без\s+(?:ремонт\w*|царапин\w*)\b)", re.I,
+    r"\b(?:(?:акб|аккум\w*|батаре\w*)\s*[:—-]?\s*(?:100|[1-9]?\d)\b|"
+    r"(?:100|[1-9]?\d)\s*%?\s*(?:акб|аккум\w*|батаре\w*)\b|"
+    r"(?:экран|дисплей|корпус|стекло|акб|аккумулятор)\s+(?:(?:не\s+)?меняли|родн\w*|замен[её]н\w*)\b|"
+    r"родн\w*\s+(?:экран|стекло|дисплей)\b|без\s+(?:ремонт\w*|царапин\w*)\b|\bв идеале\b)", re.I,
 )
-_TRADE_DIFFERENCE = re.compile(r"\b(?:сколько|скок[ао]?)\s+(?:будет\s+)?доплат\w*\b", re.I)
+_TRADE_DIFFERENCE = re.compile(r"\b(?:(?:сколько|скок[ао]?)\s+(?:будет\s+)?доплат\w*|доплат\w*\s+с моим)\b", re.I)
 _OWN_CAPACITY = re.compile(r"(?:а\s+)?мой\s+(?:на\s+)?(?P<size>\d+(?:\s*(?:гб|тб|gb|tb))?)"
                            r"(?:[, ]+(?:а\s+)?не\s+\d+(?:\s*(?:гб|тб|gb|tb))?)?[.?!]*", re.I)
 _OWN_DEVICE = re.compile(r"\b(?:у меня|мой|моя|мо[её]|свой|могу сдать)\b", re.IGNORECASE)
@@ -111,7 +122,7 @@ _VARIANT_FILLER = re.compile(
     r"\b(?:а|и|да не|да|мне|вам|у|вас|нужен|нужна|нужно|нужны|надо|хочу|хотел|хотела|"
     r"бы|можно|есть|имеется|бывает|в|на|цвет|цвете|цвета|вариант|памяти|только|пожалуйста|подскажите|"
     r"наверное|наверно|пожалуй|лучше|думаю|взять|давайте|скорее всего|все таки|тогда|обратно|"
-    r"ой|тот же|такой же|та же|но|главное)\b"
+    r"ой|тот же|такой же|та же|но|главное|именно)\b"
 )
 _AVAILABILITY_TURN = re.compile(
     r"(?:(?:а|подскажите|пожалуйста) )*"
@@ -302,14 +313,25 @@ class QuoteRequest:
     variant_choice: bool = False
     clarification: str | None = None
     confirmation: bool = False
+    followup: str | None = None
 
 
-def separate_trade_in(pending: str) -> tuple[str, str]:
+def separate_trade_in(pending: str, history: list[tuple[str, str]] | None = None) -> tuple[str, str]:
     """Separate the buyer's old device without dropping the remaining purchase questions."""
+    retail, trade = _explicit_trade_in(pending)
+    if history and (describes_trade_condition(retail) or _OWN_TRADE_DETAIL.search(retail)
+                    or trade_memory_answer(retail, history)):
+        retail, followup = _split_trade_followup(retail, history)
+        if followup:
+            trade = "\n".join(filter(None, (trade, followup)))
+    return retail, trade
+
+
+def _explicit_trade_in(pending: str) -> tuple[str, str]:
     if not (_BARE_TRADE_IN.search(pending) or _TRADE_IN_AMOUNT.search(pending)
             or _TRADE_CALLBACK.search(pending) or _NO_TRADE_DEVICE.search(pending)):
         return pending, ""
-    purchase, trade = [], []
+    purchase, exchange = [], []
     for part in _TRADE_SEPARATOR.split(pending):
         part = part.strip()
         if not part:
@@ -323,8 +345,8 @@ def separate_trade_in(pending: str) -> tuple[str, str]:
                 or (_TRADE_CALLBACK.search(part) and _TRADE_CONTEXT.search(part))
             )
         )
-        (trade if trade_topic else purchase).append(part)
-    return ("\n".join(purchase), "\n".join(trade)) if trade else (pending, "")
+        (exchange if trade_topic else purchase).append(part)
+    return ("\n".join(purchase), "\n".join(exchange)) if exchange else (pending, "")
 
 
 def retail_part(pending: str) -> str:
@@ -333,6 +355,32 @@ def retail_part(pending: str) -> str:
 
 def refers_to_listing(pending: str) -> bool:
     return bool(_LISTING_ITEM_REFERENCE.search(pending) or _AD_PRICE_REFERENCE.search(pending))
+
+
+def purchase_clauses(pending: str) -> list[str]:
+    """Only fan out when the buyer actually names or points at separate products."""
+    if not can_resolve_from_words(pending) or not (
+        asks_for_product_options(pending) or _PRICE_WORD.search(pending) or _HOW_MUCH.search(pending)
+        or re.search(r"\b(?:взять|купить|возьму|заберу|беру|заброниру\w*)\b", pending, re.I)
+    ):
+        return []
+    clauses = [part.strip() for part in _ADD_PRODUCT.split(pending) if part.strip()]
+    products = [part for part in clauses if mentions_product(part) or refers_to_listing(part) or _POINTS_AT_PRODUCT.search(part)]
+    return products if len(products) > 1 else []
+
+
+def points_at_product(pending: str) -> bool:
+    return bool(_POINTS_AT_PRODUCT.search(pending))
+
+
+def refers_to_listing_family(pending: str, listing: ProductQuery) -> bool:
+    brand = product_words(listing.brand or "")
+    parts = product_words(listing.model or "").removeprefix(f"{brand} ").split()
+    if not parts:
+        return False
+    wording = product_words(_CAPACITY.sub(" ", _memory_text(pending)))
+    return bool(parts[0] in wording.split() and not re.search(r"\d", wording)
+                and (_POINTS_AT_PRODUCT.search(pending) or len(wording.split()) <= 4))
 
 
 def asks_availability(pending: str) -> bool:
@@ -433,6 +481,8 @@ def trade_in_followup(history: list[tuple[str, str]]) -> bool:
     """Recognize a reply giving the old device after the store asked about an exchange."""
     for author, message in reversed(history[-10:]):
         if author == "client":
+            if _NO_TRADE_DEVICE.search(message):
+                return False
             if retail_part(message) == message and not _TRADE_CONTEXT.search(message) and _PRICE_WORD.search(message):
                 return False
             if _TRADE_CONTEXT.search(message) and not re.search(r"\bбез\s+(?:trade|трейд|обмена)", message, re.I):
@@ -444,28 +494,76 @@ def trade_in_followup(history: list[tuple[str, str]]) -> bool:
     return False
 
 
+def _last_trade_offer(history: list[tuple[str, str]]) -> tuple[int, ProductQuery] | None:
+    for index, (author, message) in reversed(list(enumerate(history))[-30:]):
+        if author != "client":
+            continue
+        if _NO_TRADE_DEVICE.search(message):
+            return None
+        _, trade = _explicit_trade_in(message)
+        if trade or (_OWN_DEVICE.search(message) and trade_in_followup(history[:index])):
+            if (named := _named_phone(trade or message))[0]:
+                return index, query_from_words(*named)
+    return None
+
+
+def booking_needs_trade_quote(pending: str, history: list[tuple[str, str]]) -> bool:
+    if re.search(r"\bбез\s+(?:trade[\s-]*in|трейд[\s-]*ин\w*|обмена)\b", pending, re.I) or _NO_TRADE_DEVICE.search(pending):
+        return False
+    return bool(asks_trade_in(pending) or _last_trade_offer(history))
+
+
+def trade_memory_answer(pending: str, history: list[tuple[str, str]]) -> bool:
+    if not re.fullmatch(r"(?:на\s+)?(?:128|256|512|1024)(?:\s*гб)?[.!?]?", pending.strip(), re.I):
+        return False
+    latest = next((text for author, text in reversed(history) if author in ("bot", "staff")), "")
+    return bool(re.search(r"\b(?:памят\w*|гигабайт\w*)\b", latest, re.I)
+                and re.search(r"(?:сдаваем|в вашем|у вашего|по .{0,24}трейд|для оценки напишите)", latest, re.I))
+
+
+def _split_trade_followup(pending: str, history: list[tuple[str, str]]) -> tuple[str, str]:
+    previous = _last_trade_offer(history)
+    if not previous or _NO_TRADE_DEVICE.search(pending):
+        return pending, ""
+    if trade_memory_answer(pending, history):
+        return "", pending
+    _, device = previous
+    remaining, details = [], []
+    for part in re.split(r"(?<=[?!.;])\s+|\n+|(?:,\s*|\s+и\s+)(?=(?:а\s+)?(?:у моего|насч[её]т \d{2}|по \d{2})\b)",
+                         pending, flags=re.I):
+        numbered = re.search(r"\b(?:насч[её]т|по)\s+(\d{2})\b", part, re.I)
+        other_model = numbered and not re.search(rf"(?<!\d){numbered[1]}(?!\d)", device.model or "")
+        named, _ = _named_phone(part)
+        if named and (named.brand, named.model) != (device.brand, device.model):
+            other_model = True
+        detail = describes_trade_condition(part) or re.search(r"\b(?:у (?:моего|айфона)|мой)\b.*\b(?:128|256|512|1024)\b", part, re.I)
+        clearly_old = _OWN_TRADE_DETAIL.search(part) or _OWN_DEVICE.search(part)
+        standalone = not (mentions_product(part) or refers_to_listing(part) or
+                          _PRICE_WORD.search(part) or _HOW_MUCH.search(part) or _PRODUCT_INTEREST.search(part))
+        (details if detail and not other_model and (clearly_old or standalone) else remaining).append(part.strip())
+    return ("\n".join(filter(None, remaining)), "\n".join(filter(None, details))) if details else (pending, "")
+
+
 def trade_in_phone(history: list[tuple[str, str]], pending: str) -> ProductQuery | None:
-    _, trade = separate_trade_in(pending)
+    _, trade = separate_trade_in(pending, history)
     separate = bool(trade)
     offer = trade or pending
     if _NO_TRADE_DEVICE.search(offer):
         return None
-    if contextual_trade_in(pending) and not _named_phone(offer)[0]:
-        for index, (author, message) in reversed(list(enumerate(history))[-16:]):
-            if author != "client":
-                continue
-            if _NO_TRADE_DEVICE.search(message):
-                break
-            _, old_trade = separate_trade_in(message)
-            if old_trade or (_OWN_DEVICE.search(message) and trade_in_followup(history[:index])):
-                old, wording = _named_phone(old_trade or message)
-                if old:
-                    phone = query_from_words(old, wording)
-                    correction = next((match for who, text in reversed([*history[index + 1:], ("client", pending)])
-                                       if who == "client" and (match := _OWN_CAPACITY.fullmatch(text.strip()))), None)
-                    if correction and (size := _CAPACITY.fullmatch(correction["size"])):
-                        phone.attributes = _with_capacity(phone.attributes, *_capacity(size))
-                    return phone
+    if (trade or contextual_trade_in(pending)) and not _named_phone(offer)[0]:
+        previous = _last_trade_offer(history)
+        if previous:
+            index, phone = previous
+            for offset, (who, text) in reversed(list(enumerate([*history[index + 1:], ("client", pending)], index + 1))):
+                if who != "client":
+                    continue
+                if correction := _OWN_CAPACITY.fullmatch(text.strip()):
+                    if size := _CAPACITY.fullmatch(correction["size"]):
+                        return phone.model_copy(update={"attributes": _with_capacity(phone.attributes, *_capacity(size))})
+                _, details = separate_trade_in(text, history[:offset])
+                if details and (sizes := _options(details, phone.brand)[1]) and len(sizes) == 1:
+                    return phone.model_copy(update={"attributes": _with_capacity(phone.attributes, *sizes[0])})
+            return phone
     if not separate and (_PRICE_WORD.search(offer) or _HOW_MUCH.search(offer) or _BUY_DEVICE.search(offer)):
         if not (_OWN_DEVICE.search(offer) or _OFFER_DEVICE.search(offer)):
             return None
@@ -482,16 +580,20 @@ def trade_in_phone(history: list[tuple[str, str]], pending: str) -> ProductQuery
     phone = query_from_words(named, remainder)
     if "storage_gb" in phone.attributes:
         return phone
-    for index, (author, message) in reversed(list(enumerate(history))[-10:]):
+    for index, (author, message) in reversed(list(enumerate(history))[-30:]):
         if author != "client":
             continue
+        if _NO_TRADE_DEVICE.search(message):
+            break
         _, old_trade = separate_trade_in(message)
         old = old_trade or message
         if not old_trade and not (_TRADE_CONTEXT.search(message) or _OWN_DEVICE.search(message)
                   or (not _PRICE_WORD.search(message) and trade_in_followup(history[:index]))):
             continue
         previous, remainder = _named_phone(old)
-        if previous and previous.model == named.model:
+        if previous and previous.model != named.model:
+            break
+        if previous:
             prior = query_from_words(previous, remainder)
             if "storage_gb" in prior.attributes:
                 return phone.model_copy(update={"attributes": {**prior.attributes, **phone.attributes}})
@@ -676,6 +778,9 @@ def quoted_subject(search: list[dict]) -> dict:
 def price_request(ctx: ChatContext, pending: str, import_colors: ImportColors | None = None, *,
                   product_options: bool = False) -> QuoteRequest | None:
     purchase = retail_part(pending)
+    narrowing = re.fullmatch(r".+\bне (?:надо|нужно|беру)[, ]+только\s+(.+)", purchase.strip(), re.I)
+    if narrowing:
+        purchase = f"нужен {narrowing[1]}"
     # In an explicit correction the rejected value must never become a search option.
     correction = re.fullmatch(r"(?:нет[, ]+)?не\s+(.+?)[, ]+а\s+(.+)", purchase.strip(), re.I)
     if correction:
@@ -688,7 +793,7 @@ def price_request(ctx: ChatContext, pending: str, import_colors: ImportColors | 
             purchase = after
     subject, discussed = conversation_subject(ctx, import_colors)
     listing = listing_query(ctx.item_title, import_colors)
-    anchored_listing = listing if refers_to_listing(purchase) else None
+    anchored_listing = listing if listing and (refers_to_listing(purchase) or refers_to_listing_family(purchase, listing)) else None
     named, remainder = _named_phone(
         purchase, iphone_context=any(
             reference and model_key(reference.model or "").startswith("iphone ") for reference in (subject, listing)
@@ -697,7 +802,8 @@ def price_request(ctx: ChatContext, pending: str, import_colors: ImportColors | 
     payment = "transfer" if _TRANSFER.search(pending) else "card" if _CARD.search(pending) else None
     cash_limit = cash_budget(purchase)
     options = (ctx.quoted_subject or {}).get("options")
-    if selected := console_option(options or [], purchase):
+    console_options = [option for option in options or [] if option.get("category") == "console"]
+    if selected := console_option(console_options, purchase):
         return QuoteRequest([selected], payment, variant_choice=True)
     if options and (ordinal := _ORDINAL_OPTION.fullmatch(normalize(purchase))):
         word = ordinal[1]
@@ -749,7 +855,8 @@ def price_request(ctx: ChatContext, pending: str, import_colors: ImportColors | 
         or _short_variant_choice(purchase, capacities, colors, import_colors)
     )) or bool(named and asks_for_product_options(purchase))
     changed_options = bool(extra or capacities or colors)
-    wants_price = explicit or variant_choice or product_options or cash_limit or _CASH_FOLLOWUP.fullmatch(short_turn) or (follow_up and changed_options) or (
+    listing_request = bool(anchored_listing and (asks_for_product_options(purchase) or changed_options))
+    wants_price = explicit or variant_choice or listing_request or product_options or cash_limit or _CASH_FOLLOWUP.fullmatch(short_turn) or (follow_up and changed_options) or (
         payment == "card" and (_CARD_FOLLOWUP.fullmatch(pending) or _CREDIT.search(pending) or _INSTALLMENTS.search(pending))
     )
     trade_in = asks_trade_in(pending)
@@ -1093,15 +1200,19 @@ def asks_trade_difference(pending: str) -> bool:
 def trade_condition_history(history: list[tuple[str, str]], pending: str) -> str:
     """Only collect the buyer's condition reports back to the latest trade-in device."""
     reports = [pending]
-    for author, text in reversed(history[-16:]):
+    offered, _ = _named_phone(pending)
+    for index, (author, text) in reversed(list(enumerate(history))[-30:]):
         if author != "client" or text == pending:
             continue
         if _NO_TRADE_DEVICE.search(text):
             break
-        _, trade = separate_trade_in(text)
+        _, trade = separate_trade_in(text, history[:index])
+        previous, _ = _named_phone(trade or text)
+        if offered and previous and previous.model != offered.model and (trade or _OWN_DEVICE.search(text)):
+            break
         if describes_trade_condition(trade or text) and (trade or contextual_trade_in(text)):
             reports.append(trade or text)
-        if _named_phone(trade or text)[0] and (trade or _OWN_DEVICE.search(text)):
+        if previous and (trade or _OWN_DEVICE.search(text)):
             break
     return "\n".join(reversed(reports))
 

@@ -7,7 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.app.core.avito_bot_engine import ChatContext, is_closing_message, parse_llm_answer, wants_cancel
 from src.app.core.avito_quotes import (
-    asks_trade_in, basket_categories, payment_only, pickup_plan, price_request, reserve_on_day_of_pickup,
+    asks_trade_in, basket_categories, booking_needs_trade_quote, payment_only, pickup_plan, price_request, reserve_on_day_of_pickup,
     separate_trade_in, trade_in_only, trade_in_phone, transfer_reply,
 )
 from src.app.core.avito_routine import (
@@ -225,6 +225,7 @@ def test_declined_trade_in_does_not_send_the_old_phone_to_catalog_search():
 
 @pytest.mark.parametrize("message", [
     "24 и 1 тб", "24/1ТБ", "24 гб ОЗУ и 1 ТБ", "24 оперативки и терабайт", "24 плюс 1024",
+    "именно чёрный 24/1 тб",
 ])
 def test_laptop_memory_is_understood_in_short_followups(message):
     ctx = ChatContext(item_title="MacBook Pro 14 M5")
@@ -232,3 +233,27 @@ def test_laptop_memory_is_understood_in_short_followups(message):
     assert query.model == "MacBook Pro 14 M5"
     assert query.attributes["ram_gb"] == 24
     assert query.attributes["storage_gb"] == 1024
+
+
+def test_laptop_ram_survives_separating_payment_and_trade_in_topics():
+    ctx = ChatContext(item_title="MacBook Pro 14 M5")
+    message = "макбук из объявы 24 и 1 тб черный почем налом и картой? свой айфон 14 128 примете в трейдин?"
+    quote = price_request(ctx, message)
+    (query,) = quote.queries
+    assert query.attributes["ram_gb"] == 24
+    assert query.attributes["storage_gb"] == 1024
+    assert quote.payment == "card" and quote.trade_in
+    assert trade_in_phone([], message).attributes["storage_gb"] == 128
+
+
+def test_exchange_memory_does_not_leak_after_replacement_or_withdrawal():
+    history = [("client", "хочу сдать айфон 14 256"), ("bot", "Уточните состояние iPhone 14.")]
+    history += [("client", "нет, в трейд-ин будет iPhone 13 128"), ("bot", "Уточните состояние iPhone 13.")]
+    offered = trade_in_phone(history, "батарея 97, стекло родное")
+    assert offered.model == "iPhone 13"
+    assert offered.attributes["storage_gb"] == 128
+    assert booking_needs_trade_quote("Оформляйте", history)
+    assert not booking_needs_trade_quote("Оформляйте без трейд-ина", history)
+    history.append(("client", "сдавать не буду"))
+    assert trade_in_phone(history, "батарея 97, стекло родное") is None
+    assert not booking_needs_trade_quote("Оформляйте", history)

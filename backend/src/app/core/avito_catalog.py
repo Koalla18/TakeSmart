@@ -395,7 +395,8 @@ def console_edition(text: str) -> set[str]:
 def console_option(options: list[dict], pending: str) -> ProductQuery | None:
     if not options or not all(option.get("category") == "console" for option in options):
         return None
-    if not _CONSOLE_CHOICE.fullmatch(product_words(pending)):
+    words = _CONSOLE_NAME.sub(" ", product_words(pending))
+    if not _CONSOLE_CHOICE.fullmatch(" ".join(words.split())):
         return None
     requested = console_edition(pending)
     matching = [option for option in options if requested.issubset(console_edition(option.get("model") or ""))]
@@ -408,8 +409,11 @@ def console_option(options: list[dict], pending: str) -> ProductQuery | None:
 
 
 def console_family_request(model: str, pending: str) -> str | None:
-    if _CONSOLE_NAME.search(product_words(model)) and _CONSOLE_CHOICE.fullmatch(product_words(pending)):
-        return f"PlayStation 5 {pending}"
+    words = product_words(pending)
+    named = _CONSOLE_NAME.search(words)
+    choice = " ".join(_CONSOLE_NAME.sub(" ", words).split())
+    if (named or _CONSOLE_NAME.search(product_words(model))) and _CONSOLE_CHOICE.fullmatch(choice):
+        return f"PlayStation 5 {choice}"
     return None
 
 

@@ -808,6 +808,18 @@ Google Pixel 11 Pro XL 12/256 ГБ Obsidian — 82 990 ₽
             return response, message.text
 
         with patch.object(bot, "llm_call", new=AsyncMock(side_effect=AssertionError("known turns should not depend on a model"))):
+            condensed = await preview_reply(PreviewInput(
+                text="макбук из объявы 24 и 1 тб черный почем налом и картой? свой айфон 14 128 примете в трейдин?",
+                **fields,
+            ))
+            self.assertEqual(condensed.action, "reply")
+            self.assertEqual(condensed.search[0]["query"]["attributes"]["ram_gb"], 24)
+            condensed_text = condensed.messages[0].text
+            self.assertIn("194 990 ₽", condensed_text)
+            self.assertIn("226 188 ₽", condensed_text)
+            self.assertIn("iPhone 14 на 128 ГБ", condensed_text)
+            self.assertNotIn("16/1 ТБ", condensed_text)
+
             first, answer = await turn(original)
             self.assertEqual(first.source, "catalog")
             for expected in ("есть в наличии", "MacBook Pro 14 M5", "картой", "16%", "12 месяцев",
@@ -911,6 +923,15 @@ Google Pixel 11 Pro XL 12/256 ГБ Obsidian — 82 990 ₽
             self.assertIsNone(tomorrow.order)
             self.assertIn("Напишите, пожалуйста, в день визита", tomorrow.messages[0].text)
 
+            exchange_in_progress = await preview_reply(PreviewInput(
+                text="Забронируйте оба, самовывоз. Иванов Иван, +79990000001",
+                item_title=mac,
+                history=[*history, {"author": "client", "text": "Сдам мой iPhone 14 128 в трейд-ин"},
+                         {"author": "bot", "text": "Для оценки iPhone 14 уточните состояние устройства."}],
+            ))
+            self.assertIsNone(exchange_in_progress.order)
+            self.assertIn("сумму с обменом подтвердим перед оформлением", exchange_in_progress.messages[0].text)
+
             result, reply = await turn("Да, пожалуйста, забронируйте оба")
             self.assertIsNone(result.order)
             self.assertIn("Для брони обоих товаров", reply)
@@ -1012,6 +1033,59 @@ Google Pixel 11 Pro XL 12/256 ГБ Obsidian — 82 990 ₽
             await turn("в Норильск отправите?", ("СДЭК",))
             await turn("а сколько ехать будет?", ("срок",), ("99 000 ₽",))
             await turn("если я напишу «беру», уже забронируешь?", ("имя", "телефон"), ("оформлена",))
+
+    async def test_listing_console_trade_and_delivery_stay_independent_across_turns(self):
+        title = "Google Pixel 11 Pro XL, 12/256 ГБ, SIM + eSIM"
+        await self.save(AvitoBotConfig(
+            enabled=True, llm_provider="deepseek", llm_api_key="unused-test-key",
+            price_list="Google Pixel 11 Pro XL 12/256 ГБ Obsidian — 82 990 ₽\n"
+                       "PlayStation 5 Slim Digital 825 ГБ — 76 990 ₽\n"
+                       "PlayStation 5 Slim Disk CFI-2115A 1 ТБ — 78 990 ₽\n"
+                       "iPhone 17 512 ГБ Sage SIM + eSIM — 89 500 ₽\n"
+                       "iPhone 14 128 ГБ Blue SIM + eSIM — 48 990 ₽",
+            knowledge="ДОСТАВКА\nВ другие регионы — только СДЭК по полной оплате.",
+        ))
+        history = []
+
+        async def turn(text, included, excluded=()):
+            result = await preview_reply(PreviewInput(text=text, history=history, item_title=title))
+            answer = "\n".join(message.text for message in result.messages)
+            self.assertEqual(result.action, "reply", (text, result.reason))
+            self.assertIsNone(result.order)
+            for phrase in included:
+                self.assertIn(phrase, answer, text)
+            for phrase in excluded:
+                self.assertNotIn(phrase, answer, text)
+            history.extend([{"author": "client", "text": text},
+                            *[{"author": "bot", **message.model_dump()} for message in result.messages]])
+            return result
+
+        with patch.object(bot, "llm_call", new=AsyncMock(side_effect=AssertionError("known turn called LLM"))):
+            await turn("здарова - хочу взять эту модель и еще Плейстейшн и еще сдать в трейд ин свой айфон 14 и доставку в Казань",
+                       ("Google Pixel", "82 990 ₽", "PlayStation", "76 990 ₽", "iPhone 14", "состояние", "СДЭК"),
+                       ("48 990 ₽",))
+            await turn("хорошо, я же хочу еще этот Гугл пиксель который тут в объявлении.\n\n"
+                       "насчет 14 - он в идеале 99 аккум и родное стекло",
+                       ("82 990 ₽", "Состояние iPhone 14 учёл", "сколько памяти"),
+                       ("аксессуар", "76 990 ₽", "48 990 ₽"))
+            await turn("128", ("iPhone 14 на 128 ГБ", "до 15 000 ₽", "осмотра"), ("Pixel", "PlayStation"))
+            await turn("а плойку с дисководом", ("Slim Disk", "78 990 ₽"), ("Digital", "14 на 128"))
+            await turn("оба отправите вместе?", ("СДЭК", "одной посылкой", "пункт"), ("оформлена", "Куда"))
+
+            history.clear()
+            await turn("Почем этот Pixel и PS5 Slim Digital? И мой айфон 14 примете?",
+                       ("82 990 ₽", "76 990 ₽", "iPhone 14"), ("78 990 ₽", "48 990 ₽"))
+            await turn("у айфона 128, на аккуме 99%, стекло родное. А Pixel чёрный",
+                       ("82 990 ₽", "чёрный", "iPhone 14 на 128 ГБ"), ("аксессуар", "48 990 ₽"))
+            await turn("а доплата с моим какая?", ("Доплата", "iPhone 14 на 128 ГБ", "после осмотра"), ("48 990 ₽",))
+
+            history.clear()
+            await turn("пиксель из объявы и ещё айфон 17 на 512, а свой айфон 14 128 могу сдать?",
+                       ("82 990 ₽", "iPhone 17 512 ГБ", "89 500 ₽", "iPhone 14 на 128 ГБ"), ("48 990 ₽",))
+            await turn("сдавать не буду", ("без трейд-ина",), ("48 990 ₽",))
+            await turn("возьму этот и плейстейшн, айфон 14 сдавать не буду",
+                       ("82 990 ₽", "PlayStation"), ("iPhone 14", "состояние"))
+            await turn("плойку не надо, только пиксель", ("82 990 ₽",), ("PlayStation",))
 
     async def test_trade_condition_is_attached_only_to_the_device_being_offered(self):
         await self.save(AvitoBotConfig(enabled=True, price_list=PRICE))

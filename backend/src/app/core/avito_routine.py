@@ -134,6 +134,10 @@ def requires_staff(text: str, configured_topics: str) -> bool:
 
 
 def clarification_for(pending: str, subject: str | None = None) -> str:
+    if re.search(r"\b(?:сколько|поч[её]м|цен[ауы])\b", pending, re.I) and re.search(
+        r"\bзащитн\w*\s+стекл\w*\b", pending, re.I
+    ):
+        return "Цену защитного стекла по текущему прайсу пока не могу подтвердить."
     if re.search(r"\b(?:чехол\w*|стекло)\b", pending, re.I):
         return (f"Вам нужен аксессуар для {subject} или для другой модели?" if subject
                 else "Для какой модели вы подбираете аксессуар?")
@@ -312,6 +316,10 @@ def shop_answers(pending: str, knowledge: str, history: list[tuple[str, str]]) -
         policy = regional if out_of_town else local if _LOCAL.search(location) else ""
         if policy:
             answers.extend(_statements([policy]))
+            if re.search(r"\b(?:оба|обе|обоих|обеих|дв[ае]\s+товара)\b", part, re.I) and re.search(
+                r"\b(?:вместе|одн\w*\s+посылк\w*)\b", part, re.I
+            ):
+                answers.append("Можно ли отправить оба товара одной посылкой, уточним по комплектациям и пункту выдачи.")
             if not (_ADDRESS_FRAGMENT.search(part) and _ADDRESS_NUMBER.search(part)):
                 next_question = ("Подскажите, пожалуйста, какой пункт выдачи СДЭК вам удобен?"
                                  if out_of_town else "Подскажите, пожалуйста, адрес доставки.")
