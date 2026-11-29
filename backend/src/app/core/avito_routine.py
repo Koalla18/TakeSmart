@@ -41,9 +41,10 @@ _RESERVE_CONSENT = re.compile(
     r"да\s+(?:оформим|бронируем|забронируйте|отложите)|(?:хочу|давайте|прошу)\s+(?:оформить|забронировать|отложить))\b"
 )
 _NO_RESERVE = re.compile(
-    r"\b(?:не\s+(?:беру|забираю|буду брать|хочу|бронируйте|оформляйте|откладывайте)|"
+    r"\b(?:не\s+(?:беру|забираю|буду брать|хочу|бронируй(?:те)?|оформляй(?:те)?|откладывай(?:те)?)|"
     r"(?:пока\s+)?не\s+(?:надо|нужно)\s+(?:оформлять|брон\w*)|передумал\w*)\b"
 )
+_CONDITIONAL_BOOKING = re.compile(r"\b(?:если (?:я |мы |бы )|допустим|например|пока думаю|что будет)\b")
 _RESERVE_QUESTION = re.compile(
     r"\b(?:напишите|укажите|подскажите|пришлите)\b[^.!?\n]{0,125}\b(?:фио|телефон\w*|имя)\b", re.I,
 )
@@ -58,6 +59,10 @@ _WARRANTY_TERMS = re.compile(r"\b(?:гаранти\w*|гарантийн\w*)\b",
 _TERM = re.compile(r"\b\d+\s*(?:месяц\w*|дн(?:ей|я)|год\w*|лет)\b", re.I)
 _DELIVERY_REQUEST = re.compile(r"\b(?:достав\w*|отправ\w*|курьер\w*|привез\w*|сдэк)\b", re.I)
 _DELIVERY_PRICE = re.compile(r"\b(?:сколько|поч[её]м|стоимост\w*|цен[ауы])\b", re.I)
+_TRANSIT_TIME = re.compile(
+    r"\b(?:сколько|скок[ао]?)\s+(?:(?:будет|надо|примерно)\s+)?(?:ждать|ехат[ьъ]|дней|по времени)|"
+    r"\bкогда\s+(?:приедет|доставят|привезут)\b", re.I,
+)
 _NON_DELIVERY_PRICE = re.compile(
     r"\b(?:по\s*ч[её]м|сколько\s+за|цена\s+(?:устройства|товара|на\s+)|финальн\w*\s+цен\w*)\b", re.I,
 )
@@ -73,7 +78,7 @@ _REGION_POLICY = re.compile(r"^(?:в другие регионы|в регион
 _MOSCOW_POLICY = re.compile(r"^(?:по москве|доставка по москве)\b", re.I)
 _SELF_PICKUP_POLICY = re.compile(r"^самовывоз\b", re.I)
 _ACTION_TEXT = re.compile(r"^(?:попроси|рассчитай|скажи|уточни|назови|пришли|передай|сообщи)\b", re.I)
-_ACKNOWLEDGEMENT = re.compile(r"(?:ок|оке[йи]|понял[аи]?|ясно|принято|понятно)")
+_ACKNOWLEDGEMENT = re.compile(r"(?:ну |ага )?(?:ок|оке[йи]|понял[аи]?|ясно|принято|понятно)")
 
 
 def unverified_prize_reply(pending: str, history: list[tuple[str, str]]) -> str | None:
@@ -128,7 +133,15 @@ def requires_staff(text: str, configured_topics: str) -> bool:
     return any(keyword_matches(topic, normalized) for topic in re.split(r"[,;\n]", configured_topics) if topic.strip())
 
 
-def clarification_for(pending: str) -> str:
+def clarification_for(pending: str, subject: str | None = None) -> str:
+    if re.search(r"\b(?:чехол\w*|стекло)\b", pending, re.I):
+        return (f"Вам нужен аксессуар для {subject} или для другой модели?" if subject
+                else "Для какой модели вы подбираете аксессуар?")
+    if re.search(r"\b(?:ремонт\w*|замени\w*|замен[ау])\b", pending, re.I):
+        return (f"Вы спрашиваете о стоимости ремонта {subject}?" if subject
+                else "Подскажите, пожалуйста, для какой модели нужна стоимость ремонта?")
+    if subject and re.search(r"\b(?:этот или тот|не понял[аи]? какой|какой именно)\b", normalize(pending)):
+        return f"Мы смотрели {subject}. Подскажите, какой вариант уточнить — можно назвать цвет, память или цену из списка."
     if _DELIVERY_REQUEST.search(pending):
         return "Подскажите, пожалуйста, в какой город нужна доставка?"
     if _WARRANTY.search(pending):
@@ -138,11 +151,45 @@ def clarification_for(pending: str) -> str:
     return "Подскажите, пожалуйста, что именно хотите уточнить?"
 
 
+def _agrees_to_book(text: str) -> bool:
+    return bool(_RESERVE_CONSENT.search(text) and not (_CONDITIONAL_BOOKING.search(text) or _NO_RESERVE.search(text)))
+
+
+def declines_booking(text: str) -> bool:
+    return bool(re.search(r"\b(?:не (?:бронируй\w*|оформляй\w*|откладывай\w*)|"
+                          r"(?:брон\w*|оформлять|откладывать) (?:пока )?не (?:надо|нужно))\b", normalize(text)))
+
+
+def booking_question_reply(pending: str, order_status: str | None, cancelable: bool) -> str | None:
+    words = normalize(pending)
+    if not re.search(r"\b(?:брон\w*|заброн\w*|заказ\w*|заявк\w*)\b", words):
+        return None
+    tokens = set(words.split())
+    if "отменить" in tokens and tokens & {"можно", "как"} and tokens <= {
+        "а", "если", "я", "потом", "передумаю", "бронь", "заказ", "заявку", "можно", "ли",
+        "будет", "как", "отменить", "его", "ее",
+    }:
+        if cancelable or not order_status:
+            return "Да, бронь можно отменить. Для этого напишите в этот чат." + (
+                " Ваша заявка пока действует." if cancelable else " Сейчас в этом диалоге нет оформленной брони.")
+        if order_status == "cancelled":
+            return "Ваша заявка уже отменена."
+        return "По текущей заявке отмену нужно уточнить у менеджера."
+    if _CONDITIONAL_BOOKING.search(words) and re.search(r"\b(?:напишу|скажу)\b", words) and "беру" in words:
+        return "Чтобы оформить бронь, нужно выбрать конкретный товар и указать имя, телефон и время самовывоза."
+    if not order_status and "не" in tokens and tokens <= {
+        "я", "пока", "просто", "только", "смотрю", "спрашиваю", "бронить", "бронировать",
+        "не", "надо", "нужно", "бронируй", "бронируйте",
+    }:
+        return "Хорошо. Если захотите отложить товар, напишите."
+    return None
+
+
 def booking_consent(pending: str, history: list[tuple[str, str]]) -> bool:
     normalized = normalize(pending)
     if _NO_RESERVE.search(normalized):
         return False
-    if _RESERVE_CONSENT.search(normalized):
+    if _agrees_to_book(normalized):
         return True
     latest_staff_text = next((message for author, message in reversed(history) if author in ("bot", "staff")), "")
     accepts_new_price = bool(_ACCEPT_PRICE.fullmatch(normalized) and _UPDATED_PRICE_QUESTION.search(
@@ -159,7 +206,7 @@ def booking_consent(pending: str, history: list[tuple[str, str]]) -> bool:
             previous = normalize(message)
             if _NO_RESERVE.search(previous):
                 return False
-            if _RESERVE_CONSENT.search(previous):
+            if _agrees_to_book(previous):
                 return awaiting_contact or accepts_new_price
     return False
 
@@ -228,12 +275,29 @@ def shop_answers(pending: str, knowledge: str, history: list[tuple[str, str]]) -
         part = part.strip()
         if not part:
             continue
+        if re.fullmatch(r"не (?:сколько стоит|про цену|про стоимость)", normalize(part)) and len(parts) > 1:
+            continue
+        if _TRANSIT_TIME.search(part):
+            last_answer = next((message for who, message in reversed(history) if who != "client"), "")
+            if _DELIVERY_REQUEST.search(part) or _DELIVERY.search(last_answer):
+                answers.append("Точный срок зависит от маршрута доставки.")
+                if _ADDRESS_REQUEST.search(last_answer) and _DELIVERY.search(last_answer):
+                    next_question = "Пришлите, пожалуйста, адрес доставки или пункт выдачи, чтобы уточнить срок."
+                elif not mentions_other_city(part) and not _LOCAL.search(part):
+                    next_question = "Подскажите, пожалуйста, в какой город нужна доставка?"
+                continue
+        if warranty and _WARRANTY.search(part) and re.fullmatch(
+            r"(?:а |на )?(?:на )?(?:сколько|скок[ао]?) (?:лет|месяцев|дней) (?:там )?гаранти\w*"
+            r"|(?:а )?гаранти\w* на (?:сколько|скок[ао]?)(?: лет| месяцев| дней)?", normalize(part)
+        ):
+            answers.append(warranty)
+            continue
         if warranty and _WARRANTY.search(part) and not (_STAFF_CASE.search(part) or _DELIVERY_REQUEST.search(part)
                 or _NON_DELIVERY_PRICE.search(part) or _DELIVERY_PRICE.search(part)):
             answers.append(warranty)
             continue
         if len(normalize(part).split()) <= 5 and pickup and re.fullmatch(
-            r"(?:(?:а|можно|ли|есть)\s+)*самовывоз(?:\s+(?:есть|возможен|можно|бесплатный))?", normalize(part)
+            r"(?:(?:а|можно|ли|есть)\s+)*самовывоз(?:\s+(?:сегодня|есть|возможен|можно|бесплатный))*", normalize(part)
         ):
             answers.extend(_statements([pickup]))
             continue

@@ -5,9 +5,11 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from src.app.core.avito_bot_engine import is_closing_message, parse_llm_answer, wants_cancel
-from src.app.core.avito_bot_engine import ChatContext
-from src.app.core.avito_quotes import basket_categories, payment_only, pickup_plan, reserve_on_day_of_pickup, transfer_reply
+from src.app.core.avito_bot_engine import ChatContext, is_closing_message, parse_llm_answer, wants_cancel
+from src.app.core.avito_quotes import (
+    asks_trade_in, basket_categories, payment_only, pickup_plan, price_request, reserve_on_day_of_pickup,
+    separate_trade_in, trade_in_only, trade_in_phone, transfer_reply,
+)
 from src.app.core.avito_routine import (
     asks_for_staff, booking_consent, requires_staff, shop_answers, social_reply,
 )
@@ -100,11 +102,43 @@ def test_contact_reply_can_continue_an_agreed_booking():
     assert not booking_consent("Вот номер +79990000001", [*history, ("client", "Не хочу бронировать")])
 
 
+@pytest.mark.parametrize("proposal", [
+    "Если я напишу «беру», что дальше?", "Допустим, беру. Что нужно?",
+    "Пока думаю, беру ли вообще", "Не оформляй, сначала посмотрю",
+])
+def test_conditional_purchase_is_not_consent_even_with_contact_later(proposal):
+    assert not booking_consent(proposal, [])
+    history = [("client", proposal), ("bot", "Для брони укажите имя и телефон.")]
+    assert not booking_consent("Иванов Иван, +7 999 000-00-01", history)
+
+
 @pytest.mark.parametrize("text", [
     "Отмена брони платная?", "Можно ли отменить заказ?", "Как отменить бронь?", "Не надо отменять, приеду",
 ])
 def test_questions_and_negation_do_not_cancel_a_booking(text):
     assert not wants_cancel(text)
+
+
+@pytest.mark.parametrize("phrase", ["Пачом?", "скок за нал", "что по деньгам", "во что обойдётся?"])
+@pytest.mark.parametrize("title", ["AirPods Pro 3", "Samsung Galaxy A57 8/256", "MacBook Pro 14 M5"])
+def test_colloquial_price_question_uses_listing_for_different_categories(phrase, title):
+    quote = price_request(ChatContext(item_title=title), phrase)
+    assert quote and quote.queries and quote.queries[0].reference == "listing"
+
+
+@pytest.mark.parametrize(("message", "reply"), [
+    ("если сегодня подъеду к 6 — успею?", "Если вы про 18:00, успеете."),
+    ("подъеду к 22:15 — успею?", "В 22:15 магазин закрыт."),
+    ("за полчаса до закрытия норм?", "Да, можно подъехать к 20:00."),
+])
+def test_arrival_time_uses_shop_hours(message, reply):
+    from src.app.core.avito_bot_service import store_visit_reply
+    from src.app.schemas.avito_bot import AvitoBotConfig
+
+    cfg = AvitoBotConfig(knowledge="Работаем ежедневно с 10:30 до 20:30.")
+    answer, remaining = store_visit_reply(cfg, message)
+    assert answer.startswith(reply)
+    assert not remaining
 
 
 def test_financing_and_transfer_do_not_require_the_model():
@@ -142,3 +176,59 @@ def test_pickup_can_move_from_tomorrow_to_today():
     assert reserve_on_day_of_pickup(pickup_plan("Забронируйте оба", history), terms)
     assert not reserve_on_day_of_pickup(pickup_plan("А если сейчас подъеду?", history), terms)
     assert not pickup_plan("Забронируйте оба с доставкой", history)
+
+
+@pytest.mark.parametrize("message", [
+    "MacBook из объявления почём? И можно ли сдать мой iPhone 14 128 ГБ в трейд-ин?",
+    "Могу ли я сдать iPhone 14 на 128? Потом какая цена MacBook без трейд-ина?",
+    "Хочу сдать iPhone 14 128 ГБ, а MacBook почём?",
+    "iPhone 14 128 ГБ примете в трейд-ин, а сколько стоит MacBook?",
+    "MacBook почём, мой iPhone 14 128 ГБ примете в трейд-ин?",
+    "По чем MacBook и хочу сдать свой iPhone 14 128ГБ?",
+])
+def test_mixed_intents_keep_price_and_trade_in_separate(message):
+    purchase, trade = separate_trade_in(message)
+    assert "macbook" in purchase.lower()
+    assert "iphone" not in purchase.lower()
+    assert "macbook" not in trade.lower()
+    phone = trade_in_phone([], message)
+    assert phone.model == "iPhone 14"
+    assert phone.attributes["storage_gb"] == 128
+    assert asks_trade_in(message)
+
+
+@pytest.mark.parametrize("message", [
+    "Сколько стоит MacBook без трейд-ина?",
+    "Какая розничная цена без trade-in?",
+    "Не хочу сдавать iPhone 14.",
+])
+def test_trade_in_exclusion_is_not_an_offer(message):
+    assert not asks_trade_in(message)
+
+
+def test_retail_question_is_not_hidden_by_a_reference_to_a_prior_trade_in():
+    text = "А по цене сколько? И с моим трейд-ином что?"
+    purchase, trade = separate_trade_in(text)
+    assert purchase == "А по цене сколько?"
+    assert "моим трейд-ином" in trade
+    assert not trade_in_only(text)
+    assert asks_trade_in(text)
+
+
+def test_declined_trade_in_does_not_send_the_old_phone_to_catalog_search():
+    text = "А MacBook почём, не хочу сдавать iPhone 14"
+    purchase, trade = separate_trade_in(text)
+    assert purchase == "А MacBook почём"
+    assert "iPhone 14" in trade
+    assert not asks_trade_in(text)
+
+
+@pytest.mark.parametrize("message", [
+    "24 и 1 тб", "24/1ТБ", "24 гб ОЗУ и 1 ТБ", "24 оперативки и терабайт", "24 плюс 1024",
+])
+def test_laptop_memory_is_understood_in_short_followups(message):
+    ctx = ChatContext(item_title="MacBook Pro 14 M5")
+    (query,) = price_request(ctx, message).queries
+    assert query.model == "MacBook Pro 14 M5"
+    assert query.attributes["ram_gb"] == 24
+    assert query.attributes["storage_gb"] == 1024

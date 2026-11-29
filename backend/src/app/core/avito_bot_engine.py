@@ -137,7 +137,7 @@ def mentions_other_city(text: str) -> bool:
 
 # ── Завершение диалога ───────────────────────────────────────────────────────
 
-_CLOSING = re.compile(r"подума\w*|не\s+актуальн\w*|до\s+завтра|пока\b|до\s+свидания|всего\s+доброго|"
+_CLOSING = re.compile(r"подума\w*|не\s+актуальн\w*|до\s+завтра|(?:^| )пока$|до\s+свидания|всего\s+доброго|"
                       r"спасиб\w*|благодар\w*|и\s+вам\b|отлично\b|хорошего\s+(дня|вечера)", re.IGNORECASE)
 _QUESTIONISH = re.compile(r"\?|как\b|сколько|когда|где|куда|почём|почему|есть|можно|какой|какая|какие|"
                           r"цен\w*|доставк\w*|брон\w*|наличи\w*|гарант\w*|адрес|регион|цвет|память|объём|"
@@ -151,6 +151,8 @@ def is_closing_message(text: str) -> bool:
     На такое не должен срабатывать автоответ-продажа («Желаете оформить доставку?»): тепло прощается модель."""
     t = normalize(text)
     if len(t.split()) > RULE_ONLY_MAX_WORDS or not _CLOSING.search(t):
+        return False
+    if re.search(r"\b(?:беру|хочу|нуж(?:ен|на|но)|заберу|отлож\w*|выбираю|ищу)\b", t):
         return False
     return "?" not in text and not _QUESTIONISH.search(t)
 
@@ -750,24 +752,29 @@ def valid_email(email: str) -> bool:
 _CANCEL = re.compile(
     r"(отменя(ю|ем)|отмени(те)?\b|(хочу|хотел\w*|надо|нужно|прошу)\s+(бы\s+)?отменить|отменить\s+(бронь|заказ|заявку|брон)|"
     r"^отмена\b|отмена\s+(брони|заказа|заявки)|отказыва(юсь|емся)|откажусь|"
-    r"передумал\w*|уже\s+не\s+(надо|нужно|актуально)|(не|больше\s+не)\s+(буду|будем)\s+(брать|покупать|забирать)|"
+    r"уже\s+не\s+(надо|нужно|актуально)|(не|больше\s+не)\s+(буду|будем)\s+(брать|покупать|забирать)|"
     r"(заказ|бронь|заявка)\s+(уже\s+)?не\s+(нуж|актуал)\w*|не\s+нуж\w*\s+(уже\s+)?(заказ|бронь|заявка)|"
     r"снимите\s+(бронь|резерв)|не\s+приеду)")
-_NOT_CANCEL = re.compile(r"\bне\s+(надо|нужно|стоит)\s+отмен|\bне\s+отмен|"
+_NOT_CANCEL = re.compile(r"\bне\s+(надо|нужно|стоит|хочу|хотим|планирую|буду)\s+отмен|\bне\s+отмен|"
                          r"\bотмен\w*\s+(?:(?:заказа|брони|заявки)\s+)?не\s+(?:нуж\w*|надо|требу\w*)")
 _CANCEL_QUESTION = re.compile(
     r"\b(?:как|можно(?: ли)?|смогу(?: ли)?|можно будет|сколько стоит|что если)\b[^.!?\n]{0,45}\bотмен\w*|"
     r"\b(?:отмена|отменить)\b[^.!?\n]{0,45}\b(?:возможн\w*|можно|платн\w*|бесплатн\w*)"
 )
+_CHANGE_OF_MIND = re.compile(r"(?:я |мы )?передумал[аи]?(?: (?:брать|покупать|спасибо|извините))*")
+_HYPOTHETICAL = re.compile(r"\b(?:если(?!\s+(?:можно|удобно)\b)|вдруг|допустим|например|что будет)\b")
+_CHANGE_DELIVERY = re.compile(r"\b(?:отмен\w*|сни[мт]\w*)\s+(?:только\s+)?(?:доставк\w*|курьер\w*)\b")
 
 
 def wants_cancel(text: str) -> bool:
     """Покупатель явно отменяет бронь. «Не надо отменять» отменой не считается."""
-    for part in reversed(re.split(r"[.!?\n;]+", text)):
+    for part in reversed(re.findall(r"[^.!?\n;]+[?]?", text)):
         low = normalize(part)
-        if _NOT_CANCEL.search(low):
+        if _NOT_CANCEL.search(low) or _HYPOTHETICAL.search(low) or _CHANGE_DELIVERY.search(low):
             return False
-        if _CANCEL.search(low) and not _CANCEL_QUESTION.search(low):
+        if part.endswith("?") and not re.search(r"\b(?:отмени(?:те)?|снимите)\s+(?:бронь|заказ|заявку|резерв)\b", low):
+            return False
+        if (_CANCEL.search(low) or _CHANGE_OF_MIND.fullmatch(low)) and not _CANCEL_QUESTION.search(low):
             return True
     return False
 

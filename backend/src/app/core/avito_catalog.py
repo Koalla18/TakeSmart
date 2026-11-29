@@ -314,6 +314,8 @@ class ProductQuery(BaseModel):
     model_id: int | None = Field(None, gt=0)
     attributes: dict[str, Scalar] = Field(default_factory=dict, max_length=20)
     required: list[str] = Field(default_factory=list, max_length=20)
+    excluded_colors: list[str] = Field(default_factory=list, max_length=20)
+    max_cash_price: int | None = Field(None, gt=0, le=100_000_000)
     reference: Literal["explicit", "conversation", "listing"] = "explicit"
 
     @model_validator(mode="after")
@@ -354,7 +356,7 @@ _CONSOLE_NAME = re.compile(r"\bplaystation(?:\s*5\b|(?!\s*\d)\b)")
 _CONSOLE_DISK = re.compile(r"\b(?:disk|disc|дисковая|с\s+дисководом)\b")
 _CONSOLE_DIGITAL = re.compile(r"\b(?:digital|без\s+дисковода)\b")
 _CONSOLE_CHOICE = re.compile(
-    r"(?:(?:а|мне|можно|хочу|нужна|интересует|лучше|возьму)\s+)*"
+    r"(?:(?:а|мне|можно|хочу|нужна|интересует|лучше|возьму|наоборот|тогда)\s+)*"
     r"(?:pro|slim|digital|дисковая|с дисководом|без дисковода|slim digital|slim disk)"
 )
 _PRODUCT_BRANDS = {
@@ -403,6 +405,12 @@ def console_option(options: list[dict], pending: str) -> ProductQuery | None:
     shared = {key: value for key, value in selected.attributes.items()
               if all(option["attributes"].get(key) == value for option in matching)}
     return selected.model_copy(update={"attributes": shared, "required": [key for key in selected.required if key in shared]})
+
+
+def console_family_request(model: str, pending: str) -> str | None:
+    if _CONSOLE_NAME.search(product_words(model)) and _CONSOLE_CHOICE.fullmatch(product_words(pending)):
+        return f"PlayStation 5 {pending}"
+    return None
 
 
 async def models_in_text(session: AsyncSession, import_id: int | None, text: str) -> list[ProductQuery]:
@@ -631,6 +639,14 @@ async def search(session: AsyncSession, import_id: int | None, query: ProductQue
             color_labels.update(_stored_color_labels(shade))
         conditions["color"] = variants.c.attributes["color"].astext.in_(sorted(color_labels))
     scoring = sum(case((condition, 0), else_=1) for condition in conditions.values())
+    if query.excluded_colors:
+        excluded = set()
+        for raw in query.excluded_colors:
+            for shade in (palette or _STANDARD_PALETTE).candidates(raw) | {raw}:
+                excluded.update(_stored_color_labels(shade))
+        scope = scope.where(variants.c.attributes["color"].astext.not_in(excluded))
+    if query.max_cash_price is not None:
+        scope = scope.where(variants.c.price <= query.max_cash_price)
     model_scope = scope
     scope = scope.where(variants.c.available.is_(True), *(conditions[k] for k in query.required))
     priority = []
@@ -702,7 +718,8 @@ async def confirm_storefront_variants(session: AsyncSession, results: list[Searc
         (result, brand_key(result.query.brand or ""), category_key(result.query.category or ""),
          model_key(result.query.model or "", brand_key(result.query.brand or "")))
         for result in results
-        if result.query.model and result.status in ("not_found", "same_model", "unavailable")
+        if result.query.model and not result.query.excluded_colors and result.query.max_cash_price is None
+        and result.status in ("not_found", "same_model", "unavailable")
     ]
     if not unresolved:
         return

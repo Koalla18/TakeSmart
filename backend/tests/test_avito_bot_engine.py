@@ -1,6 +1,7 @@
 """Тесты решения Авито-бота без базы и сети: python -m pytest tests/ (или python tests/test_avito_bot_engine.py)."""
 from __future__ import annotations
 
+import json
 import sys
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -838,6 +839,15 @@ def test_decide_unknown_price_asks_for_the_configuration():
     assert d.action == "reply" and "модель и комплектацию" in d.text and "99 990" not in d.text
 
 
+def test_model_cannot_confirm_a_booking_when_customer_declines():
+    for answer in ("Всё оформлено", "Отложил для вас до вечера", "Бронь за вами"):
+        result = _run_decide(json.dumps({"reply": answer}, ensure_ascii=False),
+                             "Не бронируй пока, посмотрю варианты дома", _decide_cfg(), greet=False)
+        assert result.action == "reply" and not result.order
+        assert answer.casefold() not in result.text.casefold()
+        assert "хотите оформить" not in result.text.casefold()
+
+
 def test_decide_wrong_price_of_known_item_is_corrected():
     """А вот цену узнаваемой позиции чиним, а не зовём человека: покупатель получает ответ."""
     burgundy = ChatContext("iPhone 17 Pro Max 256 Burgundy", None, "Алексей", [])
@@ -921,6 +931,9 @@ def test_is_closing_message():
     assert not is_closing_message("спасибо, а доставка есть?")     # благодарность + новый вопрос
     assert not is_closing_message("какая цена?")
     assert not is_closing_message("а пока есть в наличии?")        # «пока» = пока что, не прощание
+    assert not is_closing_message("пока хочу синий")
+    assert not is_closing_message("отлично, беру второй")
+    assert not is_closing_message("спасибо, ищу другой")
     ctx = ChatContext(None, None, None, [("bot", "Рада помочь! Хорошего вечера и отличного настроения!")])
     assert bot_farewelled(ctx)
     ctx = ChatContext(None, None, None, [("bot", "Бордовый есть — 131 990 ₽")])
@@ -1086,7 +1099,7 @@ def test_decide_trade_in_color_is_not_color_offer():
     """Цвет СВОЕГО телефона в trade-in — не повод предлагать цвета из прайса."""
     d = _run_decide('{"reply": "Примем: 15 Pro до 30 000 ₽", "handoff": false}',
                     "сдать свой голубой 15 про в трейд", _decide_cfg(), greet=False)
-    assert d.action == "reply" and "30 000" in d.text and "Какой подойдёт" not in d.text
+    assert d.action == "reply" and "напишите модель" in d.text and "Какой подойдёт" not in d.text
 
 
 def test_price_audit_checks_each_volume_and_named_finish():
