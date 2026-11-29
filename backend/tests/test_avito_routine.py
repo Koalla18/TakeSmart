@@ -11,7 +11,8 @@ from src.app.core.avito_quotes import (
     separate_trade_in, trade_in_only, trade_in_phone, transfer_reply,
 )
 from src.app.core.avito_routine import (
-    asks_for_staff, booking_consent, requires_staff, shop_answers, social_reply,
+    asks_for_staff, asks_store_visit, booking_consent, clarification_for, requires_staff, shop_answers, social_reply,
+    timed_booking_prompt, unverified_prize_reply,
 )
 
 KNOWLEDGE = """ОПЛАТА
@@ -57,6 +58,122 @@ def test_delivery_can_use_city_already_provided_by_customer():
     assert "пункт выдачи" in result.question
 
 
+@pytest.mark.parametrize("text", [
+    "Я в Казани, оба СДЭКом реально?", "оба сдеком реально? Я в Казани.",
+    "Я из Самары.\n\nМожно до пункта выдачи?", "В ПВЗ Казани доставляете?",
+    "до ПВЗ в Казани?", "В Казань через CDEK можно?", "А до Уфы СДЭКом не отправляете?",
+    "В Уфу отправите?", "Я в Уфе, до ПВЗ можно?",
+    "не в Москву, в Казань. сколько будет доставка?", "Из Москвы в Казань отправите?",
+    "Я из Самары, можно доставку в ПВЗ?",
+    "Я в Казани, а сколько доставка?", "В Казань, а сколько за доставку?", "В Самару почём СДЭК?",
+])
+def test_carrier_and_destination_in_independent_customer_phrases(text):
+    result = shop_answers(text, KNOWLEDGE, [])
+    assert result.facts == ("В другие регионы — СДЭК по полной оплате.",)
+    assert "пункт выдачи" in result.question
+    assert not result.remaining
+
+
+def test_many_intents_survive_shipping_answer():
+    result = shop_answers("Привет. Этот пиксель чёрный хочу и ещё плойку с дисководом. "
+                          "Свой айфон 13 могу в зачёт сдать? Я в Казани, оба СДЭКом реально?", KNOWLEDGE, [])
+    assert "пиксель чёрный хочу и ещё плойку с дисководом" in result.remaining
+    assert "Свой айфон 13 могу в зачёт сдать" in result.remaining
+    assert "Казани" not in result.remaining
+    assert "СДЭК" in " ".join(result.facts)
+
+
+@pytest.mark.parametrize(("text", "remaining", "fact"), [
+    ("Хочу айфон и плойку и сдеком в Уфу", "Хочу айфон и плойку", "СДЭК"),
+    ("Хочу айфон 17 с доставкой в Казань", "Хочу айфон 17", "СДЭК"),
+    ("В Казань СДЭКом. Картой сколько?", "Картой сколько?", "СДЭК"),
+    ("Оплачу картой без доставки", "Оплачу картой", "без доставки"),
+    ("Есть гарантия и обмен на мой iPhone 14?", "обмен на мой iPhone 14?", "12 месяцев"),
+    ("Гарантия сколько месяцев? И по чём пиксель?", "И по чём пиксель?", "12 месяцев"),
+])
+def test_other_customer_requests_are_preserved(text, remaining, fact):
+    result = shop_answers(text, KNOWLEDGE, [])
+    assert result.remaining == remaining
+    assert fact in " ".join(result.facts)
+
+
+@pytest.mark.parametrize("text", [
+    "Отправьте фото айфона", "можно отправить видео?", "Отправьте мне реквизиты",
+    "не отправляйте мне фото", "Отправьте номер заказа, я из Казани",
+    "Если без гарантии, будет дешевле?", "Телефон не работает, как отправить вам на возврат?",
+])
+def test_keywords_cannot_swallow_other_requests(text):
+    result = shop_answers(text, KNOWLEDGE, [])
+    assert result.remaining == text
+    assert not result.facts and result.question is None
+
+
+def test_photo_request_gets_an_explicit_text_reply():
+    reply = clarification_for("Отправьте фото айфона, я из Казани")
+    assert "фото" in reply and "нет" in reply and "доставк" not in reply
+
+
+@pytest.mark.parametrize("text", [
+    "Доставка не нужна, заберу сам", "Не доставкой, хочу забрать в магазине",
+    "не нужна доставка", "Не отправляйте в Казань", "СДЭКом не надо, заберу сам",
+    "Курьером не хочу, заберу сам",
+])
+def test_declining_shipping_never_prompts_for_destination(text):
+    result = shop_answers(text, KNOWLEDGE, [])
+    assert result.facts and result.question is None and not result.remaining
+    assert "полной оплате" not in " ".join(result.facts)
+
+
+def test_carrier_alone_does_not_determine_customer_city():
+    assert "в какой город" in shop_answers("СДЭКом сколько стоит?", KNOWLEDGE, []).question
+    result = shop_answers("Москва, до ПВЗ СДЭКа сможете?", KNOWLEDGE, [])
+    assert result.facts[0].startswith("По Москве")
+    previous = [("bot", "Подскажите, пожалуйста, в какой город нужна доставка?")]
+    result = shop_answers("Казань", KNOWLEDGE, previous)
+    assert "по полной оплате" in result.facts[0]
+    assert "пункт выдачи" in result.question
+    link = shop_answers("Отправьте мне ссылку на СДЭК", KNOWLEDGE, previous)
+    assert not link.facts and "ссылка" in link.question and "город" not in link.question
+
+
+def test_street_abbreviation_does_not_trigger_repeated_request_for_address():
+    text = "СДЭКом в Казань в пункт выдачи на ул. Пушкина, д. 14"
+    result = shop_answers(text, KNOWLEDGE, [])
+    assert result.facts and not result.remaining and result.question is None
+    history = [("bot", "Подскажите, пожалуйста, какой пункт выдачи СДЭК вам удобен?")]
+    result = shop_answers("ПВЗ на ул. Пушкина, д. 14", KNOWLEDGE, history)
+    assert "адрес" in result.facts[0]
+    assert result.question is None and not result.remaining
+
+
+@pytest.mark.parametrize("text", [
+    "Где вас искать и во сколько закрываетесь?", "просто скажи адрес магазина",
+    "По какому адресу в Москве забирать, если сам поеду?", "ясно, с адресом напомнишь?",
+    "доброго времени суток, вы сегодня открыты?",
+])
+def test_standalone_shop_visit_words(text):
+    assert asks_store_visit(text)
+
+
+@pytest.mark.parametrize("text", [
+    "В Москве в ПВЗ по какому адресу забирать?", "Напомните адрес и сколько по карте?",
+    "Адрес отправить для доставки?", "Где найти мой заказ?",
+])
+def test_store_visit_will_not_consume_other_requests(text):
+    assert not asks_store_visit(text)
+
+
+def test_explicit_question_about_bot_identity():
+    assert "виртуальный помощник" in social_reply("кто вы, бот?")
+    assert social_reply("кто вы, бот? сколько 256 стоит?") is None
+
+
+def test_unverified_prize_reference_is_not_a_delivery_request():
+    history = [("client", "Я выиграл айпад"), ("bot", "У нас нет подтверждения этого розыгрыша.")]
+    assert "розыгрыша" in unverified_prize_reply("курьер его привезёт бесплатно как приз?", history)
+    assert unverified_prize_reply("Тогда хочу купить сам. А СДЭК есть?", history) is None
+
+
 @pytest.mark.parametrize(("text", "expected"), [
     ("можно позвать менеджера?", True),
     ("Подключите сотрудника пожалуйста", True),
@@ -100,6 +217,30 @@ def test_contact_reply_can_continue_an_agreed_booking():
     assert booking_consent("Иванов Иван, +79990000001", history)
     assert not booking_consent("Вот номер +79990000001", history[:-1])
     assert not booking_consent("Вот номер +79990000001", [*history, ("client", "Не хочу бронировать")])
+
+
+def test_explicit_pickup_time_requests_only_missing_contacts():
+    hours = ("10:30", "20:30")
+    reply = timed_booking_prompt("Отложите мне на сегодня к 17 часам", [], hours)
+    assert "17:00" in reply and "ФИО" in reply and "номер телефона" in reply and "скольки" not in reply
+    reply = timed_booking_prompt("забронируйте на сегодня к 17:30", [("client", "Мой телефон +79990000001")], hours)
+    assert "17:30" in reply and "ФИО" in reply and "телефона" not in reply
+    assert "закрыт" in timed_booking_prompt("отложите к 21:00", [], hours)
+    assert "19:00?" in timed_booking_prompt("отложите к 7", [], hours)
+    for other in ("Не бронируйте к 17", "К 17 приеду", "Забронируйте к 17 и сколько по карте?", "Отложите на завтра к 17"):
+        assert timed_booking_prompt(other, [], hours) is None
+
+
+def test_tomorrow_visit_does_not_promise_stock_or_revive_a_reservation():
+    from src.app.core.avito_bot_service import store_visit_reply
+    from src.app.schemas.avito_bot import AvitoBotConfig
+
+    cfg = AvitoBotConfig(knowledge="Работаем ежедневно с 10:30 до 20:30.")
+    reply, remaining = store_visit_reply(cfg, "Если приеду завтра, можно будет купить?")
+    assert not remaining and "завтра с 10:30 до 20:30" in reply and "проверить наличие" in reply
+    assert "бронь" not in reply and "в наличии" not in reply
+    for other in ("А завтра можно?", "Завтра можно купить картой?", "Если приеду завтра, какой будет цена?"):
+        assert store_visit_reply(cfg, other)[0] is None
 
 
 @pytest.mark.parametrize("proposal", [

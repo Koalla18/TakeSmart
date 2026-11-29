@@ -117,7 +117,7 @@ def match_rule(rules: Sequence[RuleLike], text: str, rule_hits: dict[str, Any], 
 # Города, кроме Москвы: вопрос про доставку туда — это скрипт региона (СДЭК), а не московский
 _OTHER_CITY = re.compile(
     r"\b(питер\w*|спб|петербург\w*|новосибирск\w*|екатеринбург\w*|казань|казани|казанью|"
-    r"нижни\w*\s+новгород\w*|самар\w*|омск\w*|челябинск\w*|ростов\w*|уф[аеуой]\b|"
+    r"нижни\w*\s+новгород\w*|самар\w*|омск\w*|челябинск\w*|ростов\w*|уф(?:а|ы|е|у|ой|ою)\b|"
     r"краснодар\w*|воронеж\w*|перм\w*|волгоград\w*|красноярск\w*|саратов\w*|тюмен\w*|"
     r"тольятти|ижевск\w*|барнаул\w*|иркутск\w*|хабаровск\w*|владивосток\w*|ярославл\w*|"
     r"сочи|калининград\w*|ставропол\w*|брянск\w*|смоленск\w*|тула|туле|тулу|тулой|курск\w*|тверь|твери|тверью|"
@@ -296,7 +296,8 @@ def build_system_prompt(cfg: PromptConfig, rules: Sequence[RuleLike], ctx: ChatC
           ["- На посторонние темы одной фразой вежливо скажи, что помогаешь только с покупкой техники, и спроси, "
            "чем помочь."]),
         "- Отвечай именно на то, о чём спросили. Спросили про регион/версию устройства — ответь про регион "
-        "(если в данных нет — скажи, что уточнишь, handoff=true), а не про комплектацию или цену.",
+        "(если в прайсе регион не указан, прямо скажи об этом). Передача сотруднику — отдельное действие. "
+        "Не обещай, что кто-то проверит, перезвонит или ответит позже.",
         "- Не переспрашивай то, что покупатель уже написал в переписке (город, адрес, ПВЗ, способ получения, "
         "модель, память, цвет). Используй это сразу. Город не Москва — это доставка в регион по скрипту СДЭК.",
         "- Короткое сообщение вида «16/128», «256 белый», «мне надо чёрный» относится к товару из разговора, "
@@ -366,7 +367,7 @@ def build_system_prompt(cfg: PromptConfig, rules: Sequence[RuleLike], ctx: ChatC
         if not first_price_known:
             parts += ["Но розничную цену товара из объявления в первом сообщении назвать не удалось. Найди этот товар "
                       "в каталоге и назови розничную цену одной фразой («Розничная стоимость без участия в программе — …»). "
-                      "Если товара в каталоге нет — handoff=true, reason «нет цены для объявления»."]
+                      "Если точной цены нет, используй подтверждённые альтернативы с описанием различий."]
     elif greet:
         parts += ["", "Это твоё ПЕРВОЕ сообщение в этом диалоге: обязательно начни с приветствия"
                       + (f" — «{hello}» (можно чуть своими словами)" if hello else " и представься")
@@ -1190,13 +1191,17 @@ def trade_in_amounts(text: str) -> list[int]:
     return [_reply_amount(match)[0] for match in _REPLY_MONEY.finditer(text)]
 
 
+_SERVICE_FEE_TYPES = (re.compile(r"достав|пвз|сдэк|курьер", re.I), re.compile(r"предоплат|брон", re.I))
+
+
 def format_price(value: int) -> str:
     return f"{value:,}".replace(",", " ")
 
 
 def audit_reply_prices(reply: str, items: Sequence["CatalogItem"], vocab: set[str],
                        index: "SearchIndex | None", extra_allowed: Sequence[int] = (),
-                       anchor: str | None = None, *, question: str | None = None) -> tuple[str, list[int], bool]:
+                       anchor: str | None = None, *, question: str | None = None,
+                       fee_policy: str = "") -> tuple[str, list[int], bool]:
     """Сверяет каждую цену с вариантом в той же части ответа."""
     matches = list(_REPLY_MONEY.finditer(reply))
     if not matches:
@@ -1232,9 +1237,16 @@ def audit_reply_prices(reply: str, items: Sequence["CatalogItem"], vocab: set[st
             trade_in_scope = True
             continue
         trade_in_scope = False
-        if value < MIN_QUOTED_PRICE and re.search(
-            r"достав|предоплат|брон|пвз|сдэк|курьер", normalize(clause)
-        ) and not (_variant_colors(clause) or _TITLE_WORDS.search(clause)):
+        suffix = re.match(r"\s*(?:за\s+)?(?:доставк[ауи]|предоплат[ауы]|бронь|курьеру)\b", reply[match.end():], re.I)
+        fee_context = clause + (suffix[0] if suffix else "")
+        fee = next((pattern for pattern in _SERVICE_FEE_TYPES if pattern.search(fee_context)), None)
+        if fee and not (_variant_colors(clause) or _TITLE_WORDS.search(clause)):
+            # A shipping charge or a deposit needs its own source; a product price cannot validate it.
+            priced_as_minimum = bool(re.search(r"\bот\s*$", before, re.I))
+            if not any(fee.search(line) and _reply_amount(price)[0] == value
+                       and bool(re.search(r"\bот\s*$", line[:price.start()], re.I)) == priced_as_minimum
+                       for line in fee_policy.splitlines() for price in _REPLY_MONEY.finditer(line)):
+                unknown.add(value)
             continue
         variants = _price_variants(items, clause, anchor, vocab, index)
         prices = {int(round(item.price)) for item in variants}
@@ -1455,6 +1467,35 @@ def is_own_repeat(reply: str, ctx: "ChatContext") -> bool:
     norm = normalize(reply)
     return bool(norm) and any(
         author in ("bot", "staff") and normalize(text) == norm for author, text in ctx.history)
+
+
+_STAFF_NOUN = r"(?:менеджер\w*|коллег\w*|сотрудник\w*|специалист\w*|оператор\w*)"
+_STAFF_ACTION = (
+    r"(?:уточн(?:ю|им|ил[аи]?)|спрошу|узнаю|проверю|позов(?:у|[её]м)|подключ(?:у|им)|"
+    r"переда(?:м|дим|л[аи]?)|направ(?:лю|им)|согласу(?:ю|ем)|свяжусь|обращусь|схожу)"
+)
+_STAFF_PROMISE = re.compile(
+    rf"\b(?:{_STAFF_ACTION}\b[^.!?\n]{{0,90}}\b{_STAFF_NOUN}|"
+    rf"{_STAFF_NOUN}\b[^.!?\n]{{0,55}}\b(?:свяжется|перезвонит|ответит|напишет|уточнит|проверит)|"
+    rf"(?:нужен|понадобится|поможет)\s+(?:наш\s+)?{_STAFF_NOUN}|"
+    rf"(?:нужно|надо|необходимо)\s+(?:уточнить|согласовать)\b[^.!?\n]{{0,55}}\b{_STAFF_NOUN}|"
+    r"(?:вопрос|запрос|диалог|обращение)\s+(?:уже\s+)?передан\w*\s+\w*|"
+    r"(?:уточню|проверю|узнаю)\b[^.!?\n]{0,90}\b(?:напишу|отвечу|вернусь|сообщу)|"
+    r"вернусь\s+(?:к вам|с ответом)|(?:отвечу|напишу)\s+(?:вам\s+)?через\s+\w+\s+минут\w*)\b", re.I,
+)
+
+
+def without_staff_promises(text: str) -> str:
+    """Keep independent facts from generated prose. The service owns actual transfers."""
+    if not _STAFF_PROMISE.search(text):
+        return text
+    paragraphs = []
+    for paragraph in text.splitlines():
+        kept = [sentence for sentence in re.split(r"(?<=[.!?])\s+", paragraph)
+                if not _STAFF_PROMISE.search(sentence)]
+        if kept:
+            paragraphs.append(" ".join(kept))
+    return "\n".join(paragraphs).strip()
 
 
 # ── Ответ про цвета без модели ───────────────────────────────────────────────

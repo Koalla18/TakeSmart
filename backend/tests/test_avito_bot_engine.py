@@ -713,6 +713,17 @@ def test_quoted_prices():
     assert quoted_prices("131 990 ₽ или 129 990 ₽") == [131990, 129990]
 
 
+def test_service_charges_require_their_own_price_and_lower_bound():
+    from src.app.core.avito_bot_engine import audit_reply_prices
+
+    policy = "Доставка по Москве от 1000 ₽.\nБронь после 19:00 по предоплате 1500 ₽."
+    for reply, unknown in (("Доставка от 1000 ₽.", []), ("Доставка стоит 1000 ₽.", [1000]),
+                           ("Доставка стоит 1500 ₽.", [1500]), ("Доставка от 9900 ₽.", [9900]),
+                           ("Предоплата за бронь 1500 ₽.", []), ("Предоплата за бронь 1000 ₽.", [1000]),
+                           ("Заплатите 13 000 ₽ за доставку.", [13000])):
+        assert audit_reply_prices(reply, [], set(), None, fee_policy=policy)[1] == unknown
+
+
 def test_audit_reply_prices_fixes_stale_quote():
     from src.app.core.avito_bot_engine import audit_reply_prices, parse_price_list, catalog_vocab, SearchIndex
     items, errors = parse_price_list(
@@ -877,6 +888,16 @@ def test_decide_asks_contacts_and_does_not_book_without_them():
                     products=[_FakeProduct()], greet=False)
     assert d.action == "reply" and d.order is None
     assert "ФИО" in d.text and "телефон" in d.text and "оформлена" not in d.text.lower()
+
+
+def test_valid_booking_survives_an_empty_or_removed_model_message():
+    payload = {"item": 1, "method": "pickup", "name": "Иванов Иван", "phone": "+79990000001"}
+    for reply in ("", "Уточню у менеджера и напишу."):
+        result = _run_decide(json.dumps({"reply": reply, "order": payload}, ensure_ascii=False),
+                             "Забронируйте. Иванов Иван +79990000001, буду к семи.",
+                             _decide_cfg(), products=[_FakeProduct()], greet=False)
+        assert result.action == "reply" and result.order["price"] == 131990
+        assert "менеджер" not in (result.text or "").lower()
 
 
 def test_decide_filters_a_booking_claim_without_saved_order():
@@ -1068,6 +1089,32 @@ def test_decide_own_repeat_is_silenced():
     d = _run_decide('{"reply": "Да, бордовый в наличии, цена та же — 131 990 ₽", "handoff": false}',
                     "а точно есть бордовый?", _decide_cfg(), ctx=ctx, greet=False)
     assert d.action == "reply"
+
+
+def test_reply_cannot_promise_staff_work_without_handoff():
+    question = "А как это проверить при покупке?"
+    history = ChatContext("iPhone 17 Pro Max", None, None, [
+        ("client", question), ("bot", "Сейчас уточню у коллеги и вернусь к вам."),
+    ])
+    for answer in (
+        "Сейчас уточню у коллеги и вернусь к вам.",
+        "Уточню наличие версии с дисководом у менеджера — чтобы назвать точную цену.",
+        "Коллега вам напишет через несколько минут.", "Этот вопрос передам менеджеру.",
+        "Это нужно уточнить у менеджера.", "Вам поможет наш менеджер.",
+    ):
+        result = _run_decide(json.dumps({"reply": answer}), question, _decide_cfg(), ctx=history, greet=False)
+        assert result.action == "reply" and result.text and "?" in result.text
+        assert all(word not in result.text.lower() for word in ("коллег", "менеджер", "напишет"))
+    result = _run_decide(json.dumps({"reply": "Можно проверить при покупке. Уточню у менеджера."}),
+                         question, _decide_cfg(), ctx=history, greet=False)
+    assert result.text == "Можно проверить при покупке."
+
+
+def test_false_order_confirmation_does_not_offer_to_book_an_unrelated_question():
+    result = _run_decide('{"reply":"Всё оформлено."}', "А чем они отличаются?",
+                         _decide_cfg(), greet=False)
+    assert result.action == "reply" and result.order is None
+    assert "брон" not in result.text.lower() and "оформ" not in result.text.lower()
 
 
 def test_decide_offers_existing_colors_when_asked_color_missing():

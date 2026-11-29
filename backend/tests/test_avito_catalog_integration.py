@@ -1099,6 +1099,66 @@ Google Pixel 11 Pro XL 12/256 ГБ Obsidian — 82 990 ₽
             self.assertIn("iPhone 14 на 128 ГБ", answer)
             self.assertNotIn("напишите", answer)
 
+    async def test_worker_escalates_once_and_keeps_new_buyer_messages(self):
+        cfg = AvitoBotConfig(enabled=True, mode="auto", collect_messages_seconds=0,
+                             human_mode=False, handoff_message="Передам ваш вопрос менеджеру.", price_list=PRICE)
+        await self.save(cfg)
+        external = f"staff-qa-{uuid4()}"
+        async with AsyncSessionFactory.begin() as session:
+            chat = AvitoChat(avito_chat_id=external, client_name="Макс", item_id=22, item_title=IPHONE)
+            session.add(chat)
+            await session.flush()
+            cid = chat.id
+        await bot.handle_incoming(external, str(uuid4()), 123, "Позовите менеджера", account_id=42)
+        with (patch.object(bot, "send_push_to_all", new=AsyncMock()) as push,
+              patch.object(bot, "_send", new=AsyncMock(return_value=None)) as send):
+            await bot._process_chat(cid)
+            async with AsyncSessionFactory() as session:
+                chat = await session.get(AvitoChat, cid)
+                self.assertTrue(chat.needs_human)
+                self.assertEqual(chat.human_question, "Позовите менеджера")
+                msg = (await session.scalars(select(AvitoMessage).where(
+                    AvitoMessage.chat_id == cid, AvitoMessage.author == "bot"))).one()
+                mid = msg.id
+            await bot.deliver_due_message(mid)
+            await bot.handle_incoming(external, str(uuid4()), 123, "И ещё по цене вопрос", account_id=42)
+            async with AsyncSessionFactory() as session:
+                chat = await session.get(AvitoChat, cid)
+                self.assertIsNone(chat.reply_due_at)
+            await bot._process_chat(cid)
+            send.assert_awaited_once()
+            push.assert_awaited_once()
+        async with AsyncSessionFactory() as session:
+            rows = list(await session.scalars(select(AvitoMessage).where(AvitoMessage.chat_id == cid)))
+            self.assertEqual(sum(m.author == "client" for m in rows), 2)
+            self.assertEqual([m.status for m in rows if m.author == "bot"], ["sent"])
+
+    async def test_replacement_color_and_stated_price_follow_the_selected_variant(self):
+        await self.save(AvitoBotConfig(enabled=True, persona_name="Илья", human_mode=False, price_list=(
+            "iPhone 17 256 ГБ Blue — 75 990 ₽\niPhone 17 256 ГБ Black — 76 990 ₽\n"
+            "iPhone 17 512 ГБ Black — 89 500 ₽")))
+        fields = {"item_title": "iPhone 17 256 ГБ Blue", "item_price": "65990"}
+        history = []
+        async def turn(question):
+            response = await preview_reply(PreviewInput(text=question, history=history, **fields))
+            self.assertEqual(response.action, "reply")
+            history.extend([{"author": "client", "text": question},
+                            *[{"author": "bot", **m.model_dump()} for m in response.messages]])
+            self.assertEqual(len(response.messages), 1)
+            return response.messages[0].text
+
+        self.assertIn("75 990 ₽", await turn("Синий есть за 75 990?"))
+        self.assertTrue((await turn("То есть это окончательно без старого телефона?")).startswith("Да, 75 990"))
+        black = await turn("Не, чёрный вместо синего сколько?")
+        self.assertIn("76 990 ₽", black)
+        self.assertNotIn("75 990", black)
+        self.assertNotIn("89 500", black)
+        self.assertTrue((await turn("Это финальная цена?")).startswith("Да, 76 990"))
+        self.assertIn("89 308 ₽", await turn("А сколько с карты спишут?"))
+        different = await turn("Вместо чёрного хочу синий")
+        self.assertIn("75 990 ₽", different)
+        self.assertNotIn("76 990", different)
+
     async def test_confused_buyer_can_answer_a_question_with_just_the_ram_size(self):
         await self.save(AvitoBotConfig(enabled=True, price_list=(
             "MacBook Pro 14 M5 16/512 ГБ, Black — 171 990 ₽\n"
@@ -1350,6 +1410,17 @@ Google Pixel 11 Pro XL 12/512 Snow — 88 990 ₽
                 self.assertEqual(catalog.model_key(recovered.model, row.brand_key), row.model_key, old_reply)
                 self.assertEqual(recovered.attributes, query.attributes, old_reply)
                 item = imported[row.key]
+                entered_title = ", ".join([item.name] + [
+                    item.attributes[key] for key in ("country", "sim") if item.attributes.get(key)
+                ])
+                foreign_listing = IPHONE if row.brand_key == "dyson" else "Dyson HS08 Ceramic Pink"
+                switched, _ = await bot.plan_chat_reply(
+                    session, cfg, bot.ChatContext(item_title=foreign_listing), f"Сколько стоит {entered_title}?", {},
+                )
+                shown = [m for result in switched.search for m in result["matches"] if m.get("shown")]
+                self.assertEqual(switched.action, "reply", entered_title)
+                self.assertTrue(any(m["id"] == row.key and m["price_rub"] == row.price for m in shown), entered_title)
+                self.assertEqual({m["name"] for m in shown}, {item.name}, entered_title)
                 color, russian = item.attributes.get("color"), item.attributes.get("color_ru")
                 names = [(item.name, True)]
                 if color and russian:

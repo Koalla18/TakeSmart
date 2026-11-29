@@ -347,13 +347,26 @@ _NAME_ALIASES = {
     "пиксель": "pixel", "пиксел": "pixel", "пикселя": "pixel", "дайсон": "dyson",
     "макбук": "macbook", "макбука": "macbook", "про": "pro", "макс": "max", "ультра": "ultra",
     "плейстейшн": "playstation", "плэйстейшн": "playstation", "плейстейшен": "playstation",
+    "аймак": "imac", "аймака": "imac", "аймаку": "imac", "эпл": "apple",
     "плойка": "playstation", "плойку": "playstation", "плойки": "playstation",
     "слим": "slim", "диджитал": "digital", "цифровая": "digital", "цифровую": "digital",
 }
+# Склоняемые названия нормализуются только целыми словами («пиксельный» не товар).
+for _alias, _forms in {
+    "pixel": "пикселю пикселе пикселем пикселом",
+    "playstation": "плойке плойкой плойкою плейстейшена плейстейшену плейстейшне плейстейшну",
+    "samsung": "самсунгу самсунге самсунгом",
+    "iphone": "айфону айфоне айфоном",
+    "ipad": "айпаду айпаде айпадом",
+    "macbook": "макбуку макбуке макбуком",
+    "dyson": "дайсону дайсона дайсоне дайсоном",
+    "google": "гугл гугла гуглу гугле гуглом",
+}.items():
+    _NAME_ALIASES.update(dict.fromkeys(_forms.split(), _alias))
 _CONSOLE_ACCESSORY = re.compile(r"\b(?:portal|vr2|horizon|дисковод|dual\s*sense|геймпад)\b")
 _CONSOLE_CODE = re.compile(r"\bcfi\s*(\d{4}[a-z])\b")
 _CONSOLE_NAME = re.compile(r"\bplaystation(?:\s*5\b|(?!\s*\d)\b)")
-_CONSOLE_DISK = re.compile(r"\b(?:disk|disc|дисковая|с\s+дисководом)\b")
+_CONSOLE_DISK = re.compile(r"\b(?:disk|disc|дисковая|с\s+(?:дисководом|дисками))\b")
 _CONSOLE_DIGITAL = re.compile(r"\b(?:digital|без\s+дисковода)\b")
 _CONSOLE_CHOICE = re.compile(
     r"(?:(?:а|мне|можно|хочу|нужна|интересует|лучше|возьму|наоборот|тогда)\s+)*"
@@ -373,6 +386,9 @@ def product_words(text: str) -> str:
     normalized = " ".join(_NAME_ALIASES.get(word, word) for word in normalize(text).split())
     normalized = re.sub(r"\b[pп][sсc]\s*([1-9])\b", r"playstation \1", normalized)
     normalized = re.sub(r"\b(fold|flip|pixel)\s*(?=\d)", r"\1 ", normalized)
+    normalized = re.sub(r"\bмак (мини|студио)\b", lambda m: "mac mini" if m[1] == "мини" else "mac studio", normalized)
+    normalized = re.sub(r"\bм(?=\d+\b)", "m", normalized)
+    normalized = re.sub(r"\b(?:на )?(\d+)\s*(?:ватт(?:а|ов)?|вт|w)\b", r"\1w", normalized)
     normalized = re.sub(r"\b([сsаa])\s*(?=\d{2}\b)", lambda m: m[1].translate(str.maketrans("са", "sa")), normalized)
     return _CONSOLE_CODE.sub(r"cfi \1", normalized)
 
@@ -390,6 +406,79 @@ def console_edition(text: str) -> set[str]:
     elif _CONSOLE_DISK.search(words):
         qualifiers.add("disk")
     return qualifiers
+
+
+_DRIVE_QUESTION_WORDS = frozenset((
+    "а и но ну мне пожалуйста подскажите скажите посмотрите посмотри уточни уточните проверь проверьте "
+    "по про вопрос поводу насчет еще она он эта этот та у нее него той в ней нем ним такой такая "
+    "приставка приставке приставки консоли консоль приставку версия модели модель вариант версии варианте "
+    "с без диска диски дисков дисковод дисковода дисководом есть ли идет или нет да точно "
+    "читает поддерживает комплекте там который которая входит встроенный физические физический обычные "
+    "playstation disk disc digital slim pro"
+).split())
+
+
+def console_drive_question(text: str) -> bool | None:
+    """True — покупатель спрашивает о наличии привода, False — об отсутствии."""
+    words = product_words(text)
+    tokens = set(words.split())
+    if not tokens & {"дисковод", "дисковода", "дисководом", "диски", "диска", "digital", "disc", "disk"}:
+        return None
+    if tokens - _DRIVE_QUESTION_WORDS - {"5"}:
+        return None
+    if "5" in tokens and "playstation" not in tokens:
+        return None
+    # «С дисководом» само по себе выбирает комплектацию, вопрос о характеристике требует контекста.
+    if not tokens & {"она", "он", "эта", "этот", "там", "ней", "нем", "нее", "него", "есть",
+                     "идет", "читает", "поддерживает", "входит", "комплекте", "точно", "ли"}:
+        return None
+    return "без" not in tokens and "digital" not in tokens
+
+
+def playstation_console(model: str) -> bool:
+    words = product_words(model)
+    return bool(_CONSOLE_NAME.search(words) and not _CONSOLE_ACCESSORY.search(words))
+
+
+def contradicts_named_model(title: ProductQuery | None, candidate: ProductQuery) -> bool:
+    if title is None or not title.model or not candidate.model:
+        return False
+    brand = brand_key(candidate.brand or title.brand or "")
+    asked = model_key(product_words(title.model), brand)
+    found = model_key(product_words(candidate.model), brand)
+    if playstation_console(title.model) and playstation_console(candidate.model):
+        remaining = set(asked.split()) - set(found.split()) - {"sony"}
+        return any(re.search(r"[a-z\d]", word) for word in remaining)
+    # «AirPods Pro 3 Ultra» cannot inherit the price of AirPods Pro 3. Storage,
+    # colour, SIM and region have already been removed by the title parser.
+    suffix = asked.removeprefix(found + " ")
+    if suffix == asked:
+        return False
+    return bool(re.search(r"\b[a-z0-9]+\b", suffix))
+
+
+async def exact_variant_title(session: AsyncSession, import_id: int | None, title: str) -> ProductQuery | None:
+    """Resolve a complete customer-supplied SKU title to its imported fields, including shades like Icy Blue."""
+    if not import_id or not (label := product_words(title)):
+        return None
+    # Keep the first word in its original spelling for the database comparison, including ё/е variants.
+    prefix = normalize(title).split()[0]
+    scope = rows_for(import_id).where(func.replace(func.lower(variants.c.name), "ё", "е").startswith(prefix, autoescape=True))
+    matching = []
+    for row in await session.execute(scope):
+        name = product_words(row.name)
+        if label != name and not label.startswith(name + " "):
+            continue
+        region = product_words(str(row.attributes.get("region") or ""))
+        sim = product_words(_SIM_LABEL.get(row.attributes.get("sim"), ""))
+        if label in {" ".join(part for part in (name, *extra) if part) for extra in ((), (region,), (sim,), (region, sim))}:
+            matching.append(row)
+    if not matching or len({row.model_id for row in matching}) != 1:
+        return None
+    first = matching[0]
+    attrs = {k: v for k, v in first.attributes.items() if k != "few" and all(row.attributes.get(k) == v for row in matching)}
+    return ProductQuery(brand=first.brand_key, category=first.category_key, model=first.model_name,
+                        model_id=first.model_id, attributes=attrs)
 
 
 def console_option(options: list[dict], pending: str) -> ProductQuery | None:
@@ -446,12 +535,26 @@ async def models_in_text(session: AsyncSession, import_id: int | None, text: str
         if not any(left <= start and end <= right and (left, right) != (start, end)
                    for left, right, *_ in mentions):
             choices.setdefault((brand, category, key), query)
+    if not choices:
+        # A buyer may omit the screen size or a CPU bin (e.g. «iMac M4»).
+        # Both the family and every supplied chip or hardware code must match.
+        words_without_size = product_words(_CAPACITY.sub(" ", text))
+        requested = set(re.findall(r"\b[a-z]+\d+[a-z0-9]*\b", words_without_size))
+        if requested:
+            for row in candidates:
+                name = product_words(row.name)
+                family = name.removeprefix(row.brand_key + " ").split()[0]
+                if family in words.split() and requested.issubset(name.split()):
+                    choices[(row.brand_key, row.category_key, row.key)] = ProductQuery(
+                        brand=row.brand_key, category=row.category_key, model=row.name, model_id=row.id,
+                    )
     if choices or not _CONSOLE_NAME.search(words) or _CONSOLE_ACCESSORY.search(words):
         return list(choices.values())
 
     # «Плойка» — семейство, а не название конкретной комплектации.
     # Для каждой подходящей версии берём один доступный вариант из активного прайса.
     qualifiers = console_edition(words)
+    hardware_codes = set(re.findall(r"\b[a-z]+\d+[a-z0-9]*\b", product_words(_CAPACITY.sub(" ", text))))
     editions: dict[str, ProductQuery] = {}
     for row in candidates:
         name = product_words(row.name)
@@ -459,7 +562,7 @@ async def models_in_text(session: AsyncSession, import_id: int | None, text: str
                 or not _CONSOLE_NAME.search(name) or _CONSOLE_ACCESSORY.search(name)):
             continue
         edition = _CONSOLE_CODE.sub("", name).strip()
-        if qualifiers.issubset(edition.split()):
+        if qualifiers.issubset(edition.split()) and hardware_codes.issubset(name.split()):
             editions.setdefault(edition, ProductQuery(
                 brand=row.brand_key, category=row.category_key, model=row.name, model_id=row.id,
             ))

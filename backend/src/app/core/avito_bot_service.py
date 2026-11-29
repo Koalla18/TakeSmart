@@ -44,13 +44,14 @@ from src.app.core.avito_bot_engine import (
     is_refusal, strip_greeting, sanitize_reply, price_lines,
     audit_reply_prices, trade_in_amounts, mentions_other_city, normalize, is_closing_message, bot_farewelled, format_price,
     farewell_wish,
-    audit_reply_colors, is_own_repeat, unsupported_variant_fact,
+    audit_reply_colors, is_own_repeat, unsupported_variant_fact, without_staff_promises,
 )
 from src.app.core.config import settings
 from src.app.core.integration_secrets import open_sealed, seal
 from src.app.core.avito_routine import (
+    timed_booking_prompt,
     asks_for_staff, booking_consent, booking_question_reply, clarification_for, contains_payment_secret, customer_phones, customer_pickup_contacts,
-    declines_booking, incomplete_delivery_address_reply, is_acknowledgement, requires_staff, shop_answers, social_reply, unverified_prize_reply,
+    asks_store_visit, declines_booking, incomplete_delivery_address_reply, is_acknowledgement, requires_staff, shop_answers, social_reply, unverified_prize_reply,
 )
 from src.app.core.logger import get_logger
 from src.app.core.push_service import send_order_push, send_push_to_all
@@ -106,15 +107,28 @@ _STORE_HOURS = re.compile(
 _ARRIVAL_TIME = re.compile(r"\b(?:к|в|после|до)\s+(?:[0-2]?\d(?::[0-5]\d)?|(?:двум|трем|четырем|пяти|шести|семи|восьми))\b", re.I)
 _VISIT_TIME_ASK = re.compile(r"(?:а |я |если |сегодня |сейчас )*(?:(?:подъеду|приеду|подойти|подъехать) "
                              r"(?:сегодня )?(?:к|в) \d{1,2}(?: \d{2})?|за полчаса до закрытия)(?: успею| норм| можно)?")
+_FUTURE_VISIT_WORDS = frozenset(("а и я мы если тогда вы к вам там будет будем можно ли смогу купить забрать приехать "
+                                "подъехать подъеду приеду зайду приду завтра послезавтра его ее это").split())
+_DECLINED_DISCOUNT = re.compile(
+    r"\b(?:без (?:скидки|торга)|не про (?:торг|скидку)|не торгуюсь|скидк[аиу] (?:мне )?не (?:надо|нужн[аы]))\b", re.I,
+)
 
 
 def store_visit_reply(cfg: AvitoBotConfig, pending: str) -> tuple[str | None, str]:
     address = cfg.pickup_address.strip().rstrip(".")
     brief = " ".join(_VISIT_FILLER.sub(" ", normalize(pending)).split())
+    future_day = re.search(r"\b(завтра|послезавтра)\b", brief)
+    words = set(brief.split())
+    if (future_day and words & {"можно", "смогу"} and words & {"купить", "забрать", "приехать", "подъехать", "приеду", "подъеду", "зайду", "приду"}
+            and words <= _FUTURE_VISIT_WORDS):
+        hours = _STORE_HOURS.search(cfg.knowledge)
+        reply = (f"Да, можно приехать {future_day[1]} с {hours[2]} до {hours[3]}. "
+                 if hours and hours[1] else "")
+        return reply + "Перед поездкой напишите сюда, пожалуйста, чтобы проверить наличие выбранной комплектации.", ""
     if not address:
         return None, pending
     timing = _VISIT_TIME_ASK.fullmatch(normalize(pending))
-    if _STORE_VISIT_SHORT.fullmatch(brief) or timing:
+    if _STORE_VISIT_SHORT.fullmatch(brief) or timing or asks_store_visit(pending):
         remaining = ""
     elif _STORE_VISIT.search(pending):
         remaining = _STORE_VISIT.sub(" ", pending)
@@ -621,6 +635,8 @@ async def quote_product(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatCon
     ready = llm_settings(cfg).ready
     intent = avito_catalog.SearchIntent(queries=[])
     purchase = avito_quotes.retail_part(pending)
+    if quote and quote.catalog_words:
+        purchase = quote.catalog_words
     clauses = avito_quotes.purchase_clauses(purchase)
     if quote is None:
         subject = ctx.quoted_subject or {}
@@ -631,13 +647,21 @@ async def quote_product(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatCon
             quote = avito_quotes.QuoteRequest([])
     product_options = quote is None and avito_quotes.asks_for_product_options(purchase)
     explicit_product = avito_quotes.mentions_product(purchase)
-    anchored_listing = bool(quote and any(query.reference == "listing" for query in quote.queries))
+    anchored_listing = bool(quote and quote.contextual_product)
+    title = avito_quotes.asked_title(purchase) if not clauses and not anchored_listing else ""
+    new_item = avito_quotes.names_another_item(title, palette) or avito_quotes.has_model_identifier(purchase)
     if not ready and quote is None and not (product_options or clauses):
         return CatalogContext(intent, [])
     if quote and quote.clarification:
         return CatalogContext(intent, [], quote=quote)
     import_id = await avito_catalog.active_import(session, cfg.price_list)
     grounded = []
+    variant = await avito_catalog.exact_variant_title(session, import_id, title) if title else None
+    if variant:
+        # A complete price-list row wins over both the listing and inferred attributes.
+        quote = quote or avito_quotes.QuoteRequest([])
+        quote.queries = grounded = [variant]
+        quote.has_separate_product = False
     if clauses:
         queries = []
         missing = 0
@@ -656,7 +680,8 @@ async def quote_product(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatCon
                 named = await avito_catalog.models_in_text(session, import_id, clause)
                 matches = [avito_quotes.query_from_words(query, clause, palette) for query in named]
                 if not matches and part:
-                    matches = [query for query in part.queries if query.reference == "explicit"]
+                    matches = [query for query in part.queries if query.reference == "explicit" or part.contextual_product
+                               or (listing and avito_quotes.refers_to_listing_family(clause, listing))]
             if not matches:
                 missing += 1
             queries.extend(query for query in matches if query not in queries)
@@ -668,9 +693,9 @@ async def quote_product(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatCon
                 quote.followup = "Подскажите, пожалуйста, точную модель товара, который хотите добавить."
         else:
             quote = avito_quotes.QuoteRequest([], clarification="Подскажите, пожалуйста, какие модели хотите купить?")
-    if not clauses and not anchored_listing and (product_options or (quote and avito_quotes.can_resolve_from_words(purchase) and (
+    if not (grounded or clauses or anchored_listing) and (product_options or (quote and avito_quotes.can_resolve_from_words(purchase) and (
         not quote.queries or quote.queries[0].reference != "explicit"
-    ) and (explicit_product or re.search(r"[a-zA-Z0-9]", purchase)))):
+    ) and (explicit_product or new_item or re.search(r"[a-zA-Z0-9]", purchase)))):
         grounded = await avito_catalog.models_in_text(session, import_id, purchase)
         usable_grounding = len(grounded) == 1 or bool(grounded and all(q.category == "console" for q in grounded))
         if product_options and usable_grounding:
@@ -679,6 +704,19 @@ async def quote_product(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatCon
             quote.queries = [avito_quotes.query_from_words(query, purchase, palette) for query in grounded]
         elif quote and grounded:
             quote.queries = []
+    if new_item and (quote or product_options) and not (variant or clauses or anchored_listing or quote and quote.catalog_words):
+        quote = quote or avito_quotes.QuoteRequest([])
+        target = avito_catalog.listing_query(title, palette)
+        usable = [q for q in quote.queries if q.reference == "explicit" and not avito_catalog.contradicts_named_model(target, q)]
+        if not usable:
+            quote.queries = []
+            if target and target.brand and target.model and len(target.model) <= 100:
+                quote.clarification = f"Цену на {target.model} по актуальному прайсу не могу подтвердить."
+            else:
+                quote.clarification = "Уточните, пожалуйста, точное название модели. Я проверю цену по прайсу."
+            return CatalogContext(intent, [], quote=quote)
+        quote.queries = usable
+        explicit_product = True
     if not ready and quote is None and not (product_options and explicit_product):
         return CatalogContext(intent, [])
     search_parse_failed = False
@@ -789,10 +827,11 @@ async def extract_search_intent(cfg: AvitoBotConfig, ctx: ChatContext, pending: 
 
 
 def checked_reply_prices(cfg: AvitoBotConfig, reply: str, item_title: str | None,
-                         question: str | None = None, *, items: list[CatalogItem]) -> tuple[str, list[int], bool]:
+                         question: str | None = None, *, items: list[CatalogItem],
+                         authored_terms: str = "") -> tuple[str, list[int], bool]:
     return audit_reply_prices(
         reply, items, catalog_vocab(items), SearchIndex(items), trade_in_amounts(cfg.trade_in_prices),
-        anchor=item_title, question=question,
+        anchor=item_title, question=question, fee_policy="\n".join((cfg.knowledge, authored_terms)),
     )
 
 
@@ -890,6 +929,8 @@ async def decide(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatContext, p
         tail -= 1
     if tail < len(past) and "\n".join(text for _, text in past[tail:]) == pending_text:
         past = past[:tail]
+    if _DECLINED_DISCOUNT.search(search_text):
+        search_text = _DECLINED_DISCOUNT.sub(" ", search_text).strip(" .,!?—-") or "Какая розничная цена?"
     topic_text = search_text
     retail, trade = avito_quotes.separate_trade_in(topic_text, past)
     if trade:
@@ -964,6 +1005,11 @@ async def decide(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatContext, p
             basket.reason = "Нужна оценка сдаваемого устройства"
         return basket
 
+    if not order_info and not wants_trade_in:
+        hours = _STORE_HOURS.search(cfg.knowledge)
+        if prompt := timed_booking_prompt(pending_text, ctx.history, (hours[2], hours[3]) if hours else None):
+            return Decision("reply", prompt, "rule")
+
     if avito_quotes.payment_only(search_text):
         staff_reason = ("Покупатель просит реквизиты или счёт" if transfer_details else
                         "Нужна оценка сдаваемого устройства" if trade_needs_inspection else None)
@@ -1001,9 +1047,15 @@ async def decide(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatContext, p
     async def rule_decision(rule: AvitoBotRule) -> Decision:
         import_id = await avito_catalog.active_import(session, cfg.price_list)
         items = await avito_catalog.listing_items(session, import_id, ctx.item_title, avito_catalog.import_colors(cfg.price_list))
-        text_, unknown, _ = checked_reply_prices(cfg, rule.answer.strip(), ctx.item_title, pending_text, items=items)
+        text_, unknown, _ = checked_reply_prices(cfg, rule.answer.strip(), ctx.item_title, pending_text,
+                                                  items=items, authored_terms=rule.answer)
         if unknown:
             return Decision("handoff", reason=f"Цена в автоответе не подтверждена прайсом ({unknown[0]} ₽)")
+        cleaned = without_staff_promises(text_)
+        if cleaned != text_:
+            if manual_required:
+                return Decision("handoff", text_, "rule", rule, reason="Вопрос требует сотрудника")
+            text_ = cleaned or clarification_for(search_text, subject_name)
         if not greet:
             text_ = strip_greeting(text_) or text_
         return Decision("reply", text_, "rule", rule, delay_seconds=rule.delay_seconds)
@@ -1044,7 +1096,7 @@ async def decide(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatContext, p
         if availability:
             price_text = f"Да, есть в наличии.\n\n{price_text}"
     elif quote and price_text and exact:
-        price_text = avito_quotes.present_exact_quote(
+        price_text = avito_quotes.console_drive_answer(search_text, requested.results, price_text) or avito_quotes.present_exact_quote(
             requested.results, price_text, variant_choice=quote.variant_choice, availability=availability,
             cash=avito_quotes.asks_cash(search_text) and not asks_card,
             ask=not (quote.supplement or wants_trade_in or quote.followup or quote.payment or finance
@@ -1053,7 +1105,7 @@ async def decide(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatContext, p
     if quote and price_text and asks_card:
         price_text += f"\n\n{card_terms}"
     if quote and price_text and avito_quotes.bargaining(search_text):
-        price_text = "Могу подтвердить текущую цену по прайсу. Скидку заранее обещать не могу.\n\n" + price_text
+        price_text = "Скидку заранее обещать не могу.\n\n" + price_text
     if quote and price_text and finance:
         price_text += f"\n\n{finance}"
     if quote and price_text and wants_trade_in:
@@ -1101,6 +1153,7 @@ async def decide(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatContext, p
     if not quote and requested.intent.clarification and not requested.results:
         clarification, replaced = sanitize_reply(masker.unmask(requested.intent.clarification))
         clarification = avito_quotes.remove_buyer_voice(clarification, pending_text)
+        clarification = without_staff_promises(clarification)
         if clarification and not replaced and not checked_reply_prices(cfg, clarification, None, items=[])[1]:
             if not greet:
                 clarification = strip_greeting(clarification)
@@ -1199,6 +1252,12 @@ async def decide(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatContext, p
     reply = masker.unmask(verdict.reply)
     if reply and (not greet or quote):
         reply = strip_greeting(reply)   # сегодня уже здоровались — второй раз не надо
+    if reply and not (verdict.handoff or verdict.order or transfer_details or trade_needs_inspection):
+        cleaned = without_staff_promises(reply)
+        if cleaned != reply:
+            if manual_required or not cleaned:
+                return recover("unperformed_handoff")
+            reply = cleaned
     filtered = avito_quotes.remove_buyer_voice(reply, pending_text)
     if reply and not filtered:
         return recover("copied_buyer")
@@ -1278,13 +1337,16 @@ async def decide(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatContext, p
         if declines_booking(pending_text):
             return outcome("reply", None if price_text else "Хорошо, оформление пока отложим.", "rule")
         if not order_problem:
-            return outcome("reply", "Могу помочь с бронью. Подскажите, пожалуйста, хотите оформить заявку?", "rule")
+            return recover("unconfirmed_booking")
         reply = ""
     if verdict.handoff and not (manual_required or order_problem):
         return recover("unnecessary_handoff")
+    if order:
+        reply = without_staff_promises(reply)
     if verdict.handoff or order_problem or transfer_details or trade_needs_inspection:
         if not reply and cfg.handoff_message:
-            reply, unknown, _ = checked_reply_prices(cfg, cfg.handoff_message, anchor, items=items)
+            reply, unknown, _ = checked_reply_prices(cfg, cfg.handoff_message, anchor, items=items,
+                                                     authored_terms=cfg.handoff_message)
             if unknown:
                 reply = ""
         # Сбой с заявкой — молча зовём человека; сам покупатель попросил менеджера — короткая фраза модели
@@ -1292,7 +1354,7 @@ async def decide(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatContext, p
                             reason=order_problem or ("Нужна оценка сдаваемого устройства" if trade_needs_inspection else "")
                             or verdict.reason or "Модель просит сотрудника", delay_seconds=delay,
                             catalog=lines, examples_used=len(examples))
-    elif not reply:
+    elif not reply and not order:
         if not (price_text or service_question or service_text) and (
             "?" in pending_text or avito_quotes.mentions_product(pending_text)
             or re.search(r"\b(?:не понял[аи]?|нужен|хочу|чехол\w*|подскажите)\b", pending_text, re.I)
@@ -2267,7 +2329,7 @@ async def process_reminder(chat_id: UUID, cfg: AvitoBotConfig) -> int:
                     PromptConfig(cfg.persona_name, cfg.style, cfg.knowledge, cfg.handoff_topics), ctx,
                     price_lines(items), _now()))
                 verdict = parse_llm_answer(raw)
-                text_ = masker.unmask(verdict.reply) or None
+                text_ = without_staff_promises(masker.unmask(verdict.reply)) or None
                 reason = None if text_ else (verdict.reason or "модель решила не напоминать")
             except llm_client.LlmError as exc:
                 reason = f"модель не ответила: {exc}"
@@ -2275,7 +2337,8 @@ async def process_reminder(chat_id: UUID, cfg: AvitoBotConfig) -> int:
             text_ = render_reminder(cfg.reminder_template, chat.item_title, chat.client_name)
 
         if text_:
-            text_, unknown, _ = checked_reply_prices(cfg, text_, chat.item_title, items=items)
+            text_, unknown, _ = checked_reply_prices(cfg, text_, chat.item_title, items=items,
+                authored_terms="" if cfg.reminder_use_llm and llm_settings(cfg).ready else cfg.reminder_template)
             if unknown:
                 text_, reason = None, "Цена в напоминании не подтверждена прайсом"
         if not text_:

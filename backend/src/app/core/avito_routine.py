@@ -5,16 +5,19 @@ import re
 from dataclasses import dataclass
 
 from src.app.core.avito_bot_engine import PiiMasker, keyword_matches, mentions_other_city, normalize, normalize_phone, valid_full_name
+from src.app.core.avito_quotes import mentions_product, refers_to_listing
 
 _PRIZE_CLAIM = re.compile(
     r"\b(?:розыгрыш\w*|выигра(?:л\w*|ш\w*)|(?:выдать|забрать|получить|дайте)\s+(?:мой\s+)?приз)\b",
     re.IGNORECASE,
 )
+_CARRIER = r"(?:сд[эе]к(?:ом|ами|а|е|у)?|cdek)"
+_PICKUP_POINT = r"(?:пвз|пункт(?:а|е|у|ом|ы)?\s+выдачи)"
 _ADDRESS_REQUEST = re.compile(
     r"\b(?:напишите|укажите|пришлите|подскажите|уточните|нужен)\b[^.!?\n]{0,95}"
-    r"\b(?:адрес(?:\s+(?:пвз|пункта|сдэк))?|пвз|пункт\s+выдачи)\b", re.IGNORECASE,
+    rf"\b(?:адрес|{_PICKUP_POINT})\b", re.IGNORECASE,
 )
-_DELIVERY = re.compile(r"\b(?:пвз|пункт\s+выдачи|сдэк|доставк\w*|курьер\w*)\b", re.IGNORECASE)
+_DELIVERY = re.compile(rf"\b(?:{_PICKUP_POINT}|{_CARRIER}|доставк\w*|курьер\w*)\b", re.I)
 _ADDRESS_CORRECTION = re.compile(
     r"\b(?:ошиб(?:ся|лась)\s+(?:с\s+)?адрес\w*|не\s+тот\s+адрес|адрес\s+(?:не\s+тот|неверн\w*|неправильн\w*))\b",
     re.IGNORECASE,
@@ -23,7 +26,16 @@ _ADDRESS_FRAGMENT = re.compile(r"\b(?:улиц\w*|удиц\w*|ул\b|дом\b|к
 _ADDRESS_NUMBER = re.compile(r"(?:\b\d{1,5}[а-яa-z]?\b|https?://|\b[а-яa-z]{2,}\d{2,}\b)", re.I)
 _OTHER_REQUEST = re.compile(r"\b(?:менеджер\w*|возврат\w*|жалоб\w*|претенз\w*|оплат\w*|сколько|поч[её]м)\b", re.I)
 _HELLO = re.compile(r"(?:здравствуй(?:те)?|здраствуйте|привет(?:ствую)?|добр(?:ый|ое|ого) (?:день|дня|вечер|вечера|утро|утра))")
-_ABOUT_BOT = re.compile(r"(?:вы|ты|это) (?:бот|робот|ии|живой человек|реальный человек)(?: или (?:человек|бот|робот))?")
+_ABOUT_BOT = re.compile(r"(?:кто )?(?:вы|ты|это) (?:бот|робот|ии|живой человек|реальный человек)(?: или (?:человек|бот|робот))?")
+_SHOP_VISIT_TOPIC = re.compile(r"\b(?:адрес\w*|где вас (?:найти|искать)|где вы находитесь|"
+                               r"открыты|закрыты|открываетесь|закрываетесь|часы работы|режим работы)\b")
+_SHOP_VISIT_WORDS = frozenset((
+    "привет здравствуйте доброго времени суток добрый день вечер доброе утро спасибо ясно хорошо подскажите скажи скажите "
+    "напомни напомнишь напомните пожалуйста просто а и как какой какому у к в по во с на вас вы ваш вашего мне "
+    "магазин магазина магазине забрать забирать самовывоз самовывоза самовывозом где найти искать находитесь "
+    "адрес адреса адресу адресом москве если я сам сама поеду приеду подъеду сегодня завтра сейчас уже еще открыты закрыты "
+    "открываетесь закрываетесь до со скольки сколько часы режим работы"
+).split())
 _REQUEST_STAFF = re.compile(
     r"\b(?:(?:позовите|позвать|подключите|подключить|соедините|переключите|передайте|хочу поговорить|можно поговорить)"
     r"\b[^.!?\n]{0,55}\b(?:менеджер\w*|сотрудник\w*|оператор\w*|человек\w*)|"
@@ -49,6 +61,11 @@ _RESERVE_QUESTION = re.compile(
     r"\b(?:напишите|укажите|подскажите|пришлите)\b[^.!?\n]{0,125}\b(?:фио|телефон\w*|имя)\b", re.I,
 )
 _UPDATED_PRICE_QUESTION = re.compile(r"подходит вам эта цена\b")
+_BOOKING_TIME = re.compile(r"\b(?:к|в)\s+([01]?\d|2[0-3])(?::([0-5]\d))?(?:\s+час(?:у|ам|а|ов)?)?\b", re.I)
+_TIME_ONLY_BOOKING_WORDS = frozenset((
+    "а да тогда пожалуйста мне нам я мы на сегодня его ее их этот эту отложите отложи забронируйте "
+    "забронируй бронируйте заброньте зарезервируйте самовывоз заберу приеду подъеду"
+).split())
 _ACCEPT_PRICE = re.compile(r"(?:да\s+)?(?:подходит|согласен|согласна|устраивает|беру|да|давайте)")
 _CONTACT = re.compile(r"(?<!\d)(?:\+?7|8)?[\s(.-]*(?:\d[\s().-]*){10}(?!\d)")
 _PHONE_SECRET = re.compile(
@@ -57,7 +74,21 @@ _PHONE_SECRET = re.compile(
 _WARRANTY = re.compile(r"\bгаранти\w*\b", re.I)
 _WARRANTY_TERMS = re.compile(r"\b(?:гаранти\w*|гарантийн\w*)\b", re.I)
 _TERM = re.compile(r"\b\d+\s*(?:месяц\w*|дн(?:ей|я)|год\w*|лет)\b", re.I)
-_DELIVERY_REQUEST = re.compile(r"\b(?:достав\w*|отправ\w*|курьер\w*|привез\w*|сдэк)\b", re.I)
+_DELIVERY_REQUEST = re.compile(rf"\b(?:достав\w*|отправ\w*|курьер\w*|привез\w*|{_CARRIER}|{_PICKUP_POINT})\b", re.I)
+_SEND_INFORMATION = re.compile(r"\bотправ\w*\s+(?:(?:мне|нам|пожалуйста|ещ[её]|его|е[её])\s+){0,3}"
+                               r"(?:фото\w*|видео\w*|ссылк\w*|сообщени\w*|номер|чек|сч[её]т|реквизиты|цен\w*|прайс|адрес)\b", re.I)
+_CARRIER_LINK = re.compile(rf"\b(?:ссылк\w*|адрес)\s+(?:на\s+)?(?:{_CARRIER}|{_PICKUP_POINT})\b", re.I)
+_DECLINE_DELIVERY = re.compile(r"\b(?:без\s+доставки|не\s+доставкой|"
+                               r"доставк[ау]\s+(?:мне\s+)?не\s+(?:нужн[ао]|надо|хочу)|"
+                               r"не\s+(?:нужн[ао]|надо|хочу)\s+(?:мне\s+)?доставк[ау]|"
+                               r"не\s+отправляй(?:те)?)\b(?!\s+ли\b)", re.I)
+_SHIPPING_METHOD = rf"(?:{_CARRIER}|курьер(?:а|ом)?)"
+_DECLINE_CARRIER = re.compile(rf"\b(?:без\s+{_SHIPPING_METHOD}|{_SHIPPING_METHOD}\s+не\s+(?:надо|нужен|хочу)|"
+                             rf"не\s+(?:надо|нужен|хочу)\s+{_SHIPPING_METHOD})\b", re.I)
+_PICKUP_IN_PERSON = re.compile(r"(?:я\s+)?(?:сам(?:а|и)?\s+(?:забер\w+|приед\w+)|"
+                               r"(?:забер\w+|приед\w+)\s+сам(?:а|и)?|(?:хочу\s+)?забрать\s+в\s+магазине)", re.I)
+_CITY_ONLY = re.compile(r"(?:(?:я|мы|доставка|доставить)\s+)?(?:(?:в|во|из|до)\s+)?[а-яё-]+(?:\s+[а-яё-]+)?", re.I)
+_NEGATED_CITY = re.compile(r"\bне\s+(?:в|из|до)\s+[а-яё-]+", re.I)
 _DELIVERY_PRICE = re.compile(r"\b(?:сколько|поч[её]м|стоимост\w*|цен[ауы])\b", re.I)
 _TRANSIT_TIME = re.compile(
     r"\b(?:сколько|скок[ао]?)\s+(?:(?:будет|надо|примерно)\s+)?(?:ждать|ехат[ьъ]|дней|по времени)|"
@@ -66,12 +97,13 @@ _TRANSIT_TIME = re.compile(
 _NON_DELIVERY_PRICE = re.compile(
     r"\b(?:по\s*ч[её]м|сколько\s+за|цена\s+(?:устройства|товара|на\s+)|финальн\w*\s+цен\w*)\b", re.I,
 )
-_REGION = re.compile(r"\b(?:в (?:регион\w*|другой город)|по россии|сдэк|норильск\w*|подольск\w*)\b", re.I)
+_REGION = re.compile(r"\b(?:в (?:регион\w*|другой город)|по россии|норильск\w*|подольск\w*)\b", re.I)
 _LOCAL = re.compile(r"\b(?:москв\w*|мск)\b", re.I)
 _SPLIT_TOPICS = re.compile(
-    r"(?<=[?!.;])\s+|\n+|(?:,\s*|\s+(?:и|а)\s+)(?=(?:а\s+|и\s+)?"
+    r"(?<=[?!.;])(?<!\bул\.)(?<!\bд\.)(?<!\bг\.)(?<!\bпр\.)\s+|\n+|(?:,\s*|\s+(?:и|а)\s+)(?=(?:а\s+|и\s+)?"
     r"(?:(?:как(?:ая|ие|ой)?|можно(?: ли)?|есть ли|сколько стоит|хочу|могу|какая|по)\s+)?"
-    r"(?:гаранти|достав|отправ|самовывоз|сколько|поч[её]м|цена|оплат|карт|кредит|рассроч|трейд|trade|адрес))", re.I,
+    rf"(?:(?:что|как)\s+(?:насч[её]т|с|по)\s+)?"
+    rf"(?:гаранти|достав|отправ|курьер|{_CARRIER}|{_PICKUP_POINT}|самовывоз|сколько|по\s*ч[её]м|цена|оплат|карт|кредит|рассроч|трейд|trade|обмен|сдать|адрес))", re.I,
 )
 _POLICY_HEADER = re.compile(r"^[А-ЯЁ][А-ЯЁ /-]{2,}(?:\s*:)?$")
 _REGION_POLICY = re.compile(r"^(?:в другие регионы|в регионы|по россии)\b", re.I)
@@ -83,7 +115,11 @@ _ACKNOWLEDGEMENT = re.compile(r"(?:ну |ага )?(?:ок|оке[йи]|поня�
 
 def unverified_prize_reply(pending: str, history: list[tuple[str, str]]) -> str | None:
     if not _PRIZE_CLAIM.search(pending):
-        return None
+        if not re.search(r"\b(?:как|мой|этот|за)\s+приз\b", pending, re.I) or not any(
+            author == "client" and _PRIZE_CLAIM.search(text) for author, text in history[-5:]
+        ):
+            return None
+        return "Доставку приза подтвердить не могу. У нас нет подтверждения такого розыгрыша."
     seen = any(author == "client" and normalize(message) == normalize(pending) for author, message in history[:-1])
     if seen:
         return "Без официального объявления магазина подтвердить выигрыш и выдать приз не получится."
@@ -92,7 +128,7 @@ def unverified_prize_reply(pending: str, history: list[tuple[str, str]]) -> str 
 
 
 def incomplete_delivery_address_reply(pending: str, history: list[tuple[str, str]]) -> str | None:
-    if _OTHER_REQUEST.search(pending) or _ADDRESS_NUMBER.search(pending):
+    if _OTHER_REQUEST.search(pending) or _ADDRESS_NUMBER.search(pending) or "?" in pending:
         return None
     correction = bool(_ADDRESS_CORRECTION.search(pending))
     if not correction and not _ADDRESS_FRAGMENT.search(pending):
@@ -103,7 +139,7 @@ def incomplete_delivery_address_reply(pending: str, history: list[tuple[str, str
     if not request:
         return None
     prefix = "Ничего страшного." if correction else "Спасибо. Не хватает номера дома."
-    if re.search(r"\b(?:пвз|пункт\s+выдачи|сдэк)\b", request, re.I):
+    if re.search(rf"\b(?:{_PICKUP_POINT}|{_CARRIER})\b", request, re.I):
         return f"{prefix} Пришлите, пожалуйста, улицу и номер дома пункта выдачи СДЭК или ссылку на него."
     return f"{prefix} Напишите, пожалуйста, улицу и номер дома для доставки."
 
@@ -115,6 +151,11 @@ def social_reply(text: str) -> str | None:
     if _HELLO.fullmatch(normalized):
         return "Чем могу помочь с покупкой?"
     return None
+
+
+def asks_store_visit(text: str) -> bool:
+    words = normalize(text)
+    return bool(_SHOP_VISIT_TOPIC.search(words) and set(words.split()) <= _SHOP_VISIT_WORDS)
 
 
 def is_acknowledgement(text: str) -> bool:
@@ -134,6 +175,8 @@ def requires_staff(text: str, configured_topics: str) -> bool:
 
 
 def clarification_for(pending: str, subject: str | None = None) -> str:
+    if _SEND_INFORMATION.search(pending) and re.search(r"\b(?:фото\w*|видео\w*)\b", pending, re.I):
+        return "Дополнительных фото и видео у меня сейчас нет. Могу проверить характеристики конкретной модели по прайсу."
     if re.search(r"\b(?:сколько|поч[её]м|цен[ауы])\b", pending, re.I) and re.search(
         r"\bзащитн\w*\s+стекл\w*\b", pending, re.I
     ):
@@ -146,7 +189,7 @@ def clarification_for(pending: str, subject: str | None = None) -> str:
                 else "Подскажите, пожалуйста, для какой модели нужна стоимость ремонта?")
     if subject and re.search(r"\b(?:этот или тот|не понял[аи]? какой|какой именно)\b", normalize(pending)):
         return f"Мы смотрели {subject}. Подскажите, какой вариант уточнить — можно назвать цвет, память или цену из списка."
-    if _DELIVERY_REQUEST.search(pending):
+    if _delivery_requested(pending):
         return "Подскажите, пожалуйста, в какой город нужна доставка?"
     if _WARRANTY.search(pending):
         return "Подскажите, пожалуйста, вас интересует срок гарантии или обращение по уже купленному товару?"
@@ -166,6 +209,11 @@ def declines_booking(text: str) -> bool:
 
 def booking_question_reply(pending: str, order_status: str | None, cancelable: bool) -> str | None:
     words = normalize(pending)
+    if not order_status and declines_booking(words) and re.fullmatch(
+        r"(?:(?:стоп|нет|спасибо|я|пока|передумал[аи]?|пожалуйста|ничего|давайте) )*"
+        r"(?:ничего )?(?:оформлять|бронировать|откладывать) (?:пока )?не (?:надо|нужно)", words,
+    ):
+        return "Хорошо, оставим без брони."
     if not re.search(r"\b(?:брон\w*|заброн\w*|заказ\w*|заявк\w*)\b", words):
         return None
     tokens = set(words.split())
@@ -215,6 +263,28 @@ def booking_consent(pending: str, history: list[tuple[str, str]]) -> bool:
     return False
 
 
+def timed_booking_prompt(pending: str, history: list[tuple[str, str]], hours: tuple[str, str] | None) -> str | None:
+    clock = _BOOKING_TIME.search(pending)
+    if not clock or not set(normalize(pending[:clock.start()] + " " + pending[clock.end():]).split()) <= _TIME_ONLY_BOOKING_WORDS:
+        return None
+    if not booking_consent(pending, history):
+        return None
+    hour, minute = int(clock[1]), clock[2] or "00"
+    timestamp = f"{hour:02d}:{minute}"
+    if hours and hours[0] < hours[1] and not hours[0] <= timestamp < hours[1]:
+        if hour < 12 and len(clock[1]) == 1 and not clock[2]:
+            evening = f"{hour + 12:02d}:00"
+            if hours[0] <= evening < hours[1]:
+                return f"Мы работаем с {hours[0]} до {hours[1]}. Вы имеете в виду {evening}?"
+        return f"В {timestamp} магазин закрыт. Для самовывоза можно выбрать время с {hours[0]} до {hours[1]}."
+    messages = [text for author, text in history if author == "client"]
+    name, phone = customer_pickup_contacts([*messages, pending])
+    missing = [label for label, value in (("ФИО", name), ("номер телефона", phone)) if not value]
+    if not missing:
+        return None
+    return f"Понял, вы планируете подъехать к {timestamp}. Для брони напишите, пожалуйста, {' и '.join(missing)}."
+
+
 def customer_phones(messages: list[str]) -> list[str]:
     return [match[0].strip() for text in messages for match in _CONTACT.finditer(text)]
 
@@ -262,6 +332,38 @@ class ShopAnswers:
     question: str | None = None
 
 
+def _delivery_requested(text: str) -> bool:
+    if _SEND_INFORMATION.search(text) and _CARRIER_LINK.search(text):
+        return False
+    text = _SEND_INFORMATION.sub("", text)
+    return bool(_DELIVERY_REQUEST.search(_DECLINE_CARRIER.sub("", _DECLINE_DELIVERY.sub("", text))))
+
+
+def _delivery_area(text: str) -> str | None:
+    text = _NEGATED_CITY.sub("", text)
+    if re.search(r"\bиз\s+[а-яё-]+", text, re.I):
+        destination = re.sub(r"\bиз\s+[а-яё-]+", "", text, flags=re.I)
+        if _LOCAL.search(destination) or mentions_other_city(destination):
+            text = destination
+    regional = _REGION.search(text) or mentions_other_city(_LOCAL.sub("", text))
+    if regional and _LOCAL.search(text):
+        return "choice"
+    if regional:
+        return "region"
+    if _LOCAL.search(text):
+        return "moscow"
+    return None
+
+
+def _purchase_before_shipping(part: str) -> str:
+    # Keep the selected item in “хочу Pixel 256 с доставкой в Казань”.
+    match = _DELIVERY_REQUEST.search(part)
+    if not match:
+        return ""
+    before = re.sub(r"\b(?:по|в|до|со?|через)\s*$", "", part[:match.start()].strip(), flags=re.I).strip(" ,")
+    return before if mentions_product(before) or refers_to_listing(before) else ""
+
+
 def shop_answers(pending: str, knowledge: str, history: list[tuple[str, str]]) -> ShopAnswers:
     """Answer independent service questions from the current shop policy."""
     sections = _policy_sections(knowledge)
@@ -272,6 +374,14 @@ def shop_answers(pending: str, knowledge: str, history: list[tuple[str, str]]) -
     regional = next((line for line in delivery if _REGION_POLICY.match(line)), "")
     pickup = next((line for line in delivery if _SELF_PICKUP_POLICY.match(line)), "")
     parts = _SPLIT_TOPICS.split(pending)
+    last_answer = next((message for who, message in reversed(history) if who != "client"), "")
+    asked_city = bool(re.search(r"в какой город|какой город доставки", last_answer, re.I))
+    asked_address = bool(_DELIVERY.search(last_answer) and _ADDRESS_REQUEST.search(last_answer))
+    current_area = _delivery_area(pending)
+    delivery_in_turn = _delivery_requested(pending)
+    # A buyer can send the destination and the shipping question in separate messages.
+    area = current_area or next((region for who, message in reversed(history[-10:]) if who == "client"
+                                 and (region := _delivery_area(message))), None)
     answers: list[str] = []
     remaining: list[str] = []
     next_question = None
@@ -279,24 +389,49 @@ def shop_answers(pending: str, knowledge: str, history: list[tuple[str, str]]) -
         part = part.strip()
         if not part:
             continue
+        if _CARRIER_LINK.search(part) and _SEND_INFORMATION.search(part):
+            next_question = "Вам нужна ссылка на пункт выдачи или хотите отследить отправление?"
+            continue
+        decline = _DECLINE_DELIVERY.search(part) or _DECLINE_CARRIER.search(part)
+        if decline and not _SEND_INFORMATION.search(part):
+            answers.append("Понял, этот способ доставки вам не подходит." if decline.re == _DECLINE_CARRIER else "Хорошо, без доставки.")
+            part = (part[:decline.start()] + " " + part[decline.end():]).strip(" ,.!?")
+            if pickup and _PICKUP_IN_PERSON.fullmatch(part):
+                answers.extend(_statements([pickup]))
+                continue
+            if not part or (_CITY_ONLY.fullmatch(part) and _delivery_area(part)):
+                continue
         if re.fullmatch(r"не (?:сколько стоит|про цену|про стоимость)", normalize(part)) and len(parts) > 1:
             continue
+        city_words = normalize(_NEGATED_CITY.sub("", part)).removeprefix("а ")
+        city_only = bool(_delivery_area(part) and _CITY_ONLY.fullmatch(city_words))
+        shipping = _delivery_requested(part) or (city_only and asked_city)
+        if city_only and not shipping and delivery_in_turn:
+            continue
+        if asked_address and _ADDRESS_FRAGMENT.search(part) and _ADDRESS_NUMBER.search(part) and not (
+            _OTHER_REQUEST.search(part) or mentions_product(part) or refers_to_listing(part) or "?" in part
+        ):
+            answers.append("Спасибо, адрес для доставки получил.")
+            continue
+        if _STAFF_CASE.search(part) and shipping:
+            remaining.append(part)
+            continue
         if _TRANSIT_TIME.search(part):
-            last_answer = next((message for who, message in reversed(history) if who != "client"), "")
-            if _DELIVERY_REQUEST.search(part) or _DELIVERY.search(last_answer):
+            if shipping or _DELIVERY.search(last_answer):
                 answers.append("Точный срок зависит от маршрута доставки.")
-                if _ADDRESS_REQUEST.search(last_answer) and _DELIVERY.search(last_answer):
+                if asked_address:
                     next_question = "Пришлите, пожалуйста, адрес доставки или пункт выдачи, чтобы уточнить срок."
-                elif not mentions_other_city(part) and not _LOCAL.search(part):
+                elif not area:
                     next_question = "Подскажите, пожалуйста, в какой город нужна доставка?"
                 continue
         if warranty and _WARRANTY.search(part) and re.fullmatch(
             r"(?:а |на )?(?:на )?(?:сколько|скок[ао]?) (?:лет|месяцев|дней) (?:там )?гаранти\w*"
-            r"|(?:а )?гаранти\w* на (?:сколько|скок[ао]?)(?: лет| месяцев| дней)?", normalize(part)
+            r"|(?:а )?гаранти\w* (?:на )?(?:сколько|скок[ао]?)(?: лет| месяцев| дней)?", normalize(part)
         ):
             answers.append(warranty)
             continue
-        if warranty and _WARRANTY.search(part) and not (_STAFF_CASE.search(part) or _DELIVERY_REQUEST.search(part)
+        if warranty and _WARRANTY.search(part) and not (_STAFF_CASE.search(part) or shipping
+                or re.search(r"\b(?:без гарантии|дешевле|дороже)\b", part, re.I)
                 or _NON_DELIVERY_PRICE.search(part) or _DELIVERY_PRICE.search(part)):
             answers.append(warranty)
             continue
@@ -305,17 +440,24 @@ def shop_answers(pending: str, knowledge: str, history: list[tuple[str, str]]) -
         ):
             answers.extend(_statements([pickup]))
             continue
-        if not (local or regional) or not _DELIVERY_REQUEST.search(part) or _NON_DELIVERY_PRICE.search(part):
+        if not (local or regional) or not shipping:
             remaining.append(part)
             continue
-        location = part
-        if not (_REGION.search(part) or _LOCAL.search(part) or mentions_other_city(part)):
-            location = next((message for author, message in reversed(history[-10:]) if author == "client"
-                             and (_REGION.search(message) or _LOCAL.search(message) or mentions_other_city(message))), "")
-        out_of_town = bool(_REGION.search(location) or mentions_other_city(location))
-        policy = regional if out_of_town else local if _LOCAL.search(location) else ""
+        purchase = _purchase_before_shipping(part)
+        shipping_question = part[len(purchase):].strip() if purchase else part
+        if _NON_DELIVERY_PRICE.search(shipping_question) and not re.search(
+            rf"\b(?:по\s*ч[её]м|сколько\s+за|цена\s+на)\s+(?:достав\w*|отправ\w*|{_CARRIER}|курьер\w*)\b",
+            shipping_question, re.I,
+        ):
+            remaining.append(part)
+            continue
+        destination = _delivery_area(part) or area
+        out_of_town = destination == "region"
+        policy = regional if out_of_town else local if destination == "moscow" else ""
         if policy:
             answers.extend(_statements([policy]))
+            if purchase:
+                remaining.append(purchase)
             if re.search(r"\b(?:оба|обе|обоих|обеих|дв[ае]\s+товара)\b", part, re.I) and re.search(
                 r"\b(?:вместе|одн\w*\s+посылк\w*)\b", part, re.I
             ):
@@ -323,8 +465,10 @@ def shop_answers(pending: str, knowledge: str, history: list[tuple[str, str]]) -
             if not (_ADDRESS_FRAGMENT.search(part) and _ADDRESS_NUMBER.search(part)):
                 next_question = ("Подскажите, пожалуйста, какой пункт выдачи СДЭК вам удобен?"
                                  if out_of_town else "Подскажите, пожалуйста, адрес доставки.")
-        elif not location and not _DELIVERY_PRICE.search(part):
+        elif not destination or destination == "choice":
             next_question = "Подскажите, пожалуйста, в какой город нужна доставка?"
+            if purchase:
+                remaining.append(purchase)
         else:
             remaining.append(part)
     return ShopAnswers("\n".join(remaining) if answers or next_question else pending,
