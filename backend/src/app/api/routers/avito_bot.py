@@ -663,8 +663,6 @@ async def test_listings() -> list[str]:
              summary="Тест диалога без сохранения: выбор товара и отдельный сценарий trade-in")
 async def test_chat(body: TestIn) -> DecisionOut:
     order_status = body.order_status
-    if order_status == "pending" and bot.wants_cancel(body.text):
-        order_status = "cancelled"
     if body.needs_human:
         return DecisionOut(
             action="silent", text=None, source=None, rule_id=None, delay_seconds=0,

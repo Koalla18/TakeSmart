@@ -140,7 +140,8 @@ def mentions_other_city(text: str) -> bool:
 _CLOSING = re.compile(r"подума\w*|не\s+актуальн\w*|до\s+завтра|пока\b|до\s+свидания|всего\s+доброго|"
                       r"спасиб\w*|благодар\w*|и\s+вам\b|отлично\b|хорошего\s+(дня|вечера)", re.IGNORECASE)
 _QUESTIONISH = re.compile(r"\?|как\b|сколько|когда|где|куда|почём|почему|есть|можно|какой|какая|какие|"
-                          r"цен\w*|доставк\w*|брон\w*|наличи\w*|гарант\w*|адрес|регион|цвет|память|объём", re.IGNORECASE)
+                          r"цен\w*|доставк\w*|брон\w*|наличи\w*|гарант\w*|адрес|регион|цвет|память|объём|"
+                          r"карт\w*|кредит\w*|трейд\w*|рассроч\w*|перевод\w*", re.IGNORECASE)
 _FAREWELL_BOT = re.compile(r"хорошего\s+(дня|вечера|настроения)|доброй\s+ночи|всего\s+доброго|"
                            r"приятн\w+|хороших\s+выходных|рад\w*\s+помочь|обращайтесь", re.IGNORECASE)
 
@@ -151,7 +152,7 @@ def is_closing_message(text: str) -> bool:
     t = normalize(text)
     if len(t.split()) > RULE_ONLY_MAX_WORDS or not _CLOSING.search(t):
         return False
-    return not _QUESTIONISH.search(t)
+    return "?" not in text and not _QUESTIONISH.search(t)
 
 
 def bot_farewelled(ctx: "ChatContext") -> bool:
@@ -426,7 +427,8 @@ def build_system_prompt(cfg: PromptConfig, rules: Sequence[RuleLike], ctx: ChatC
                   "если похожего нет совсем или покупатель хочет именно отсутствующий вариант под заказ.",
                   "- Цены и наличие — только из справочника и подробного списка, ничего не придумывай."]
     if examples:
-        parts += ["", "Как сотрудники магазина отвечали в похожих случаях (повторяй их факты и манеру):"]
+        parts += ["", "Примеры стиля сотрудников. Цены, наличие, сроки и условия в старых примерах могли измениться. "
+                      "Проверяй их по актуальным данным перед ответом:"]
         for q, a in examples:
             parts.append(f"Покупатель: {q.strip()[:300]}\nСотрудник: {a.strip()[:500]}")
     if hint:
@@ -447,7 +449,8 @@ def build_system_prompt(cfg: PromptConfig, rules: Sequence[RuleLike], ctx: ChatC
             'Когда всё есть — добавь в JSON поле "order": {"item": номер товара в квадратных скобках, '
             '"method": "pickup" или "delivery", "address": "адрес или пусто", "name": "ФИО как написал покупатель", '
             '"phone": "телефон как в переписке", "email": "почта или пусто", "comment": "пожелания или пусто"}, '
-            "а в reply подтверди заявку своими словами: менеджер свяжется для подтверждения.",
+            "а в reply дай короткий ответ без утверждения, что заявка сохранена. "
+            "Подтверждение добавит сервер после успешного оформления.",
         ]
     parts += [
         "",
@@ -495,6 +498,7 @@ class LlmVerdict:
     order: dict[str, Any] | None = None
     cancel_order: bool = False
     off_topic: bool = False
+    malformed: bool = False
 
 
 _JSON_OBJ = re.compile(r"\{.*\}", re.DOTALL)
@@ -509,16 +513,18 @@ def parse_llm_answer(raw: str) -> LlmVerdict:
             data = json.loads(m.group(0))
             order = data.get("order")
             return LlmVerdict(
-                reply=str(data.get("reply") or "").strip(),
-                handoff=bool(data.get("handoff")),
-                reason=str(data.get("reason") or "").strip()[:200],
+                reply=data["reply"].strip() if isinstance(data.get("reply"), str) else "",
+                handoff=data.get("handoff") is True,
+                reason=data["reason"].strip()[:200] if isinstance(data.get("reason"), str) else "",
                 order=order if isinstance(order, dict) and order.get("item") else None,
                 cancel_order=data.get("cancel_order") is True,
                 off_topic=data.get("off_topic") is True,
             )
         except (ValueError, TypeError):
             pass
-    # Модель ответила просто текстом — принимаем как ответ
+    if raw.startswith(("{", "[")):
+        return LlmVerdict(reply="", handoff=False, reason="", malformed=True)
+    # Обычный текст проходит те же проверки, что поле reply.
     return LlmVerdict(reply=raw, handoff=False, reason="")
 
 
@@ -749,21 +755,29 @@ _CANCEL = re.compile(
     r"снимите\s+(бронь|резерв)|не\s+приеду)")
 _NOT_CANCEL = re.compile(r"\bне\s+(надо|нужно|стоит)\s+отмен|\bне\s+отмен|"
                          r"\bотмен\w*\s+(?:(?:заказа|брони|заявки)\s+)?не\s+(?:нуж\w*|надо|требу\w*)")
+_CANCEL_QUESTION = re.compile(
+    r"\b(?:как|можно(?: ли)?|смогу(?: ли)?|можно будет|сколько стоит|что если)\b[^.!?\n]{0,45}\bотмен\w*|"
+    r"\b(?:отмена|отменить)\b[^.!?\n]{0,45}\b(?:возможн\w*|можно|платн\w*|бесплатн\w*)"
+)
 
 
 def wants_cancel(text: str) -> bool:
     """Покупатель явно отменяет бронь. «Не надо отменять» отменой не считается."""
-    low = normalize(text)
-    return bool(_CANCEL.search(low)) and not _NOT_CANCEL.search(low)
+    for part in reversed(re.split(r"[.!?\n;]+", text)):
+        low = normalize(part)
+        if _NOT_CANCEL.search(low):
+            return False
+        if _CANCEL.search(low) and not _CANCEL_QUESTION.search(low):
+            return True
+    return False
 
 
 def order_note_for_prompt(number: str, status: str) -> str:
     if status == "cancelled":
         return (f"Заявка покупателя №{number} отменена по его просьбе. Вежливо подтверди отмену и скажи, "
                 "что будешь рад помочь, если передумает. Не уговаривай.")
-    return (f"У покупателя оформлена заявка №{number}. Если он явно и однозначно отменяет её (передумал, "
-            'не нужно, не приедет) — добавь в JSON "cancel_order": true и вежливо подтверди отмену. '
-            "Если только сомневается или спрашивает, можно ли отменить — не отменяй, уточни.")
+    return (f"У покупателя оформлена заявка №{number}. Состояние заявки меняет сервер. "
+            "При вопросе об отмене объясни текущий статус и не обещай, что заявка уже отменена.")
 
 
 # ── Каталог для модели: справочник и поиск ───────────────────────────────────

@@ -74,7 +74,8 @@ _STOCK_DENIAL = re.compile(
 )
 _VARIANT_FILLER = re.compile(
     r"\b(?:а|и|да|мне|вам|у|вас|нужен|нужна|нужно|нужны|надо|хочу|хотел|хотела|"
-    r"бы|можно|есть|имеется|бывает|в|на|цвет|цвете|цвета|вариант|памяти|только|пожалуйста|подскажите)\b"
+    r"бы|можно|есть|имеется|бывает|в|на|цвет|цвете|цвета|вариант|памяти|только|пожалуйста|подскажите|"
+    r"наверное|наверно|пожалуй|лучше|думаю|давайте|скорее всего|все таки)\b"
 )
 _AVAILABILITY_TURN = re.compile(
     r"(?:(?:а|подскажите|пожалуйста) )*"
@@ -82,6 +83,10 @@ _AVAILABILITY_TURN = re.compile(
 )
 _COLOR_TURN = re.compile(r"(?:(?:а|подскажите|пожалуйста) )*(?:какие цвета(?: есть| в наличии)?|в каких цветах(?: есть)?)")
 _TRANSFER = re.compile(r"\b(?:перевод\w*|безнал\w*|реквизит\w*|бик|(?:расч[её]тн\w*|номер)\s+сч[её]т\w*)\b", re.IGNORECASE)
+_TRANSFER_DETAILS = re.compile(
+    r"\b(?:реквизит\w*|бик|номер\s+сч[её]т\w*|банк\s+получател\w*|расч[её]тн\w*\s+сч[её]т\w*|"
+    r"юрлиц\w*|юридическ\w*\s+лиц\w*)\b", re.I,
+)
 _CARD = re.compile(r"\b(?:(?:по|оплата)\s+(?:банковской\s+)?карте|картой|qr|куар)\b", re.IGNORECASE)
 _CARD_FOLLOWUP = re.compile(r"\s*(?:а\s+)?(?:по карте|картой|qr|куар)\s*\?*\s*", re.IGNORECASE)
 _CREDIT = re.compile(r"\bкредит(?:а|е|ом|у|ы)?\b", re.I)
@@ -142,6 +147,80 @@ _BUYER_VOICE = re.compile(
     r"(?:могу ли я|могу я|можно ли)\s+(?:вам\s+)?(?:оплатить|купить|приехать|перевести|сделать перевод)|"
     r"(?:хочу|хотел[аи] бы)\s+(?:у вас\s+)?(?:купить|узнать цену|заказать))\b", re.IGNORECASE,
 )
+_BASKET_CATEGORIES = {
+    "computer": re.compile(r"\b(?:мак(?:а|е|ом|у)?|макбук\w*|macbook|ноутбук\w*)\b", re.I),
+    "smartphone": re.compile(r"\b(?:айфон\w*|iphone|самсунг\w*|samsung|(?<!номер )телефон\w*|пиксел\w*|pixel)\b", re.I),
+    "tablet": re.compile(r"\b(?:айпад\w*|ipad|планшет\w*)\b", re.I),
+    "console": re.compile(r"\b(?:playstation|плейстейшн\w*|плойк\w*|ps5|приставк\w*)\b", re.I),
+    "haircare": re.compile(r"\b(?:дайсон\w*|dyson|стайлер\w*|фен\w*)\b", re.I),
+}
+_BASKET_ACTION = re.compile(r"\b(?:оба|обе|подъед\w*|приед\w*|приехать|оформ\w*|брон\w*|заброниру\w*|"
+                            r"отлож\w*|куп\w*|возьм\w*|поч[её]м|цен\w*)\b", re.I)
+_BASKET_CONTEXT = re.compile(r"\b(?:оба|обе|обоих|обеих)\b", re.I)
+_PICKUP_CONSENT = re.compile(r"\b(?:самовывоз\w*|подъед\w*|подъех\w*|приед\w*|приех\w*|заберу|зайду)\b", re.I)
+_DELIVERY_CHOICE = re.compile(r"\b(?:с доставкой|доставьте|курьером|отправьте|сдэк|доставка)\b", re.I)
+_FUTURE_PICKUP = re.compile(r"\b(?:завтра|послезавтра|в другой день)\b", re.I)
+_SAME_DAY_RESERVE = re.compile(r"\bброн\w*\b[^.!?\n]{0,90}\bдень\s*[-–—]?\s*в\s*[-–—]?\s*день\b", re.I)
+
+
+def basket_categories(ctx: ChatContext, pending: str, consent: bool) -> set[str]:
+    categories = {category for category, pattern in _BASKET_CATEGORIES.items() if pattern.search(pending)}
+    if len(categories) > 1 and _BASKET_ACTION.search(pending):
+        return categories
+    latest = next((message for author, message in reversed(ctx.history) if author in ("bot", "staff")), "")
+    if not (_BASKET_CONTEXT.search(pending) or (consent and "для брони обоих" in normalize(latest))):
+        return set()
+    options = (ctx.quoted_subject or {}).get("options", [])
+    categories = {option["category"] for option in options if option.get("category")}
+    if len(categories) > 1:
+        return categories
+    categories = {category for category, pattern in _BASKET_CATEGORIES.items() if pattern.search(latest)}
+    return categories if len(categories) > 1 else set()
+
+
+def asks_for_both(pending: str) -> bool:
+    return bool(_BASKET_CONTEXT.search(pending))
+
+
+def basket_category_label(category: str) -> str:
+    return {"computer": "ноутбука", "smartphone": "телефона", "tablet": "планшета", "console": "приставки",
+            "haircare": "стайлера"}.get(category, "второго товара")
+
+
+def basket_subjects(ctx: ChatContext, categories: set[str], palette: ImportColors) -> dict[str, ProductQuery | None]:
+    subjects: dict[str, ProductQuery | None] = {}
+    for author, text in reversed(ctx.history):
+        if author not in ("bot", "staff"):
+            continue
+        alternatives: dict[str, dict[str, ProductQuery]] = {}
+        for line in text.splitlines():
+            match = _SENT_PRICE.fullmatch(line)
+            query = listing_query(match["title"] if match else None, palette)
+            if query and query.category in categories and query.category not in subjects:
+                alternatives.setdefault(query.category, {})[query.model_dump_json()] = query
+        for category, queries in alternatives.items():
+            subjects[category] = next(iter(queries.values())) if len(queries) == 1 else None
+    listing = listing_query(ctx.item_title, palette)
+    if listing and listing.category in categories:
+        subjects.setdefault(listing.category, listing)
+    return subjects
+
+
+def pickup_plan(pending: str, history: list[tuple[str, str]]) -> str:
+    for message in (pending, *(text for author, text in reversed(history[-12:]) if author == "client")):
+        if _DELIVERY_CHOICE.search(message):
+            return ""
+        if _PICKUP_CONSENT.search(message):
+            return message
+    return ""
+
+
+def requests_delivery(pending: str) -> bool:
+    return bool(_DELIVERY_CHOICE.search(pending))
+
+
+def reserve_on_day_of_pickup(plan: str, knowledge: str) -> bool:
+    return bool(_FUTURE_PICKUP.search(plan) and _SAME_DAY_RESERVE.search(knowledge))
 
 
 @dataclass
@@ -683,6 +762,22 @@ def confirm_price(ctx: ChatContext, pending: str, results: list[SearchResult], p
     return f"Вот актуальная цена по прайсу {terms}.\n\n{price_text}"
 
 
+def recent_retail_prices(history: list[tuple[str, str]]) -> set[int]:
+    """Only use the latest actual price list presented in this dialogue."""
+    for author, text in reversed(history):
+        if author not in ("bot", "staff"):
+            continue
+        if "Подходит вам эта цена?" in text:
+            update = re.search(r"Сейчас этот вариант стоит ([\d \u00a0\u202f]+) ₽", text)
+            if update:
+                return {int("".join(update[1].split()))}
+        prices = {int("".join(match["retail"].split())) for line in text.splitlines()
+                  if (match := _SENT_PRICE.fullmatch(line))}
+        if prices:
+            return prices
+    return set()
+
+
 def supplemental_question(text: str) -> str:
     """Keep an independently phrased additional question, with the catalog result as its product context."""
     parts = _SUPPLEMENT_CLAUSE.split(text)
@@ -690,11 +785,13 @@ def supplemental_question(text: str) -> str:
     return "\n".join(questions)
 
 
-def financing_only(pending: str) -> bool:
-    if not (_CREDIT.search(pending) or _INSTALLMENTS.search(pending)):
+def payment_only(pending: str) -> bool:
+    if not any(topic.search(pending) for topic in (_CREDIT, _INSTALLMENTS, _TRANSFER, _CARD)):
+        return False
+    if _CARD_FOLLOWUP.fullmatch(pending):
         return False
     remainder = pending
-    for topic in (_CREDIT, _INSTALLMENTS, _CARD, _BARE_TRADE_IN):
+    for topic in (_CREDIT, _INSTALLMENTS, _CARD, _TRANSFER, _BARE_TRADE_IN):
         remainder = topic.sub(" ", remainder)
     return all(_FINANCING_FILLER.fullmatch(word) for word in normalize(remainder).split())
 
@@ -705,6 +802,22 @@ def asks_trade_in(pending: str) -> bool:
 
 def asks_card(pending: str) -> bool:
     return bool(_CARD.search(pending))
+
+
+def asks_transfer_details(pending: str) -> bool:
+    return bool(_TRANSFER_DETAILS.search(pending))
+
+
+def transfer_reply(pending: str, knowledge: str) -> str:
+    if not _TRANSFER.search(pending):
+        return ""
+    for statement in re.split(r"(?<=[.!?])\s+|[;\n]+", knowledge):
+        text = statement.strip()
+        if re.match(r"^(?:оплата\s+)?переводом\s*(?:[—–-]\s*)?(?:плюс\s+|\+)\s*\d+(?:[,.]\d+)?\s*%", text, re.I):
+            return text.rstrip(".") + "."
+    if asks_transfer_details(pending):
+        return ""
+    return "Пока не могу подтвердить условия оплаты переводом."
 
 
 def financing_reply(pending: str, knowledge: str) -> str:

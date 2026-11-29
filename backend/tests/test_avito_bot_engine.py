@@ -324,7 +324,7 @@ def test_cancel_detection():
         assert not wants_cancel(t), t
     assert parse_llm_answer('{"reply": "Отменила", "cancel_order": true}').cancel_order
     assert not parse_llm_answer('{"reply": "Ок", "cancel_order": "yes"}').cancel_order
-    assert "cancel_order" in order_note_for_prompt("TM-1", "pending")
+    assert "сервер" in order_note_for_prompt("TM-1", "pending")
     assert "отменена" in order_note_for_prompt("TM-1", "cancelled")
 
 
@@ -831,12 +831,11 @@ def test_decide_fixes_stale_price_before_sending():
     assert d.action == "reply" and "131 990" in d.text and "127 990" not in d.text
 
 
-def test_decide_unknown_price_goes_to_manager_not_to_client():
-    """Выдуманная цена покупателю НЕ отправляется — молчание и handoff сотруднику."""
+def test_decide_unknown_price_asks_for_the_configuration():
     no_anchor = ChatContext(None, None, "Алексей", [])
     d = _run_decide('{"reply": "Есть такой — 99 990 ₽", "handoff": false}',
                     "почём?", _decide_cfg(), ctx=no_anchor, greet=False)
-    assert d.action == "handoff" and d.text is None and "не из прайса" in d.reason
+    assert d.action == "reply" and "модель и комплектацию" in d.text and "99 990" not in d.text
 
 
 def test_decide_wrong_price_of_known_item_is_corrected():
@@ -873,6 +872,16 @@ def test_decide_asks_contacts_and_does_not_book_without_them():
 def test_decide_filters_a_booking_claim_without_saved_order():
     decision = _run_decide('{"reply": "Заявка оформлена"}', "Есть в наличии?", _decide_cfg(), greet=False)
     assert decision.action == "reply" and not decision.order and "оформлена" not in decision.text
+
+
+def test_decide_requires_purchase_consent_and_buyer_contacts():
+    bogus = ('{"reply":"Заявка оформлена.","order":{"item":1,"method":"pickup",'
+             '"name":"Иванов Иван","phone":"+79990000001"}}')
+    for text in ("Можно оплатить по карте завтра?", "забронируйте на сегодня", "не надо, я только смотрю"):
+        decision = _run_decide(bogus, text, _decide_cfg(), products=[_FakeProduct()], greet=False)
+        assert decision.action == "reply"
+        assert decision.order is None
+        assert "оформлена" not in decision.text
 
 
 def test_variant_fact_check_uses_the_catalog_for_sim_and_availability():
@@ -950,12 +959,12 @@ def test_decide_moscow_delivery_rule_does_not_hijack_region_question():
     assert d.action == "reply" and "СДЭК" in d.text
 
 
-def test_decide_closing_goes_to_model_not_to_sales_rule():
+def test_decide_closing_uses_a_farewell_without_sales_offer():
     """«Спасибо, подумаю до завтра» — не автоответ «Желаете оформить доставку?», а прощание модели (ТЗ §13)."""
     thanks = R("thanks", ["спасибо", "ок"], "Желаете оформить доставку или забронировать товар?")
     d = _run_decide('{"reply": "Хорошо, Алексей! Если что — я на связи. Хорошего вечера!", "handoff": false}',
                     "Спасибо, подумаю до завтра", _decide_cfg(), rules=[thanks], greet=False)
-    assert d.action == "reply" and d.source == "llm" and "оформить доставку" not in d.text
+    assert d.action == "reply" and d.source == "rule" and "оформить доставку" not in d.text
 
 
 def test_decide_silent_after_farewell():
@@ -1024,11 +1033,11 @@ def test_audit_price_ambiguous_variant_goes_to_handoff_not_to_wrong_price():
     assert replaced and "129 990" in fixed and not unknown
 
 
-def test_decide_invented_color_goes_to_manager_not_to_client():
+def test_decide_invented_color_is_replaced_with_a_clarification():
     """Цвет, которого нет у модели в прайсе, покупателю НЕ отправляется — молчание и handoff."""
     d = _run_decide('{"reply": "Да, есть голубой 17 Pro Max — 131 990 ₽", "handoff": false}',
                     "какие цвета в наличии?", _decide_cfg(), greet=False)
-    assert d.action == "handoff" and d.text is None and "цвет" in d.reason
+    assert d.action == "reply" and d.text.endswith("?") and "синий" not in d.text.lower()
     # Разрешённый цвет проходит без handoff
     d = _run_decide('{"reply": "Да, есть бордовый — 131 990 ₽", "handoff": false}',
                     "есть бордовый?", _decide_cfg(), greet=False)

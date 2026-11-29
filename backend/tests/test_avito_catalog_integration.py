@@ -696,6 +696,204 @@ Google Pixel 11 Pro XL 12/256 ГБ Obsidian — 82 990 ₽
                 self.assertIn(expected, text)
                 self.assertEqual(text.count("₽"), 1)
 
+    async def test_multi_question_sales_dialog_uses_verified_facts_even_without_llm(self):
+        title = "iPhone 17 Pro, 256 ГБ, Orange, SIM + eSIM"
+        knowledge = """ОПЛАТА
+Переводом — плюс 3% к цене. Кредит — плюс 15% к стоимости.
+ГАРАНТИЯ И ВОЗВРАТ
+12 месяцев гарантии от производителя и 14 дней от магазина. По жалобам обращайтесь к менеджеру.
+ДОСТАВКА
+По Москве — от 1250 ₽. Оплата товара курьеру наличными.
+В другие регионы — СДЭК по полной оплате. Попроси адрес ПВЗ СДЭК.
+Самовывоз из магазина бесплатно.
+МАГАЗИН
+Работаем ежедневно с 10:30 до 20:30.
+"""
+        cfg = AvitoBotConfig(enabled=True, persona_name="Илья", price_list=PRICE, knowledge=knowledge,
+                             llm_provider="deepseek", llm_api_key="unused-test-key", human_mode=False)
+        await self.save(cfg)
+        history = []
+
+        async def turn(text):
+            result = await preview_reply(PreviewInput(text=text, item_title=title, history=history))
+            history.extend([{"author": "client", "text": text}, *[
+                {"author": "bot", **message.model_dump()} for message in result.messages
+            ]])
+            return result, "\n".join(message.text for message in result.messages)
+
+        with patch.object(bot, "llm_call", new=AsyncMock(side_effect=AssertionError("routine tasks must not call the model"))):
+            result, text = await turn("По чём? Можно картой? И какая гарантия? Доставка в Норильск есть?")
+            self.assertEqual(result.action, "reply")
+            for expected in ("Илья", "99 000 ₽", "114 840 ₽", "12 месяцев", "СДЭК", "пункт выдачи"):
+                self.assertIn(expected, text)
+            self.assertEqual(text.count("?"), 1)
+            self.assertNotIn("1250", text)
+
+            result, text = await turn("Хочу оплатить картой или переводом")
+            self.assertEqual(result.action, "reply")
+            self.assertIn("плюс 16%", text)
+            self.assertIn("плюс 3%", text)
+            self.assertNotIn("Илья", text)
+
+            result, text = await turn("По чём? Пришлите номер счета и БИК")
+            self.assertEqual(result.action, "handoff")
+            self.assertIn("99 000 ₽", text)
+            self.assertIn("реквизитам поможет менеджер", text)
+
+            result, text = await turn("Вы живой человек?")
+            self.assertEqual(result.action, "reply")
+            self.assertIn("виртуальный помощник", text)
+            result, _ = await turn("Ок")
+            self.assertEqual(result.action, "silent")
+            result, text = await turn("Можно поговорить с живым менеджером?")
+            self.assertEqual(result.action, "handoff")
+            self.assertIn("менеджеру", text)
+
+    async def test_model_failures_preserve_the_sale_without_unnecessary_handoff(self):
+        await self.save(AvitoBotConfig(enabled=True, price_list=PRICE, llm_provider="deepseek",
+                                      llm_api_key="unused-test-key", human_mode=False))
+        text = "Почём? И какая гарантия?"
+        for raw in (
+            '{"queries":[]}',
+            '{"reply":"Могу ли я у вас оплатить?","handoff":true}',
+            '{"reply":"К сожалению, ничего не получится. Позову коллегу","handoff":true}',
+            '{"reply": "Да", ',
+            '{"reply":"Введите номер вашей карты и код из смс."}',
+        ):
+            model = AsyncMock(side_effect=['{"queries":[]}', raw])
+            with patch.object(bot, "llm_call", new=model):
+                answer = await preview_reply(PreviewInput(text=text, item_title=IPHONE))
+            self.assertEqual(answer.action, "reply", raw)
+            actual = " ".join(message.text for message in answer.messages)
+            self.assertIn("99 000 ₽", actual)
+            for unsafe in ("номер вашей карты", "позову коллегу", "могу ли я", '{"reply"'):
+                self.assertNotIn(unsafe, actual.lower())
+
+        with patch.object(bot, "llm_call", new=AsyncMock(side_effect=bot.llm_client.LlmError("timeout"))):
+            manual = await preview_reply(PreviewInput(text="Купленный телефон не работает, хочу вернуть деньги"))
+            self.assertEqual(manual.action, "handoff")
+            ordinary = await preview_reply(PreviewInput(text="Белый?", item_title=IPHONE))
+            self.assertEqual(ordinary.action, "reply")
+            self.assertTrue(ordinary.messages)
+
+    async def test_mac_and_blue_iphone_can_be_quoted_and_reserved_together(self):
+        mac = "MacBook Pro 14 M5 16/512 ГБ, Black, Индия"
+        blue = "iPhone 17 256 ГБ, Blue, Индия, SIM + eSIM"
+        text = (f"{mac} — 171 990 ₽\n{blue} — 75 990 ₽\n"
+                "iPhone 17 256 ГБ Sage Индия SIM + eSIM — 75 990 ₽\n"
+                "iPhone 17 512 ГБ Sage Индия SIM + eSIM — 89 500 ₽")
+        cfg = AvitoBotConfig(enabled=True, orders_enabled=True, price_list=text, human_mode=False,
+                             knowledge="Бронь только день в день.",
+                             llm_provider="deepseek", llm_api_key="unused-test-key")
+        await self.save(cfg)
+        async with AsyncSessionFactory.begin() as session:
+            cards = [Product(name=name, slug=str(uuid4()), brand="Apple", price=100000, stock_quantity=1)
+                     for name in (mac, blue)]
+            session.add_all(cards)
+            await session.flush()
+            card_ids = [card.id for card in cards]
+
+        history = []
+
+        async def turn(message):
+            response = await preview_reply(PreviewInput(text=message, item_title=mac, history=history))
+            history.extend([{"author": "client", "text": message}, *[
+                {"author": "bot", **reply.model_dump()} for reply in response.messages
+            ]])
+            return response, "\n".join(reply.text for reply in response.messages)
+
+        async def cards_for_price(session, query, limit, **_options):
+            return list(await session.scalars(select(Product).where(Product.id.in_(card_ids))))
+
+        with (patch.object(bot, "llm_call", new=AsyncMock(side_effect=AssertionError("grounded pickup should not need LLM"))),
+              patch.object(bot, "search_products", new=cards_for_price)):
+            unclear = await preview_reply(PreviewInput(
+                text="А если сейчас подъеду, мак и айфон оформишь?", item_title=mac,
+            ))
+            self.assertIn("какую модель телефона", unclear.messages[0].text)
+            self.assertIsNone(unclear.order)
+            for message in ("Почём?", "хорошо - а еще хочу к нему посмотреть айфон 17", "а 256 есть?"):
+                result, reply = await turn(message)
+                self.assertEqual(result.action, "reply", reply)
+            result, reply = await turn("хочу синий наверное")
+            self.assertEqual(result.action, "reply", reply)
+            self.assertIn("синий", reply)
+            self.assertIn("75 990 ₽", reply)
+            self.assertNotIn("шалфей", reply)
+
+            result, reply = await turn("а если сейчас подъеду - ты мне мак и айфон оформишь?")
+            self.assertIsNone(result.order)
+            self.assertIn("MacBook Pro", reply)
+            self.assertIn("iPhone 17", reply)
+            self.assertIn("синий", reply)
+            tomorrow = await preview_reply(PreviewInput(
+                text="Забронируйте оба, самовывоз завтра", item_title=mac, history=history,
+            ))
+            self.assertIsNone(tomorrow.order)
+            self.assertIn("Напишите, пожалуйста, в день визита", tomorrow.messages[0].text)
+
+            result, reply = await turn("Да, пожалуйста, забронируйте оба")
+            self.assertIsNone(result.order)
+            self.assertIn("Для брони обоих товаров", reply)
+            self.assertIn("номер телефона", reply)
+            result, reply = await turn("Иванов Иван, +79990000001")
+            self.assertIsNotNone(result.order, reply)
+            self.assertEqual(result.order["price"], 247980)
+            self.assertEqual({item["product_id"] for item in result.order["items"]}, {str(value) for value in card_ids})
+
+        async with AsyncSessionFactory.begin() as session:
+            chat = AvitoChat(avito_chat_id=f"multi-{uuid4()}", item_title=mac, is_simulated=True)
+            session.add(chat)
+            await session.flush()
+            altered = {**result.order, "items": [
+                result.order["items"][0], {**result.order["items"][1], "price": 1},
+            ]}
+            self.assertIn("цена изменилась", await bot.create_chat_order(session, chat, altered))
+            self.assertEqual(await session.scalar(select(func.count()).select_from(Order).where(
+                Order.customer_note.contains(str(chat.id)))), 0)
+            msg = AvitoMessage(chat_id=chat.id, author="bot", status="scheduled", text=reply, order_payload=result.order)
+            session.add(msg)
+            await session.flush()
+            msg_id = msg.id
+
+        with patch.object(bot, "send_order_push", new=AsyncMock()):
+            await bot.deliver_due_message(msg_id)
+        async with AsyncSessionFactory() as session:
+            msg = await session.get(AvitoMessage, msg_id)
+            self.assertEqual(msg.status, "sent")
+            self.assertIn("Заявка оформлена", msg.text)
+            actual = await session.get(Order, (await session.get(AvitoChat, msg.chat_id)).order_id)
+            await session.refresh(actual, attribute_names=["items"])
+            self.assertEqual(int(actual.total_amount), 247980)
+            self.assertEqual({item.product_id for item in actual.items}, set(card_ids))
+
+    async def test_cancellation_question_is_read_only_and_explicit_cancel_is_saved(self):
+        external = f"cancellation-{uuid4()}"
+        await self.save(AvitoBotConfig(enabled=True, orders_enabled=True, collect_messages_seconds=0, price_list=PRICE))
+        async with AsyncSessionFactory.begin() as session:
+            order = Order(order_number=f"TM-{uuid4().hex[:8]}", source="avito", customer_name="Тестовый клиент",
+                          customer_email="", shipping_address="Самовывоз", shipping_city="Москва",
+                          subtotal=99000, discount_amount=0, shipping_cost=0, total_amount=99000)
+            session.add(order)
+            await session.flush()
+            chat = AvitoChat(avito_chat_id=external, item_title=IPHONE, item_id=333,
+                             is_simulated=True, order_id=order.id, order_number=order.order_number)
+            session.add(chat)
+            await session.flush()
+            order_id, chat_id = order.id, chat.id
+
+        with patch.object(bot, "send_push_to_all", new=AsyncMock()):
+            await bot.handle_incoming(external, str(uuid4()), 999, "Отмена брони платная?")
+            async with AsyncSessionFactory() as session:
+                self.assertEqual((await session.get(Order, order_id)).status, "pending")
+            await bot.handle_incoming(external, str(uuid4()), 999, "Отмените бронь, пожалуйста.")
+            await bot._process_chat(chat_id)
+            async with AsyncSessionFactory() as session:
+                self.assertEqual((await session.get(Order, order_id)).status, "cancelled")
+                replies = list(await session.scalars(select(AvitoMessage.text).where(
+                    AvitoMessage.chat_id == chat_id, AvitoMessage.author == "bot")))
+                self.assertTrue(any("Заявка отменена" in reply for reply in replies), replies)
+
     async def test_storefront_configuration_is_found_without_borrowing_any_price(self):
         title = 'iPad Air 13 (M4, 2026) Wi-Fi 128 гб Starlight'
         storefront = 'Планшет Apple iPad Air 13" (M4, 2026) 128 ГБ Wi-Fi, Starlight (Сияющая звезда)'
@@ -1272,7 +1470,7 @@ Google Pixel 11 Pro XL 12/512 Snow — 88 990 ₽
             echo = await preview_reply(PreviewInput(
                 text="Белый Duo 1 ТБ сколько, и доставка есть?", item_id=1003, item_title=listing,
             ))
-            self.assertEqual(echo.action, "handoff", echo.reason)
+            self.assertEqual(echo.action, "reply", echo.reason)
             self.assertIn("264 990 ₽", echo.messages[0].text)
             self.assertNotIn("Илья, добрый вечер", echo.messages[0].text)
 
