@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 import redis.asyncio as aioredis
 
+from src.app.core.config import RELEASE_VERSION
 from src.app.core.logger import get_logger
 from src.app.database.session import get_db
 from src.app.redis.client import get_redis
@@ -54,7 +55,7 @@ async def health_check(
     return {
         "status": overall,
         "timestamp": datetime.now(timezone.utc).isoformat(),
-        "version": "0.1.0",
+        "version": RELEASE_VERSION,
         "services": {
             "database": db_status,
             "redis": redis_status,

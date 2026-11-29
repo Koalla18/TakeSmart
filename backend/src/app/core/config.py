@@ -7,12 +7,13 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # Корень проекта (два уровня вверх от этого файла: core → app → src → root)
 BASE_DIR = Path(__file__).resolve().parent.parent.parent.parent
 DEFAULT_SECRET_KEY = "changeme-set-in-production"
+RELEASE_VERSION = "0.1.1"
 
 
 class Settings(BaseSettings):
     # Application
     APP_TITLE: str = "TakesMart API"
-    APP_VERSION: str = "0.1.0"
+    APP_VERSION: str = RELEASE_VERSION
     APP_DEBUG: bool = False
     BASE_URL: str = "http://localhost:8000"
     # Публичный адрес витрины (для абсолютных ссылок в товарном фиде YML и т.п.).

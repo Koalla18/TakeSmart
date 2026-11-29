@@ -184,6 +184,13 @@ def listing_allowed(cfg: AvitoBotConfig, item_id: int | None) -> bool:
     return cfg.listing_scope == "all" or (item_id is not None and item_id in cfg.allowed_listing_ids)
 
 
+def is_trade_in_listing(cfg: AvitoBotConfig, item_id: int | None, title: str | None) -> bool:
+    return item_id in cfg.trade_in_listing_ids or bool(re.search(
+        r"\b(?:цена|стоимость)\s+(?:с|по|при)\s+(?:trade in|трейд ин)|\bс учетом\s+(?:trade in|трейд ин)",
+        normalize(title or ""),
+    ))
+
+
 def automatic_allowed(cfg: AvitoBotConfig, chat: AvitoChat) -> bool:
     return chat.is_simulated or (cfg.enabled and listing_allowed(cfg, chat.item_id))
 
@@ -479,21 +486,28 @@ async def quote_product(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatCon
     quote = avito_quotes.price_request(ctx, pending, palette)
     ready = llm_settings(cfg).ready
     intent = avito_catalog.SearchIntent(queries=[])
-    if not ready and quote is None:
+    purchase = avito_quotes.retail_part(pending)
+    product_options = quote is None and avito_quotes.asks_for_product_options(purchase)
+    explicit_product = avito_quotes.mentions_product(purchase)
+    if not ready and quote is None and not product_options:
         return CatalogContext(intent, [])
     if quote and quote.clarification:
         return CatalogContext(intent, [], quote=quote)
     import_id = await avito_catalog.active_import(session, cfg.price_list)
-    purchase = avito_quotes.retail_part(pending)
     grounded = []
-    if quote and avito_quotes.can_resolve_from_words(purchase) and (
+    if product_options or (quote and avito_quotes.can_resolve_from_words(purchase) and (
         not quote.queries or quote.queries[0].reference != "explicit"
-    ) and re.search(r"[a-zA-Z0-9]", purchase):
+    ) and (explicit_product or re.search(r"[a-zA-Z0-9]", purchase))):
         grounded = await avito_catalog.models_in_text(session, import_id, purchase)
-        if len(grounded) == 1:
-            quote.queries = [avito_quotes.query_from_words(grounded[0], purchase, palette)]
-        elif grounded:
+        usable_grounding = len(grounded) == 1 or bool(grounded and all(q.category == "console" for q in grounded))
+        if product_options and usable_grounding:
+            quote = avito_quotes.price_request(ctx, pending, palette, product_options=True)
+        if quote and usable_grounding:
+            quote.queries = [avito_quotes.query_from_words(query, purchase, palette) for query in grounded]
+        elif quote and grounded:
             quote.queries = []
+    if not ready and quote is None and not (product_options and explicit_product):
+        return CatalogContext(intent, [])
     search_parse_failed = False
     if ready and not (quote and quote.queries and not quote.supplement):
         try:
@@ -505,9 +519,23 @@ async def quote_product(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatCon
             if quote is None:
                 raise
             logger.warning("avito_bot_quote_intent_fallback", error_type=type(exc).__name__)
-    if quote is None and intent.price_requested:
-        quote = avito_quotes.QuoteRequest([], supplement=True)
+    if quote is None and (intent.price_requested or (product_options and explicit_product)):
+        quote = avito_quotes.QuoteRequest([], supplement=intent.price_requested)
     queries = quote.queries if quote and quote.queries else intent.queries
+    if explicit_product and avito_quotes.can_resolve_from_words(purchase):
+        brands = avito_catalog.mentioned_brands(purchase)
+        queries = [query for query in queries if query.reference == "explicit"]
+        if len(brands) == 1:
+            matching_queries = []
+            for query in queries:
+                query_brands = ({avito_catalog.brand_key(query.brand)} if query.brand
+                                else avito_catalog.mentioned_brands(query.model or ""))
+                if not query_brands or query_brands & brands:
+                    matching_queries.append(query)
+            queries = matching_queries
+        if not queries and (quote or product_options):
+            quote = quote or avito_quotes.QuoteRequest([])
+            quote.clarification = "Подскажите, пожалуйста, какую именно модель вы рассматриваете?"
     if quote and quote.has_separate_product and not grounded:
         # Телефон после «чехол для …» и модель в запросе ремонта не являются предметом цены.
         if re.search(r"\b(?:ремонт\w*|замен\w*\s+экран\w*)\b", purchase, re.IGNORECASE):
@@ -647,8 +675,28 @@ async def decide(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatContext, p
     visit_text, search_text = store_visit_reply(cfg, pending_text)
     if visit_text and not search_text:
         return Decision("reply", visit_text, "rule")
+    finance = avito_quotes.financing_reply(search_text, cfg.knowledge)
+    card_terms = f"При оплате картой — плюс {cfg.card_markup_percent:g}% к розничной цене."
     trade_device = avito_quotes.trade_in_phone(ctx.history, search_text)
     trade_rejection = avito_quotes.trade_in_rejection(trade_device, cfg.trade_in_prices)
+
+    def trade_terms() -> str:
+        if trade_rejection:
+            return trade_rejection
+        if trade_device:
+            details = "состояние устройства" if "storage_gb" in trade_device.attributes else "объём памяти и состояние устройства"
+            return f"Для предварительной оценки {trade_device.model} подскажите, пожалуйста, {details}."
+        if avito_quotes.asked_for_trade_in_details(ctx.history):
+            return "Да, можно сдать устройство в trade-in. Сумма доплаты зависит от оценки."
+        return "По trade-in напишите модель, объём памяти и состояние устройства, которое хотите сдать. Уточним оценку."
+
+    if avito_quotes.financing_only(search_text):
+        return Decision("reply", "\n\n".join(filter(None, (
+            card_terms if avito_quotes.asks_card(search_text) else None,
+            finance,
+            trade_terms() if avito_quotes.asks_trade_in(search_text) else None,
+            visit_text,
+        ))), "rule")
     trade_only = trade_device is not None and avito_quotes.retail_part(search_text) == search_text
     if trade_rejection and trade_only:
         if ctx.item_title or ctx.quoted_subject:
@@ -699,25 +747,26 @@ async def decide(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatContext, p
             return Decision("handoff", reason=f"Не удалось разобрать запрос: {exc}"[:200])
     quote = requested.quote
     search_data = avito_quotes.quote_trace(requested.results, bool(quote and not quote.clarification))
-    price_text = (quote.clarification or avito_quotes.format_quote(
-        requested.results, cfg.card_markup_percent if quote.payment == "card" else None
-    )) if quote else None
-    if quote and quote.variant_choice and requested.results and all(result.status == "exact" for result in requested.results):
-        count = sum(match.relation == "exact" for result in requested.results for match in result.matches)
-        intro = "Да, такой вариант есть. Вот цена по прайсу:" if count == 1 else "Подскажу, какие варианты есть по прайсу:"
-        price_text = f"{intro}\n{price_text}"
+    card_markup = cfg.card_markup_percent if quote and quote.payment == "card" else None
+    price_text = (quote.clarification or avito_quotes.format_quote(requested.results, card_markup)) if quote else None
+    if quote and quote.confirmation and not quote.clarification and price_text:
+        price_text = avito_quotes.confirm_price(
+            ctx, search_text, requested.results, price_text,
+            trade_in_listing=is_trade_in_listing(cfg, item_id, ctx.item_title), card_markup=card_markup,
+        )
+    elif quote and price_text and requested.results and all(result.status == "exact" for result in requested.results):
+        price_text = avito_quotes.present_exact_quote(
+            requested.results, price_text, variant_choice=quote.variant_choice,
+            ask=not (quote.supplement or quote.trade_in or quote.payment or finance or requested.intent.booking_requested),
+        )
     if price_text and visit_text:
         price_text += f"\n\n{visit_text}"
-    if quote and price_text and quote.trade_in:
-        if trade_rejection:
-            price_text += f"\n\n{trade_rejection}"
-        elif trade_device:
-            details = "состояние устройства" if "storage_gb" in trade_device.attributes else "объём памяти и состояние устройства"
-            price_text += f"\n\nДля предварительной оценки {trade_device.model} подскажите, пожалуйста, {details}."
-        else:
-            price_text += "\n\nПо trade-in напишите модель, объём памяти и состояние устройства, которое хотите сдать. Уточним оценку."
     if quote and price_text and quote.payment == "card":
-        price_text += f"\n\nПри оплате картой — плюс {cfg.card_markup_percent:g}% к розничной цене."
+        price_text += f"\n\n{card_terms}"
+    if quote and price_text and finance:
+        price_text += f"\n\n{finance}"
+    if quote and price_text and quote.trade_in:
+        price_text += f"\n\n{trade_terms()}"
     if quote and price_text and quote.payment == "transfer":
         price_text += "\n\nПо переводу и реквизитам поможет менеджер."
         if not quote.supplement and not requested.intent.booking_requested:
@@ -806,6 +855,8 @@ async def decide(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatContext, p
                    "В поле reply пиши только ответы на остальные вопросы покупателя. Не вставляй строку товара с ценой, "
                    "даже если она есть в истории, результатах поиска или примерах. Для совпадения exact цена уже подтверждена. "
                    "Не обещай уточнить цену или передать вопрос о цене менеджеру.")
+        if finance:
+            system += "\nОтвет об условиях кредита или рассрочки также уже включён."
         if any(result.storefront for result in requested.results):
             system += ("\nЗапрошенная комплектация найдена в каталоге магазина. "
                        "Бэкенд отдельно сообщит, что известно о наличии и цене для Авито. "
@@ -847,7 +898,8 @@ async def decide(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatContext, p
             result.status == "exact" or (result.storefront == "in_stock" and result.status != "unavailable")
             for result in requested.results
         )
-        reply = avito_quotes.without_retail_prices(reply, availability_confirmed=availability_confirmed)
+        reply = avito_quotes.without_retail_prices(reply, availability_confirmed=availability_confirmed,
+                                                   financing_answered=bool(finance))
         if quote and quote.trade_in:
             reply = avito_quotes.without_trade_in_restatement(reply)
     if reply:
@@ -1041,12 +1093,9 @@ async def plan_chat_reply(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatC
         greeting = greeting_text(cfg.greeting.strip() or DEFAULT_GREETING, cfg.persona_name)
         separator = "\n\n" if cfg.human_mode else "\n"
         body = strip_greeting(decision.text) if decision.text else ""
-        listing_terms = normalize(ctx.item_title or "")
-        trade_in_ad = item_id in cfg.trade_in_listing_ids or re.search(
-            r"\b(?:цена|стоимость)\s+(?:с|по|при)\s+(?:trade in|трейд ин)|\bс учетом\s+(?:trade in|трейд ин)",
-            listing_terms,
-        )
-        notice = "Цена в объявлении действует при сдаче устройства по trade-in." if trade_in_ad else ""
+        trade_in_ad = is_trade_in_listing(cfg, item_id, ctx.item_title)
+        notice = ("Цена в объявлении действует при сдаче устройства по trade-in."
+                  if trade_in_ad and "цена в объявлении действует" not in normalize(body) else "")
         decision.text = separator.join(part for part in (greeting, notice, body) if part)
     if not decision.text:
         return decision, []

@@ -13,7 +13,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import case, func, select, tuple_
+from sqlalchemy import Integer, case, func, select, tuple_
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -60,7 +60,7 @@ _SIM = {"2 sim": "two_physical", "две физические sim": "two_physica
         "1 sim": "one_physical", "one physical": "one_physical", "physical": "has_physical",
         "has physical": "has_physical", "физическая sim": "has_physical"}
 _SIM_LABEL = {"two_physical": "2 SIM", "physical_esim": "SIM + eSIM", "esim_only": "только eSIM",
-              "one_physical": "1 SIM"}
+              "one_physical": "1 SIM", "has_physical": "физическая SIM"}
 Scalar = str | int | bool
 
 
@@ -339,19 +339,90 @@ def _similar_model(asked: str, candidate: str) -> bool:
     return SequenceMatcher(None, asked, candidate).ratio() >= 0.85
 
 
+_NAME_ALIASES = {
+    "самсунг": "samsung", "самсунга": "samsung", "галакси": "galaxy",
+    "айфон": "iphone", "айфона": "iphone", "айпад": "ipad", "айпада": "ipad",
+    "пиксель": "pixel", "пиксел": "pixel", "пикселя": "pixel", "дайсон": "dyson",
+    "макбук": "macbook", "макбука": "macbook", "про": "pro", "макс": "max", "ультра": "ultra",
+    "плейстейшн": "playstation", "плэйстейшн": "playstation", "плейстейшен": "playstation",
+    "плойка": "playstation", "плойку": "playstation", "плойки": "playstation",
+    "слим": "slim", "диджитал": "digital", "цифровая": "digital", "цифровую": "digital",
+}
+_CONSOLE_ACCESSORY = re.compile(r"\b(?:portal|vr2|horizon|дисковод|dual\s*sense|геймпад)\b")
+_CONSOLE_CODE = re.compile(r"\bcfi\s*(\d{4}[a-z])\b")
+_CONSOLE_NAME = re.compile(r"\bplaystation(?:\s*5\b|(?!\s*\d)\b)")
+_CONSOLE_DISK = re.compile(r"\b(?:disk|disc|дисковая|с\s+дисководом)\b")
+_CONSOLE_DIGITAL = re.compile(r"\b(?:digital|без\s+дисковода)\b")
+_CONSOLE_CHOICE = re.compile(
+    r"(?:(?:а|мне|можно|хочу|нужна|интересует|лучше|возьму)\s+)*"
+    r"(?:pro|slim|digital|дисковая|с дисководом|без дисковода|slim digital|slim disk)"
+)
+_PRODUCT_BRANDS = {
+    "iphone": "apple", "ipad": "apple", "macbook": "apple", "airpods": "apple",
+    "pixel": "google", "galaxy": "samsung", "playstation": "sony",
+    "xbox": "microsoft", "redmi": "xiaomi", "poco": "xiaomi",
+}
+_BRAND_WORDS = frozenset(brand.lower() for _, brand, _ in _FAMILIES) | {
+    "microsoft", "nintendo", "asus", "lenovo", "jbl", "bose", "anker",
+}
+
+
+def product_words(text: str) -> str:
+    normalized = " ".join(_NAME_ALIASES.get(word, word) for word in normalize(text).split())
+    normalized = re.sub(r"\b[pп][sсc]\s*([1-9])\b", r"playstation \1", normalized)
+    normalized = re.sub(r"\b(fold|flip|pixel)\s*(?=\d)", r"\1 ", normalized)
+    normalized = re.sub(r"\b([сsаa])\s*(?=\d{2}\b)", lambda m: m[1].translate(str.maketrans("са", "sa")), normalized)
+    return _CONSOLE_CODE.sub(r"cfi \1", normalized)
+
+
+def mentioned_brands(text: str) -> set[str]:
+    words = set(product_words(text).split())
+    return (words & _BRAND_WORDS) | {_PRODUCT_BRANDS[word] for word in words if word in _PRODUCT_BRANDS}
+
+
+def console_edition(text: str) -> set[str]:
+    words = product_words(text)
+    qualifiers = set(re.findall(r"\b(?:slim|pro)\b", words))
+    if _CONSOLE_DIGITAL.search(words):
+        qualifiers.add("digital")
+    elif _CONSOLE_DISK.search(words):
+        qualifiers.add("disk")
+    return qualifiers
+
+
+def console_option(options: list[dict], pending: str) -> ProductQuery | None:
+    if not options or not all(option.get("category") == "console" for option in options):
+        return None
+    if not _CONSOLE_CHOICE.fullmatch(product_words(pending)):
+        return None
+    requested = console_edition(pending)
+    matching = [option for option in options if requested.issubset(console_edition(option.get("model") or ""))]
+    if not matching or len({option.get("model_id") for option in matching}) != 1:
+        return None
+    selected = ProductQuery.model_validate(matching[0])
+    shared = {key: value for key, value in selected.attributes.items()
+              if all(option["attributes"].get(key) == value for option in matching)}
+    return selected.model_copy(update={"attributes": shared, "required": [key for key in selected.required if key in shared]})
+
+
 async def models_in_text(session: AsyncSession, import_id: int | None, text: str) -> list[ProductQuery]:
     """Извлекает известные названия из исходных слов клиента, даже если модель переписала их."""
     if not import_id:
         return []
-    normalized = " " + normalize(text) + " "
-    candidates = (await session.execute(select(models.c.brand_key, models.c.category_key, models.c.name, models.c.key)
+    words = product_words(text)
+    normalized = f" {words} "
+    min_price = func.min(variants.c.price).filter(variants.c.available.is_(True))
+    candidates = (await session.execute(select(models.c.id, models.c.brand_key, models.c.category_key, models.c.name,
+                                              models.c.key, min_price.label("min_price"))
         .join(variants, variants.c.model_id == models.c.id)
-        .where(variants.c.import_id == import_id).distinct())).all()
+        .where(variants.c.import_id == import_id).group_by(models.c.id)
+        .order_by(min_price.asc().nulls_last(), models.c.id))).all()
     mentions = {}
-    for brand, category, name, key in candidates:
-        names = {" ".join(normalize(name).split()), key}
-        if brand == "dyson" and re.fullmatch(r"(?:hs|ht)\d{2}", key):
-            names.add(key)
+    for row in candidates:
+        brand, category, name, key = row.brand_key, row.category_key, row.name, row.key
+        names = {product_words(name), product_words(key)}
+        if category == "console" and (code := _CONSOLE_CODE.search(key)):
+            names.add(code[0])
         for label in names:
             if not label or " " + label + " " not in normalized:
                 continue
@@ -363,7 +434,24 @@ async def models_in_text(session: AsyncSession, import_id: int | None, text: str
         if not any(left <= start and end <= right and (left, right) != (start, end)
                    for left, right, *_ in mentions):
             choices.setdefault((brand, category, key), query)
-    return list(choices.values())
+    if choices or not _CONSOLE_NAME.search(words) or _CONSOLE_ACCESSORY.search(words):
+        return list(choices.values())
+
+    # «Плойка» — семейство, а не название конкретной комплектации.
+    # Для каждой подходящей версии берём один доступный вариант из активного прайса.
+    qualifiers = console_edition(words)
+    editions: dict[str, ProductQuery] = {}
+    for row in candidates:
+        name = product_words(row.name)
+        if (row.min_price is None or row.brand_key != "sony" or row.category_key != "console"
+                or not _CONSOLE_NAME.search(name) or _CONSOLE_ACCESSORY.search(name)):
+            continue
+        edition = _CONSOLE_CODE.sub("", name).strip()
+        if qualifiers.issubset(edition.split()):
+            editions.setdefault(edition, ProductQuery(
+                brand=row.brand_key, category=row.category_key, model=row.name, model_id=row.id,
+            ))
+    return list(editions.values())[:4]
 
 
 @dataclass
@@ -545,9 +633,16 @@ async def search(session: AsyncSession, import_id: int | None, query: ProductQue
     scoring = sum(case((condition, 0), else_=1) for condition in conditions.values())
     model_scope = scope
     scope = scope.where(variants.c.available.is_(True), *(conditions[k] for k in query.required))
-    priority = [case((conditions[k], 0), else_=1) for k in ("storage_gb", "ram_gb") if k in conditions]
+    priority = []
+    if "storage_gb" in conditions:
+        # При подборе комплектации сохраняем запрошенный объём, если он есть у этой модели.
+        priority.append(case((conditions["storage_gb"], 0), else_=1))
     if conditions:
         priority.append(scoring)
+    for k in ("storage_gb", "ram_gb"):
+        if isinstance(wanted.get(k), int):
+            value = variants.c.attributes[k].astext
+            priority.append(case((value.op("~")(r"^[0-9]{1,8}$"), func.abs(value.cast(Integer) - wanted[k]))).nulls_last())
     price_order = [variants.c.price, variants.c.key]
     spread = []
     if spread_storage and "storage_gb" not in wanted:

@@ -10,6 +10,7 @@ import os
 import sys
 import unittest
 from datetime import timedelta
+from decimal import Decimal
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
@@ -143,7 +144,7 @@ class CatalogIntegration(unittest.IsolatedAsyncioTestCase):
         next_answer = await preview_reply(PreviewInput(text="А у второго?", history=[
             {"author": "client", "text": "Сколько стоит белый iPhone Duo?"}, {"author": "bot", **answer.model_dump()},
         ]))
-        self.assertEqual(next_answer.messages[0].text, shown[1])
+        self.assertEqual([line for line in next_answer.messages[0].text.splitlines() if "₽" in line], [shown[1]])
         self.assertEqual(next_answer.search[0]["query"]["reference"], "conversation")
 
     async def test_booking_rechecks_retail_price_and_requires_separate_draft_approval(self):
@@ -313,7 +314,7 @@ class CatalogIntegration(unittest.IsolatedAsyncioTestCase):
                 {"author": "bot", "text": offered.messages[0].text},
             ]))
             self.assertEqual(followup.action, "reply", followup.reason)
-            self.assertIn("Да, такой вариант есть.", followup.messages[0].text)
+            self.assertIn("Да, могу предложить этот вариант.", followup.messages[0].text)
             self.assertIn("147 990 ₽", followup.messages[0].text)
             self.assertNotIn("138 990 ₽", followup.messages[0].text)
             self.assertNotIn("153 990 ₽", followup.messages[0].text)
@@ -490,6 +491,211 @@ Google Pixel 11 Pro XL 12/256 ГБ Obsidian — 82 990 ₽
             self.assertNotIn("уточню", dyson.messages[0].text)
             self.assertIn("12 месяцев", dyson.messages[0].text)
 
+    async def test_missing_sim_quotes_priced_alternative_and_answers_each_payment_question(self):
+        pending = "по чем, есть ли трейдин, хочу оплатить картой, хочу кредит"
+        title = "iPhone 17, 256 ГБ, eSIM"
+        price = ("iPhone 17 256 ГБ Blue SIM + eSIM — 75 990 ₽\n"
+                 "iPhone 17 512 ГБ Black SIM + eSIM — 70 000 ₽\n"
+                 "iPhone 17 Pro 256 ГБ Blue eSIM — 90 000 ₽")
+        cfg = AvitoBotConfig(enabled=True, persona_name="Илья", price_list=price,
+                             llm_provider="deepseek", llm_api_key="fake-test-key",
+                             knowledge="ОПЛАТА\nРассрочки нет. Кредит — плюс 15% к стоимости.")
+        await self.save(cfg)
+        with patch.object(bot, "llm_call", new=AsyncMock(side_effect=AssertionError("quote must be deterministic"))):
+            first = await preview_reply(PreviewInput(text=pending, item_title=title, item_price="65990"))
+            self.assertEqual(first.action, "reply", first.reason)
+            self.assertEqual(len(first.messages), 1)
+            answer = first.messages[0]
+            for expected in ("Илья", "75 990 ₽", "88 148 ₽", "SIM + eSIM вместо только eSIM",
+                             "16%", "Кредит — плюс 15% к стоимости.", "устройства, которое хотите сдать"):
+                self.assertIn(expected, answer.text)
+            for wrong in ("65 990", "70 000", "90 000", "Рассрочки нет"):
+                self.assertNotIn(wrong, answer.text)
+            self.assertEqual(answer.text.count("напишите модель"), 1)
+            shown, = [m for m in first.search[0]["matches"] if m.get("shown")]
+            self.assertEqual(shown["price_rub"], 75990)
+            self.assertEqual(answer.quoted_subject["attributes"]["sim"], "esim_only")
+
+            history = [{"author": "client", "text": pending}, {"author": "bot", **answer.model_dump()}]
+            repeated = await preview_reply(PreviewInput(text=pending, item_title=title, history=history))
+            self.assertIn("зависит от оценки", repeated.messages[0].text)
+            self.assertNotIn("напишите модель", repeated.messages[0].text)
+            self.assertNotIn("устройство, которое хотите сдать", repeated.messages[0].text)
+
+            await self.save(cfg.model_copy(update={"knowledge": "Кредит недоступен.", "card_markup_percent": Decimal("10")}))
+            second = await preview_reply(PreviewInput(text=pending, item_title=title))
+            self.assertIn("83 589 ₽", second.messages[0].text)
+            self.assertIn("Кредит недоступен.", second.messages[0].text)
+            self.assertNotIn("15%", second.messages[0].text)
+            credit_only = await preview_reply(PreviewInput(text="А в кредит?", item_title=title, history=history))
+            self.assertEqual(credit_only.messages[0].text, "Кредит недоступен.")
+            card_and_credit = await preview_reply(PreviewInput(
+                text="Оплата по банковской карте и кредит возможны?", item_title=title, history=history,
+            ))
+            self.assertIn("картой — плюс 10%", card_and_credit.messages[0].text)
+            self.assertIn("Кредит недоступен.", card_and_credit.messages[0].text)
+            self.assertNotIn("₽", card_and_credit.messages[0].text)
+            credit_with_trade = await preview_reply(PreviewInput(text="Хочу кредит и трейд-ин", item_title=title))
+            self.assertIn("Кредит недоступен.", credit_with_trade.messages[0].text)
+            self.assertEqual(credit_with_trade.messages[0].text.count("напишите модель"), 1)
+            repeated_trade = await preview_reply(PreviewInput(
+                text="Хочу кредит и трейд-ин", item_title=title, history=history,
+            ))
+            self.assertIn("Сумма доплаты зависит от оценки.", repeated_trade.messages[0].text)
+            self.assertNotIn("напишите модель", repeated_trade.messages[0].text)
+            await self.save(cfg.model_copy(update={"knowledge": ""}))
+            missing_policy = await preview_reply(PreviewInput(text=pending, item_title=title))
+            self.assertIn("По кредиту у меня пока нет подтверждённых условий", missing_policy.messages[0].text)
+            self.assertNotIn("15%", missing_policy.messages[0].text)
+
+        await self.save(cfg)
+        model = AsyncMock(side_effect=['{"queries":[]}', json.dumps({"reply":
+            "Гарантия магазина 12 месяцев. Кредит недоступен. "
+            "Напишите, пожалуйста, вашу модель, объём, состояние аккумулятора, цвет, конфигурацию SIM "
+            "и внешнее состояние — подскажу предварительную вилку."})])
+        with patch.object(bot, "llm_call", new=model):
+            mixed = await preview_reply(PreviewInput(text=pending + ". И какая гарантия?", item_title=title))
+        self.assertEqual(model.call_args.args[1][-1]["content"], "И какая гарантия?")
+        final = mixed.messages[0].text
+        self.assertIn("Гарантия магазина 12 месяцев.", final)
+        self.assertIn("Кредит — плюс 15% к стоимости.", final)
+        self.assertNotIn("Кредит недоступен", final)
+        self.assertNotIn("предварительную вилку", final)
+        self.assertEqual(final.casefold().count("напишите"), 1)
+
+    async def test_final_price_and_shorthand_model_change_in_same_dialog(self):
+        listing = "iPhone 18 Pro, 1 ТБ, SIM + eSIM"
+        original = (
+            "iPhone 18 Pro 1 ТБ Blue SIM + eSIM — 175 000 ₽\n"
+            "iPhone 18 Pro 1 ТБ Black SIM + eSIM — 176 990 ₽\n"
+            "iPhone 18 Pro 512 ГБ Blue eSIM — 130 000 ₽\n"
+            "iPhone 18 Pro Max 512 ГБ Black SIM + eSIM — 147 990 ₽\n"
+            "iPhone 18 Pro Max 512 ГБ Silver eSIM — 140 990 ₽\n"
+            "Dyson HS08 Ceramic Pink — 34 990 ₽"
+        )
+        cfg = AvitoBotConfig(enabled=True, price_list=original, llm_provider="deepseek", llm_api_key="fake-test-key",
+                             trade_in_listing_ids=[123])
+        await self.save(cfg)
+        fields = {"item_title": listing, "item_id": 123, "item_price": "157990"}
+        with patch.object(bot, "llm_call", new=AsyncMock(side_effect=AssertionError("the dialog requires no model call"))):
+            first = await preview_reply(PreviewInput(text="Сколько стоит?", **fields))
+            self.assertEqual(first.action, "reply")
+            self.assertIn("175 000 ₽", first.messages[0].text)
+            history = [{"author": "client", "text": "Сколько стоит?"}, {"author": "bot", **first.messages[0].model_dump()}]
+            ask = "Это финальная цена?"
+            final = await preview_reply(PreviewInput(text=ask, history=history, **fields))
+            self.assertTrue(final.messages[0].text.startswith("Да, указанные цены актуальны"), final.messages[0].text)
+            self.assertNotIn("iPhone 18 Pro 1 ТБ", final.messages[0].text)
+            history.extend([{"author": "client", "text": ask}, {"author": "bot", **final.messages[0].model_dump()}])
+            for switch in ("супер - хочу вообще тогда 18 про макс на 512",
+                           "посмотрите я хочу именно тогда 18 про макс - какие варианты на 512 есть?"):
+                answer = await preview_reply(PreviewInput(text=switch, history=history, **fields))
+                self.assertEqual(answer.action, "reply")
+                text = answer.messages[0].text
+                self.assertIn("iPhone 18 Pro Max 512 ГБ", text)
+                self.assertIn("140 990 ₽", text)
+                self.assertNotIn("130 000 ₽", text)
+                self.assertNotIn("уточню", text)
+                self.assertNotIn("адрес", text)
+            other = await preview_reply(PreviewInput(
+                text="А хочу Dyson HS08 Ceramic Pink, есть?", history=history, **fields,
+            ))
+            self.assertIn("34 990 ₽", other.messages[0].text)
+            self.assertNotIn("iPhone 18", other.messages[0].text)
+            from_ad = await preview_reply(PreviewInput(text="157 990 — это финальная цена в объявлении?", **fields))
+            text = from_ad.messages[0].text
+            self.assertIn("Нет, цена в объявлении действует при сдаче устройства", text)
+            self.assertIn("175 000 ₽", text)
+            self.assertNotIn("157 990 ₽", text)
+
+            old_history = history[:2]
+            await self.save(cfg.model_copy(update={"price_list": original.replace("175 000", "177 990")}))
+            changed = await preview_reply(PreviewInput(text="Это фианльная цена?", history=old_history, **fields))
+            text = changed.messages[0].text
+            self.assertTrue(text.startswith("Нет,"), text)
+            self.assertIn("177 990 ₽", text)
+            self.assertNotIn("175 000 ₽", text)
+
+    async def test_explicit_model_switches_use_catalog_and_keep_the_conversation_natural(self):
+        title = "iPhone 18 Pro, 1 ТБ, SIM + eSIM"
+        price = (
+            "iPhone 18 Pro 1 ТБ Blue SIM + eSIM — 175 000 ₽\n"
+            "@|81990|Samsung Galaxy S26 Ultra 12/256 ГБ, White|12/256 ГБ|White|белый|ОАЭ|||\n"
+            "@|96990|Samsung Galaxy S26 Ultra 12/512 ГБ, Sky Blue|12/512 ГБ|Sky Blue|небесно-голубой|Панама|||\n"
+            "PlayStation 5 Slim Digital 825 ГБ — 76 990 ₽\n"
+            "PlayStation 5 Slim Digital 1 ТБ — 78 990 ₽\n"
+            "PlayStation 5 Slim Disk CFI-2115A 1 ТБ — 79 990 ₽\n"
+            "PlayStation 5 Pro CFI-7121B 2 ТБ — 149 990 ₽\n"
+            "PlayStation 5 Portal White — 24 990 ₽\n"
+            "Dyson HS08 Ceramic Pink — 34 990 ₽\n"
+        )
+        cfg = AvitoBotConfig(enabled=True, persona_name="Илья", price_list=price,
+                             llm_provider="deepseek", llm_api_key="fake-test-key")
+        await self.save(cfg)
+        history: list[dict] = []
+
+        async def turn(text: str):
+            reply = await preview_reply(PreviewInput(text=text, item_title=title, history=history))
+            self.assertEqual(reply.action, "reply", reply.reason)
+            self.assertEqual(len(reply.messages), 1)
+            message = reply.messages[0]
+            history.extend([{"author": "client", "text": text}, {"author": "bot", **message.model_dump()}])
+            return message.text
+
+        with patch.object(bot, "llm_call", new=AsyncMock(side_effect=AssertionError("named products should reach the catalog"))):
+            self.assertIn("175 000 ₽", await turn("По чём?"))
+            samsung = await turn("А самсунг с26 ультра белый на 256 есть?")
+            self.assertTrue(samsung.startswith("Да, могу предложить"))
+            self.assertIn("81 990 ₽", samsung)
+            self.assertNotIn("SIM + eSIM", samsung)
+            self.assertNotIn("iPhone", samsung)
+            more_storage = await turn("А на 512?")
+            self.assertIn("96 990 ₽", more_storage)
+            self.assertIn("цвет — небесно-голубой вместо белый", more_storage)
+            self.assertNotIn("81 990 ₽", more_storage)
+            self.assertNotIn("регион —", more_storage)
+
+            consoles = await turn("А плейстейшн есть?")
+            self.assertIn("76 990 ₽", consoles)
+            self.assertIn("79 990 ₽", consoles)
+            self.assertIn("149 990 ₽", consoles)
+            self.assertNotIn("Portal", consoles)
+            self.assertNotIn("Samsung", consoles)
+            self.assertIn("Какой из вариантов вам ближе?", consoles)
+            disk = await turn("А с дисководом?")
+            self.assertIn("79 990 ₽", disk)
+            self.assertNotIn("Digital", disk)
+            pro = await turn("А пc5 про почём?")
+            self.assertIn("149 990 ₽", pro)
+            self.assertNotIn("79 990 ₽", pro)
+            self.assertIn("34 990 ₽", await turn("А дайсон HS08 есть?"))
+
+        for reference in ("listing", "explicit"):
+            stale_context = json.dumps({"queries": [{
+                "brand": "Apple", "category": "smartphone", "model": "iPhone 18 Pro", "reference": reference,
+            }]})
+            with patch.object(bot, "llm_call", new=AsyncMock(return_value=stale_context)):
+                unclear = await turn("А по Samsung какие варианты есть?")
+                self.assertIn("какую именно модель", unclear)
+                self.assertNotIn("₽", unclear)
+
+    async def test_nearest_catalog_variant_explains_custom_attributes_and_memory_distance(self):
+        price = PRICE + "\niPhone Duo 128 ГБ Black eSIM — 55 000 ₽"
+        await self.save(AvitoBotConfig(enabled=True, price_list=price))
+        async with AsyncSessionFactory() as session:
+            revision = await catalog.active_import(session, price)
+            for model, attrs, difference, expected in (
+                ("V15 Detect", {"kit": "complete", "color": "yellow"}, "animal вместо complete", "45 000 ₽"),
+                ("iPhone Duo", {"storage_gb": 768, "color": "white"}, "512 ГБ вместо 768 ГБ", "239 990 ₽"),
+            ):
+                result = await catalog.search(session, revision, catalog.ProductQuery(model=model, attributes=attrs),
+                                              allow_other_models=False)
+                self.assertEqual(result.status, "same_model")
+                text = bot.avito_quotes.format_quote([result])
+                self.assertIn(difference, text)
+                self.assertIn(expected, text)
+                self.assertEqual(text.count("₽"), 1)
+
     async def test_storefront_configuration_is_found_without_borrowing_any_price(self):
         title = 'iPad Air 13 (M4, 2026) Wi-Fi 128 гб Starlight'
         storefront = 'Планшет Apple iPad Air 13" (M4, 2026) 128 ГБ Wi-Fi, Starlight (Сияющая звезда)'
@@ -507,17 +713,20 @@ Google Pixel 11 Pro XL 12/256 ГБ Obsidian — 82 990 ₽
                 decision, _ = await bot.plan_chat_reply(session, cfg, ctx, "По чём?", {})
                 self.assertEqual(decision.action, "reply")
                 self.assertIn("Илья", decision.text)
-                self.assertIn("По каталогу магазина эта комплектация в наличии.", decision.text)
-                self.assertIn("Розничную цену для Авито пока не могу подтвердить.", decision.text)
-                self.assertNotIn("₽", decision.text)
+                self.assertIn("Запрошенная комплектация отмечена в каталоге магазина как доступная.", decision.text)
+                self.assertIn("Подтверждённой цены на неё в прайсе нет.", decision.text)
+                self.assertIn("86 990 ₽", decision.text)
+                self.assertIn("вместо", decision.text)
+                self.assertNotIn("79 990 ₽", decision.text)
+                self.assertNotIn("61 990 ₽", decision.text)
                 self.assertEqual(decision.search[0]["storefront"], "in_stock")
                 self.assertEqual(decision.quoted_subject["attributes"]["color"], "starlight")
-                self.assertFalse(any(match.get("shown") for match in decision.search[0]["matches"]))
+                self.assertEqual([m["price_rub"] for m in decision.search[0]["matches"] if m.get("shown")], [86990])
 
                 product.stock_quantity = 0
                 await session.flush()
                 decision, _ = await bot.plan_chat_reply(session, cfg, ctx, "По чём?", {})
-                self.assertIn("Эта комплектация есть в каталоге магазина.", decision.text)
+                self.assertIn("Запрошенная комплектация есть в каталоге магазина.", decision.text)
                 self.assertNotIn("в наличии", decision.text)
 
                 wrong_ctx = bot.ChatContext(title.replace("128", "256"), None, None, [])

@@ -7,7 +7,8 @@ from decimal import Decimal, ROUND_HALF_UP
 from typing import Literal
 
 from src.app.core.avito_catalog import (
-    ImportColors, Match, ProductQuery, Scalar, SearchResult, attribute_value, listing_query, model_key,
+    ImportColors, Match, ProductQuery, Scalar, SearchResult, _SIM_LABEL, attribute_value, console_option, listing_query,
+    model_key, product_words,
 )
 from src.app.core.avito_bot_engine import (
     ChatContext, _CAPACITY, _capacity, _line_country, _reply_sim_label, format_price, normalize,
@@ -17,6 +18,12 @@ from src.app.core.avito_colors import color_candidates, color_key, color_label, 
 
 _PRICE_WORD = re.compile(r"\b(?:цен[ауые]|ценник|по\s*ч[её]м|стоимост\w*|сколько стоит)\b", re.IGNORECASE)
 _HOW_MUCH = re.compile(r"\b(?:сколько|скока)\b", re.IGNORECASE)
+_PRICE_CONFIRMATION = re.compile(
+    r"\b(?:(?:финальн|фианльн|окончательн|итогов)\w*\s+(?:цен|стоимост|сумм)\w*|"
+    r"(?:цен|стоимост|сумм)\w*\s+(?:финальн|фианльн|окончательн|итогов)\w*|"
+    r"(?:это|цена)\s+финал|цена\s+(?:актуальн\w*|не изменилась))\b", re.I,
+)
+_AD_PRICE_REFERENCE = re.compile(r"\b(?:в объявлении|из объявления|на авито)\b", re.I)
 _NON_PRODUCT_AMOUNT = re.compile(
     r"\b(?:цен[ауые]|стоимост\w*)\s+доставк\w*\b|"
     r"\bсколько\s+(?:(?:будет|у вас)\s+)?(?:ждать|времени|остал\w*|штук|сим|симок|занима\w*|ид[её]т|"
@@ -75,17 +82,39 @@ _AVAILABILITY_TURN = re.compile(
 )
 _COLOR_TURN = re.compile(r"(?:(?:а|подскажите|пожалуйста) )*(?:какие цвета(?: есть| в наличии)?|в каких цветах(?: есть)?)")
 _TRANSFER = re.compile(r"\b(?:перевод\w*|безнал\w*|реквизит\w*|бик|(?:расч[её]тн\w*|номер)\s+сч[её]т\w*)\b", re.IGNORECASE)
-_CARD = re.compile(r"\b(?:(?:по|оплата)\s+карт\w*|картой|qr|куар)\b", re.IGNORECASE)
+_CARD = re.compile(r"\b(?:(?:по|оплата)\s+(?:банковской\s+)?карте|картой|qr|куар)\b", re.IGNORECASE)
 _CARD_FOLLOWUP = re.compile(r"\s*(?:а\s+)?(?:по карте|картой|qr|куар)\s*\?*\s*", re.IGNORECASE)
+_CREDIT = re.compile(r"\bкредит(?:а|е|ом|у|ы)?\b", re.I)
+_INSTALLMENTS = re.compile(r"\bрассрочк[аеуиой]*\b", re.I)
+_FINANCING_FILLER = re.compile(
+    r"(?:а|и|или|я|мы|мне|нам|можно|ли|есть|хочу|купить|оформить|в|у|вас|какие|условия|по|на|"
+    r"оплатить|оплата|возможн[аыо]|доступен|доступна|доступны|пожалуйста)"
+)
 _SUPPLEMENT = re.compile(
     r"\b(?:достав\w*|отправ\w*|брон\w*|отлож\w*|заброниру\w*|беру|"
-    r"гарант\w*|где|адрес\w*|самовывоз\w*|рассроч\w*|кредит\w*|скид\w*|уступ\w*)\b", re.IGNORECASE,
+    r"гарант\w*|где|адрес\w*|самовывоз\w*|скид\w*|уступ\w*)\b", re.IGNORECASE,
 )
 _IPHONE = re.compile(
     r"\b(?:(?:iphone|айфон\w*)\s*(?P<version>\d{2}(?:e|с)?|duo|дуо|air|эйр|se|x[rs]?)|(?P<duo>duo|дуо))"
     r"(?:(?:\s*)(?P<trim>pro\s*max|про\s*макс|pro|про|plus|плюс|max|макс|mini|мини|air|эйр|duo|дуо)|(?P<plus>\+))?"
     r"(?![\w+])", re.IGNORECASE,
 )
+_SHORT_IPHONE = re.compile(
+    r"\b(?P<version>\d{2})\s*(?P<trim>pro\s*max|про\s*макс|pro|про|plus|плюс|mini|мини|air|эйр|duo|дуо)\b",
+    re.I,
+)
+_PRODUCT_INTEREST = re.compile(
+    r"\b(?:хочу|интересу\w*|нуж(?:ен|на|но|ны)|вариант\w*|есть|в наличии|что по|насч[её]т)\b", re.I,
+)
+_NOT_SHOPPING = re.compile(
+    r"\b(?:не\s+(?:хочу|интересу\w*|нуж(?:ен|на|но|ны))|"
+    r"(?:как|хочу)\s+(?:настро\w*|обнов\w*|почини\w*|подключ\w*))\b", re.I,
+)
+_SHORT_PRODUCT_ASK = re.compile(
+    r"(?:а\s+)?(?:playstation(?:\s+[1-9])?(?:\s+(?:slim|pro|digital|disk))*|"
+    r"samsung|xbox|nintendo|cfi\s+\d{4}[a-z])"
+)
+_BOOKING_REQUEST = re.compile(r"\b(?:беру|заберу|заброниру\w*|брон\w*|отлож\w*|резерв\w*)\b", re.I)
 _SAMSUNG = re.compile(
     r"\b(?:(?:samsung|самсунг|galaxy|галакси)\s+)*(?P<version>[сsаa]\s*\d{2}[eе]?)"
     r"(?:(?:\s*)(?P<trim>ultra|ультр[ау]|plus|плюс|fe)|(?P<plus>\+))?(?![\w+])", re.IGNORECASE,
@@ -97,11 +126,15 @@ _TRIMS = {
 }
 _OTHER_PRODUCT = re.compile(
     r"\b(?:iphone|айфон\w*|samsung|самсунг|galaxy|галакси|pixel|пиксел\w*|xiaomi|redmi|poco|"
-    r"dyson|дайсон|(?:hs|ht)\d{2}|macbook|макбук\w*|ipad|ipod|айпад\w*|airpods|apple watch|playstation|ps5)\b", re.IGNORECASE,
+    r"dyson|дайсон|(?:hs|ht)\d{2}|macbook|макбук\w*|ipad|ipod|айпад\w*|airpods|apple watch|playstation|ps[345]|"
+    r"cfi|xbox|nintendo|steam deck|huawei|honor|nothing phone|gopro|dji)\b", re.IGNORECASE,
 )
 _TERABYTE = re.compile(r"\b(?:(1|2|4|8)\s*)?терабайт\w*\b", re.IGNORECASE)
 _BARE_RAM = re.compile(r"(?<![\w/])(4|6|8|12|16|18|24)\s+(?=(?:128|256|512|1024)\b)")
-_SENT_PRICE = re.compile(r"^(?P<title>.+?)\s+—\s+\d[\d\s]*\s*₽(?:\s+без trade-in)?(?:\s+\(картой — [\d\s]+₽\))?\.?\s*$")
+_SENT_PRICE = re.compile(
+    r"^(?P<title>.+?)\s+—\s+(?P<retail>\d[\d\s]*)\s*₽(?:\s+без trade-in)?"
+    r"(?:\s+\(картой — (?P<card>[\d\s]+)₽\))?\.?\s*$"
+)
 _BUYER_VOICE = re.compile(
     r"^\s*(?:(?:[А-ЯЁ][а-яё-]+),\s*)?(?:(?:добрый (?:день|вечер)|доброе утро|здравствуйте|привет)[!.,\s]+)?"
     r"(?:подскажите(?:, пожалуйста)?,?\s+(?:есть ли|можно ли|сколько стоит|какая цена|"
@@ -120,6 +153,7 @@ class QuoteRequest:
     has_separate_product: bool = False
     variant_choice: bool = False
     clarification: str | None = None
+    confirmation: bool = False
 
 
 def retail_part(pending: str) -> str:
@@ -130,6 +164,16 @@ def can_resolve_from_words(pending: str) -> bool:
     return not (_DEPENDENT_PRODUCT.search(pending) or _COMPARISON.search(pending))
 
 
+def asks_for_product_options(pending: str) -> bool:
+    return bool((_PRODUCT_INTEREST.search(pending) or _SHORT_PRODUCT_ASK.fullmatch(product_words(pending)))
+                and not _NOT_SHOPPING.search(pending)
+                and not _BOOKING_REQUEST.search(pending) and can_resolve_from_words(pending))
+
+
+def mentions_product(pending: str) -> bool:
+    return bool(_OTHER_PRODUCT.search(product_words(pending)))
+
+
 def query_from_words(subject: ProductQuery, text: str, import_colors: ImportColors | None = None) -> ProductQuery:
     attrs, sizes, _ = _options(text, subject.brand, import_colors)
     if len(sizes) == 1:
@@ -137,9 +181,12 @@ def query_from_words(subject: ProductQuery, text: str, import_colors: ImportColo
     return subject.model_copy(update={"attributes": attrs})
 
 
-def _named_phone(text: str) -> tuple[ProductQuery | None, str]:
-    matches = [(match, brand) for pattern, brand in ((_IPHONE, "Apple"), (_SAMSUNG, "Samsung"))
+def _named_phone(text: str, *, iphone_context: bool = False) -> tuple[ProductQuery | None, str]:
+    patterns = [(_IPHONE, "Apple"), (_SAMSUNG, "Samsung")]
+    matches = [(match, brand) for pattern, brand in patterns
                for match in pattern.finditer(text)]
+    if not matches and iphone_context and not _OTHER_PRODUCT.search(text):
+        matches = [(match, "Apple") for match in _SHORT_IPHONE.finditer(text)]
     if len(matches) != 1:
         return None, text
     match, brand = matches[0]
@@ -147,7 +194,7 @@ def _named_phone(text: str) -> tuple[ProductQuery | None, str]:
     version = {"дуо": "duo", "эйр": "air"}.get(version, version)
     if brand == "Samsung":
         version = version.translate(str.maketrans("сае", "sae"))
-    trim = normalize(match["trim"] or ("plus" if match["plus"] else "")).replace(" ", "")
+    trim = normalize(match["trim"] or ("plus" if match.groupdict().get("plus") else "")).replace(" ", "")
     suffix = _TRIMS.get(trim, trim.title())
     model = f"{'iPhone' if brand == 'Apple' else 'Galaxy'} {version.title() if brand == 'Apple' else version.upper()}"
     if suffix:
@@ -313,7 +360,7 @@ def conversation_subject(ctx: ChatContext, import_colors: ImportColors | None = 
             if len(sizes) == 1:
                 attrs = _with_capacity(attrs, *sizes[0])
             return named.model_copy(update={"attributes": attrs, "reference": "conversation"}), True
-        if author == "client" and _OTHER_PRODUCT.search(message):
+        if author == "client" and mentions_product(message):
             return None, True
     return None, False
 
@@ -335,6 +382,8 @@ def quoted_subject(search: list[dict]) -> dict:
     context = {"options": options} if len(options) > 1 else {}
     exact = [(result["query"], match) for result in search for match in result["matches"] if match["relation"] == "exact"]
     if not exact:
+        if options:
+            context["options"] = options
         if len(search) == 1 and (search[0].get("storefront") or search[0]["status"] in ("same_model", "unavailable")):
             return {**context, **search[0]["query"], "reference": "conversation"}
         return context
@@ -343,6 +392,8 @@ def quoted_subject(search: list[dict]) -> dict:
         return context
     shared = {key: value for key, value in first_match["attributes"].items()
               if key != "few" and all(other["attributes"].get(key) == value for _, other in exact)}
+    if "region" not in first_query["attributes"]:
+        shared.pop("region", None)
     requested_color = first_query["attributes"].get("color")
     if requested_color and "color" not in shared and all(
         query["attributes"].get("color") == requested_color for query, _ in exact
@@ -358,13 +409,20 @@ def quoted_subject(search: list[dict]) -> dict:
             "model_id": first_match.get("model_id")}
 
 
-def price_request(ctx: ChatContext, pending: str, import_colors: ImportColors | None = None) -> QuoteRequest | None:
+def price_request(ctx: ChatContext, pending: str, import_colors: ImportColors | None = None, *,
+                  product_options: bool = False) -> QuoteRequest | None:
     purchase = retail_part(pending)
     subject, discussed = conversation_subject(ctx, import_colors)
     listing = listing_query(ctx.item_title, import_colors)
-    named, remainder = _named_phone(purchase)
+    named, remainder = _named_phone(
+        purchase, iphone_context=any(
+            reference and model_key(reference.model or "").startswith("iphone ") for reference in (subject, listing)
+        ),
+    )
     payment = "transfer" if _TRANSFER.search(pending) else "card" if _CARD.search(pending) else None
     options = (ctx.quoted_subject or {}).get("options")
+    if selected := console_option(options or [], purchase):
+        return QuoteRequest([selected], payment, variant_choice=True)
     if options and (ordinal := _ORDINAL_OPTION.fullmatch(normalize(purchase))):
         word = ordinal[1]
         number = int(word) if word.isdigit() else next(i for i, stem in enumerate(("перв", "втор", "трет", "четверт"), 1)
@@ -373,14 +431,15 @@ def price_request(ctx: ChatContext, pending: str, import_colors: ImportColors | 
             return QuoteRequest([ProductQuery.model_validate(options[number - 1])], payment)
         return QuoteRequest([], payment, clarification="Подскажите, пожалуйста, какой вариант из списка вы имеете в виду?")
     possible_price = _NON_PRODUCT_AMOUNT.sub(" ", purchase)
-    explicit = bool(_PRICE_WORD.search(possible_price) or _HOW_MUCH.search(possible_price))
+    confirmation = bool(_PRICE_CONFIRMATION.search(possible_price))
+    explicit = bool(confirmation or _PRICE_WORD.search(possible_price) or _HOW_MUCH.search(possible_price))
     last_answer = next((message for author, message in reversed(ctx.history) if author in ("bot", "staff")), "")
     follow_up = bool(discussed and (ctx.quoted_subject or quoted_prices(last_answer))
                      and re.match(r"^\s*(?:а\s+|и\s+)?(?:на\s+)?[\w-]+", pending)
                      and (pending.strip().endswith("?") or re.match(r"^\s*а\s+", pending, re.IGNORECASE))
                      and not re.search(r"\b(?:наличи\w*|есть|остал\w*)\b", pending, re.IGNORECASE))
     requires_interpretation = (
-        named is None and any(pattern.search(purchase) for pattern in (_OTHER_PRODUCT, _IPHONE, _SAMSUNG, _PRODUCT_CATEGORY))
+        named is None and (mentions_product(purchase) or _PRODUCT_CATEGORY.search(purchase))
     ) or not can_resolve_from_words(purchase)
     source = named or (subject if discussed else listing)
     extra, capacities, colors = _options(remainder, source.brand if source else None, import_colors)
@@ -392,19 +451,22 @@ def price_request(ctx: ChatContext, pending: str, import_colors: ImportColors | 
     variant_choice = bool(not named and not requires_interpretation and (
         keep_item or color_menu or _AVAILABILITY_TURN.fullmatch(short_turn)
         or _short_variant_choice(purchase, capacities, colors, import_colors)
-    ))
+    )) or bool(named and asks_for_product_options(purchase))
     changed_options = bool(extra or capacities or colors)
-    wants_price = explicit or variant_choice or (follow_up and changed_options) or (payment == "card" and _CARD_FOLLOWUP.fullmatch(pending))
+    wants_price = explicit or variant_choice or product_options or (follow_up and changed_options) or (
+        payment == "card" and (_CARD_FOLLOWUP.fullmatch(pending) or _CREDIT.search(pending) or _INSTALLMENTS.search(pending))
+    )
     trade_in = bool(_BARE_TRADE_IN.search(pending) and not (_RETAIL_QUESTION.search(pending) and purchase == pending))
     if not wants_price or (_TRADE_IN_AMOUNT.search(purchase) and not _RETAIL_QUESTION.search(purchase)):
         return None
 
     supplement = bool(_SUPPLEMENT.search(pending))
-    if not source and variant_choice:
+    if not source and variant_choice and not requires_interpretation:
         return QuoteRequest([], payment, supplement, trade_in, variant_choice=True,
                             clarification="Подскажите, пожалуйста, какая модель вам нужна?")
     if not source or requires_interpretation or len(colors) > 1:
-        return QuoteRequest([], payment, supplement, trade_in, not can_resolve_from_words(purchase))
+        return QuoteRequest([], payment, supplement, trade_in, not can_resolve_from_words(purchase),
+                            confirmation=confirmation)
     attrs = dict(source.attributes)
     if color_menu:
         attrs.pop("color", None)
@@ -427,7 +489,11 @@ def price_request(ctx: ChatContext, pending: str, import_colors: ImportColors | 
     if keep_item:
         required = list(attrs)
     queries = [source.model_copy(update={"attributes": attrs_, "required": required}) for attrs_ in options[:6]]
-    return QuoteRequest(queries, payment, supplement, trade_in, variant_choice=variant_choice)
+    return QuoteRequest(queries, payment, supplement, trade_in, variant_choice=variant_choice, confirmation=confirmation)
+
+
+def _card_total(price: int, markup: Decimal) -> int:
+    return int((Decimal(price) * (1 + markup / 100)).quantize(Decimal(1), rounding=ROUND_HALF_UP))
 
 
 def _line(match: Match, card_markup: Decimal | None = None) -> str:
@@ -457,27 +523,16 @@ def _line(match: Match, card_markup: Decimal | None = None) -> str:
     title = ", ".join([name, *details])
     line = f"{title} — {format_price(int(item.price))} ₽ без trade-in"
     if card_markup is not None:
-        card_total = int((Decimal(str(item.price)) * (1 + card_markup / 100)).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+        card_total = _card_total(int(item.price), card_markup)
         line += f" (картой — {format_price(card_total)} ₽)"
     return line
 
 
 def _shown_matches(result: SearchResult) -> list[Match]:
-    if result.storefront:
-        return []
-    if result.status == "same_model":
-        sim_unverified = [match for match in result.matches if match.relation == "same_model"
-                          and set(match.differences) == {"sim"} and match.differences["sim"]["found"] is None]
-        if sim_unverified:
-            return sim_unverified[:4]
     exact = [match for match in result.matches if match.relation == "exact"]
     candidates = exact or result.matches
     if not exact:
-        if "storage_gb" in result.query.attributes:
-            same_storage = [match for match in candidates if "storage_gb" not in match.differences]
-            if same_storage:
-                return same_storage[:2]
-        return candidates[:2]
+        return [match for match in candidates if match.relation == "same_model"][:1]
     storage = {m.item.attributes.get("storage") for m in exact}
     if "storage_gb" not in result.query.attributes and len(storage) > 1:
         first_by_variant = {}
@@ -504,6 +559,24 @@ def quote_trace(results: list[SearchResult], with_prices: bool) -> list[dict]:
     return trace
 
 
+def _variant_difference(key: str, difference: dict) -> str:
+    label = {"storage_gb": "память", "ram_gb": "оперативная память", "color": "цвет", "sim": "тип SIM",
+             "region": "регион", "kit": "комплектация"}.get(key, key.replace("_", " "))
+
+    def display(value: Scalar) -> str:
+        if key == "sim":
+            return _SIM_LABEL.get(str(value), str(value))
+        if key == "color":
+            official, russian = color_label(str(value))
+            return russian or official
+        return f"{value} ГБ" if key in ("storage_gb", "ram_gb") else str(value)
+
+    wanted = display(difference["requested"])
+    if difference["found"] is None:
+        return f"в прайсе нет данных по параметру «{label}» (вы запросили {wanted})"
+    return f"{label} — {display(difference['found'])} вместо {wanted}"
+
+
 def format_quote(results: list[SearchResult], card_markup: Decimal | None = None) -> str:
     if not results or all(r.status == "ambiguous" for r in results):
         return "Подскажите, пожалуйста, какую модель вы имеете в виду?"
@@ -511,16 +584,13 @@ def format_quote(results: list[SearchResult], card_markup: Decimal | None = None
     seen = set()
     for result in results:
         matches = _shown_matches(result)
-        if result.storefront:
+        if result.storefront and not matches:
             lines.append("По каталогу магазина эта комплектация в наличии." if result.storefront == "in_stock"
                          and result.status != "unavailable" else "Эта комплектация есть в каталоге магазина.")
             if result.status == "unavailable":
                 lines.append("Данные о наличии расходятся, нужно подтвердить перед покупкой.")
             lines.append("Розничную цену для Авито пока не могу подтвердить.")
-        elif result.status == "same_model" and matches and set(matches[0].differences) == {"sim"} and matches[0].differences["sim"]["found"] is None:
-            # Прайс подтверждает модель, память и цвет. Отдельно обозначаем непроверенную SIM.
-            lines.append("Цены по прайсу. Тип SIM у конкретного экземпляра нужно подтвердить.")
-        elif result.status != "exact":
+        elif result.status != "exact" and (not matches or result.status == "unavailable"):
             query = result.query
             details = [query.model or query.brand or ""]
             if color := query.attributes.get("color"):
@@ -536,14 +606,81 @@ def format_quote(results: list[SearchResult], card_markup: Decimal | None = None
                     lines.append(f"В актуальном прайсе нет точной комплектации: {target}.")
                 else:
                     lines.append(f"Цену на {target} пока не могу подтвердить." if target else "Пока не могу подтвердить цену.")
-            if matches:
-                lines.append("Из доступных вариантов:")
         for match in matches:
             line = _line(match, card_markup)
             if line not in seen:
+                if match.differences:
+                    if set(match.differences) == {"sim"} and match.differences["sim"]["found"] is None:
+                        lines.append("Тип SIM у конкретного экземпляра нужно подтвердить. Цена по прайсу:")
+                    else:
+                        differences = "; ".join(_variant_difference(k, d) for k, d in match.differences.items())
+                        lines.append(f"Ближайший вариант этой модели по прайсу: {differences}.")
                 lines.append(line)
                 seen.add(line)
+        if result.storefront and matches:
+            availability = ("отмечена в каталоге магазина как доступная"
+                            if result.storefront == "in_stock" and result.status != "unavailable"
+                            else "есть в каталоге магазина")
+            lines.append(f"Запрошенная комплектация {availability}. Подтверждённой цены на неё в прайсе нет.")
     return "\n".join(lines)
+
+
+def present_exact_quote(results: list[SearchResult], prices: str, *, variant_choice: bool, ask: bool) -> str:
+    matches = [match for result in results for match in _shown_matches(result)]
+    if len(matches) == 1:
+        lead = "Да, могу предложить этот вариант." if variant_choice else "Подскажу цену по прайсу."
+        return f"{lead}\n\n{prices}"
+    lead = f"Вот какие варианты могу предложить.\n\n{prices}"
+    if not ask:
+        return lead
+    if len(results) == 1:
+        query = results[0].query
+        attributes = [match.item.attributes.get("catalog_attributes", {}) for match in matches]
+        for key, question in (
+            ("storage_gb", "Какой объём памяти вам нужен?"),
+            ("color", "Какой цвет вам больше подходит?"),
+            ("sim", "Какой тип SIM вам нужен?"),
+        ):
+            if key not in query.attributes and len({row[key] for row in attributes if row.get(key)}) > 1:
+                return f"{lead}\n\n{question}"
+        return lead
+    return f"{lead}\n\nКакой из вариантов вам ближе?"
+
+
+def confirm_price(ctx: ChatContext, pending: str, results: list[SearchResult], price_text: str, *,
+                  trade_in_listing: bool, card_markup: Decimal | None) -> str:
+    if not results or any(result.status != "exact" for result in results):
+        return f"Пока не могу подтвердить финальную цену запрошенной комплектации.\n\n{price_text}"
+
+    current_prices = {int(match.item.price) for result in results for match in _shown_matches(result)}
+    if card_markup is not None:
+        current_prices = {_card_total(price, card_markup) for price in current_prices}
+
+    stated = {price for price in trade_in_amounts(pending) if price >= MIN_QUOTED_PRICE}
+    previous = next((text for author, text in reversed(ctx.history) if author in ("bot", "staff")), "")
+    ad_reference = bool(_AD_PRICE_REFERENCE.search(pending))
+    if not stated and not ad_reference:
+        field = "retail" if card_markup is None else "card"
+        stated = {int("".join(match[field].split())) for line in previous.splitlines()
+                  if (match := _SENT_PRICE.fullmatch(line)) and match[field]}
+    ad_prices = set(trade_in_amounts(ctx.item_price or ""))
+    ad_reference = bool(ad_reference or (not stated and not previous and ad_prices)
+                        or (stated and stated == ad_prices and len(stated) == 1 and not previous))
+    if ad_reference and trade_in_listing:
+        return f"Нет, цена в объявлении действует при сдаче устройства по trade-in.\n\n{price_text}"
+    if ad_reference and not stated:
+        stated = ad_prices
+
+    terms = "при оплате наличными без trade-in" if card_markup is None else "при оплате картой без trade-in"
+    if stated and stated == current_prices:
+        if len(stated) == 1:
+            return f"Да, {format_price(next(iter(stated)))} ₽ — итоговая цена {terms}."
+        return f"Да, указанные цены актуальны для каждой комплектации {terms}."
+    if len(stated) == 1 and stated <= current_prices:
+        return f"Да, {format_price(next(iter(stated)))} ₽ — итоговая цена для варианта, указанного с этой суммой, {terms}."
+    if stated:
+        return f"Нет, сейчас по прайсу действуют следующие цены {terms}.\n\n{price_text}"
+    return f"Вот актуальная цена по прайсу {terms}.\n\n{price_text}"
 
 
 def supplemental_question(text: str) -> str:
@@ -553,10 +690,50 @@ def supplemental_question(text: str) -> str:
     return "\n".join(questions)
 
 
-def without_retail_prices(reply: str, *, availability_confirmed: bool = False) -> str:
+def financing_only(pending: str) -> bool:
+    if not (_CREDIT.search(pending) or _INSTALLMENTS.search(pending)):
+        return False
+    remainder = pending
+    for topic in (_CREDIT, _INSTALLMENTS, _CARD, _BARE_TRADE_IN):
+        remainder = topic.sub(" ", remainder)
+    return all(_FINANCING_FILLER.fullmatch(word) for word in normalize(remainder).split())
+
+
+def asks_trade_in(pending: str) -> bool:
+    return bool(_BARE_TRADE_IN.search(pending) and not _NO_TRADE_DEVICE.search(pending))
+
+
+def asks_card(pending: str) -> bool:
+    return bool(_CARD.search(pending))
+
+
+def financing_reply(pending: str, knowledge: str) -> str:
+    """Quote the merchant's current financing terms independently of the card markup."""
+    statements = re.split(r"(?<=[.!?])\s+|[;\n]+", knowledge)
+    answers = []
+    for topic, subject in ((_CREDIT, "кредиту"), (_INSTALLMENTS, "рассрочке")):
+        if not topic.search(pending):
+            continue
+        # The knowledge base also contains staff instructions. Only use standalone
+        # customer-facing terms, e.g. «Кредит — плюс 15% к стоимости.»
+        terms = [s.strip() for s in statements if topic.match(s.strip())
+                 and re.match(r"^\w+\s*(?:[—–:+-]\s*|плюс\b|доступ|недоступ|нет\b|не\s+предостав|без\s+)",
+                              s.strip(), re.I)]
+        answers.append(" ".join(dict.fromkeys(terms)) if terms else f"По {subject} у меня пока нет подтверждённых условий.")
+    return "\n".join(answers)
+
+
+def asked_for_trade_in_details(history: list[tuple[str, str]]) -> bool:
+    return any(_TRADE_CONTEXT.search(text) and _TRADE_DEVICE_REQUEST.search(text)
+               for author, text in history if author in ("staff", "bot"))
+
+
+def without_retail_prices(reply: str, *, availability_confirmed: bool = False, financing_answered: bool = False) -> str:
     """Leave retail prices to the catalog, including statements about whether they are known."""
     kept = []
     for clause in _SUPPLEMENT_CLAUSE.split(reply):
+        if financing_answered and (_CREDIT.search(clause) or _INSTALLMENTS.search(clause)):
+            continue
         if availability_confirmed and _STOCK_DENIAL.search(clause):
             continue
         amounts = trade_in_amounts(clause)
@@ -569,7 +746,9 @@ def without_retail_prices(reply: str, *, availability_confirmed: bool = False) -
 
 def without_trade_in_restatement(reply: str) -> str:
     return " ".join(part.strip() for part in _SUPPLEMENT_CLAUSE.split(reply) if part.strip()
-                    and not re.search(r"\b(?:trade[\s-]*in|трейд[\s-]*ин|в зач[её]т)\b", part, re.I))
+                    and not re.search(r"\b(?:trade[\s-]*in|трейд[\s-]*ин|в зач[её]т)\b", part, re.I)
+                    and not (_TRADE_DEVICE_REQUEST.search(part) and re.search(
+                        r"аккумулятор|внешн\w*\s+состояни|оценк|вилк|состояни\w*\s+(?:устройства|телефона)", part, re.I)))
 
 
 def remove_buyer_voice(reply: str, pending: str) -> str:
