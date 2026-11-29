@@ -317,6 +317,15 @@ async def yandex_feed(
 # Фиксированный состав по моделям под отдельные кампании: /feed/<имя>.yml.
 # Правила — по названию товара; цены, фото и наличие живые из каталога, как в основном фиде.
 MARKETING_FEEDS: dict[str, tuple[str, list[re.Pattern[str]]]] = {
+    "iphone18duo": (
+        "iPhone 18 Pro, iPhone 18 Pro Max и iPhone Duo",
+        [
+            # Начало названия ограничивает выбор смартфонами, исключая чехлы и
+            # другие аксессуары с названием совместимой модели в описании.
+            re.compile(r"^(?:смартфон\s+)?(?:apple\s+)?iphone\s*18\s+pro\b", re.I),
+            re.compile(r"^(?:смартфон\s+)?(?:apple\s+)?iphone\s+duo\b", re.I),
+        ],
+    ),
     "marketingmainpos": (
         "Galaxy S25 Ultra, Galaxy S26 Ultra, iPhone 17 Pro / Pro Max, iPhone 18 Pro / Pro Max",
         [
