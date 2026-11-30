@@ -327,6 +327,7 @@ class ProductQuery(BaseModel):
 
 class SearchIntent(BaseModel):
     queries: list[ProductQuery] = Field(max_length=6)
+    offer_refs: list[int] = Field(default_factory=list, max_length=6)
     clarification: str | None = Field(None, max_length=280)
     booking_requested: bool = False
     price_requested: bool = False
@@ -359,6 +360,9 @@ for _alias, _forms in {
     "iphone": "айфону айфоне айфоном",
     "ipad": "айпаду айпаде айпадом",
     "macbook": "макбуку макбуке макбуком",
+    "airpods": "аирподс аирподсы эирподс эйрподс эйрподсы",
+    "xbox": "иксбокс иксбокса",
+    "nintendo": "нинтендо",
     "dyson": "дайсону дайсона дайсоне дайсоном",
     "google": "гугл гугла гуглу гугле гуглом",
 }.items():
@@ -382,8 +386,16 @@ _BRAND_WORDS = frozenset(brand.lower() for _, brand, _ in _FAMILIES) | {
 }
 
 
+@lru_cache(maxsize=128)
+def product_spellings(word: str) -> frozenset[str]:
+    return frozenset({word, *(alias for alias, canonical in _NAME_ALIASES.items() if canonical == word)})
+
+
 def product_words(text: str) -> str:
     normalized = " ".join(_NAME_ALIASES.get(word, word) for word in normalize(text).split())
+    normalized = re.sub(r"\bпл[еэ]й?ст(?:[еэ]й?)?ш[еэ]?н\b", "playstation", normalized)
+    normalized = re.sub(r"\b(?:хл|икс\s*[эе]ль)\b", "xl", normalized)
+    normalized = re.sub(r"\bwi fi\b", "wifi", normalized)
     normalized = re.sub(r"\b[pп][sсc]\s*([1-9])\b", r"playstation \1", normalized)
     normalized = re.sub(r"\b(fold|flip|pixel)\s*(?=\d)", r"\1 ", normalized)
     normalized = re.sub(r"\bмак (мини|студио)\b", lambda m: "mac mini" if m[1] == "мини" else "mac studio", normalized)
@@ -422,9 +434,11 @@ def console_drive_question(text: str) -> bool | None:
     """True — покупатель спрашивает о наличии привода, False — об отсутствии."""
     words = product_words(text)
     tokens = set(words.split())
+    if re.search(r"\b(?:игры на дисках|на дисках игры) (?:пойдут|запустятся|работают)\b", words):
+        return True
     if not tokens & {"дисковод", "дисковода", "дисководом", "диски", "диска", "digital", "disc", "disk"}:
         return None
-    if tokens - _DRIVE_QUESTION_WORDS - {"5"}:
+    if tokens - _DRIVE_QUESTION_WORDS - {"5", "уже"}:
         return None
     if "5" in tokens and "playstation" not in tokens:
         return None
@@ -540,6 +554,8 @@ async def models_in_text(session: AsyncSession, import_id: int | None, text: str
         # Both the family and every supplied chip or hardware code must match.
         words_without_size = product_words(_CAPACITY.sub(" ", text))
         requested = set(re.findall(r"\b[a-z]+\d+[a-z0-9]*\b", words_without_size))
+        if "ipad" in words.split():
+            requested.update(re.findall(r"\b(?:air|mini|pro|wifi|lte|cellular|1[0-6]|20\d{2})\b", words_without_size))
         if requested:
             for row in candidates:
                 name = product_words(row.name)

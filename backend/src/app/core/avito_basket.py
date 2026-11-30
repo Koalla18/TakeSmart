@@ -1,0 +1,366 @@
+"""Keep purchase selections across quotes. All money is read from the current import."""
+from __future__ import annotations
+
+import re
+from decimal import Decimal
+
+from src.app.core import avito_catalog as catalog, avito_quotes as quotes
+from src.app.core.avito_bot_engine import ChatContext, format_price, normalize
+from src.app.core.avito_catalog import ProductQuery
+
+
+# A group is one requested product. Multiple queries in a group are alternatives, never quantities.
+Groups = list[list[ProductQuery]]
+_BOTH = re.compile(r"\b(?:оба|обе|обоих|обеих|двоих|двои[хм]|пару|две позиции|две вещи|вс[её] (?:это |их )?(?:вместе|сразу|скопом)|за вс[её]|вс(?:ю|ей) (?:покупк\w*|корзин\w*)|общ(?:ая|ую) (?:цен\w*|стоимост\w*|сумм\w*)|сложи\w*|вместе|суммарно|в сумме)\b", re.I)
+_AMOUNT = re.compile(r"\b(?:сколько|скок\w*|поч[её]м|цен\w*|стоимост\w*|сумм\w*|итог\w*|выйдет|выходит|спишут|получится|обойд\w*|допла\w*|посчита\w*|отда\w*|ден[еь]г\w*|платить|налом|картой)\b", re.I)
+_DECLINE_TRADE = re.compile(r"\b(?:без (?:(?:его|её|их) зач[её]та|моего (?:телефона|айфона)|сдачи|обмена|зач[её]та|трейд[ -]?ин\w*|trade[ -]?in)|не сдаю|сдавать не буду)\b", re.I)
+_ADD = re.compile(r"\b(?:к (?:нему|ней|ним)|добав\w*|плюс|(?:и|а|хочу|беру) ещ[её]|заодно|вдобавок|в придачу)\b", re.I)
+_REMOVE = re.compile(r"\b(?:убери\w*|вычерк\w*|передумал\w*|погорячился|не (?:нуж\w*|надо|беру|брать|буду брать|буду покупать)|(?:брать|покупать) не буду|без|вместо)\b")
+_ONLY = re.compile(r"\b(?:оставь\w*|только|один лишь)\b")
+_NOUN = {
+    'smartphone': r'телефон\w*|смартфон\w*', 'console': r'плойк\w*|приставк\w*|консол\w*',
+    'computer': r'ноут\w*|компьютер\w*|макбук\w*|мак', 'tablet': r'планшет\w*',
+    'headphones': r'наушник\w*', 'haircare': r'стайлер\w*|фен\w*', 'accessory': r'аксессуар\w*',
+}
+_EXPLICIT_SWITCH = re.compile(r"\b(?:вместо|замен\w*|переключ\w*|лучше возьму)\b")
+
+
+def wants_total(text: str) -> bool:
+    words = normalize(text)
+    return bool((_BOTH.search(words) and _AMOUNT.search(words)) or re.search(
+        r"\b(?:итог (?:за|с) |доплат\w* за |(?:посчита\w*|сложи\w*) .{0,60}\bи\b)", words))
+
+
+def wants_exchange(text: str) -> bool:
+    return not _DECLINE_TRADE.search(text) and bool(
+        quotes.asks_trade_in(text) or quotes.contextual_trade_in(text) or
+        re.search(r"\b(?:с (?:уч[её]том|моим)|за вычетом|доплач\w*|доплат\w*)\b", text, re.I))
+
+
+def needs_second_item(text: str, groups: Groups) -> bool:
+    return len(groups) == 1 and bool(re.search(r"\b(?:оба|обе|обоих|две позиции)\b", text, re.I))
+
+
+def total_scope(text: str, selected: Groups, palette: catalog.ImportColors) -> Groups:
+    if len(selected) < 2 or _BOTH.search(text) or not (target := re.search(r"\bза\s+(.+)", text, re.I)):
+        return selected
+    named = [g for g in selected if _mentions(target[1], g)]
+    if named:
+        return named
+    colors = palette.mentions(target[1])
+    if len(colors) == 1:
+        matching = palette.candidates(colors[0]) | {catalog.color_key(colors[0])}
+        focused = [g for g in selected if any(catalog.color_key(str(q.attributes.get("color", ""))) in matching for q in g)]
+        if len(focused) == 1:
+            return focused
+        return []
+    return selected
+
+
+def comparing_card(ctx: ChatContext, text: str) -> bool:
+    if not re.match(r"^(?:а|и) (?:еще|сама?)\b", normalize(text)) or len(text.split()) > 8:
+        return False
+    previous = next((reply for author, reply in reversed(ctx.history) if author in {"staff", "bot"}), "")
+    return any((m := quotes._SENT_PRICE.fullmatch(line.strip())) and m["card"] for line in previous.splitlines())
+
+
+def descriptive_reference(text: str) -> bool:
+    """Buyers often refer back to an offer by its function without naming the product."""
+    words = normalize(text)
+    return bool(_AMOUNT.search(text) and re.match(
+        r"^(?:(?:а|и|ну|вот|тот|та|ту|то|эту|меня|интересует|сколько|стоит|за|на|с|в) )*"
+        r"(?:котор(?:ый|ая|ую|ое|ые)|(?:тот|ту|та|то) (?:что|куда|где|чем))\b", words)
+        and not catalog.mentioned_brands(text) and not quotes.refers_to_listing(text))
+
+
+def joined_selection(ctx: ChatContext, text: str, query: ProductQuery, palette: catalog.ImportColors) -> str:
+    if not (_ADD.search(text) and re.search(r"\b(?:беру|возьму|заберу)\b", text, re.I)):
+        return ""
+    groups = selections(ctx, palette)
+    if len(groups) < 2 or not all(len(group) == 1 and group[0].model for group in groups):
+        return ""
+    if not any(_key(query) == _key(group[0]) for group in groups):
+        return ""
+    return "Хорошо, тогда вы выбрали " + " и ".join(group[0].model for group in groups) + "."
+
+
+def repeated_choice(ctx: ChatContext, text: str, palette: catalog.ImportColors) -> ProductQuery | None:
+    """A plain acceptance of an identified second product, with no other questions to answer."""
+    if not (_ADD.search(text) and re.search(r"\b(?:беру|возьму|заберу)\b", text, re.I)):
+        return None
+    groups = selections(ctx, palette)
+    choices = [g[0] for g in groups if len(g) == 1 and _mentions(text, g)]
+    if len(choices) != 1:
+        return None
+    q = choices[0]
+    words = set(catalog.product_words(text).split())
+    ordinary = set("да ну хорошо ладно я тогда и а еще тоже беру возьму заберу к нему ней".split())
+    named = set(catalog.product_words(q.model or "").split())
+    noun = _NOUN.get(q.category or "")
+    return q if all(w in ordinary or w in named or noun and re.fullmatch(noun, w) for w in words) else None
+
+
+def _key(q: ProductQuery) -> str:
+    return catalog.model_key(q.model or "", catalog.brand_key(q.brand or ""))
+
+
+def _mentions(text: str, group: list[ProductQuery]) -> bool:
+    words = catalog.product_words(text)
+    for q in group:
+        model = catalog.product_words(q.model or '').split()
+        # Generic descriptors shared across unrelated products cannot select one.
+        identifiers = {word for word in model[:2] if not word.isnumeric() and word not in {"pro", "air", "galaxy"}}
+        if identifiers.intersection(words.split()) or (
+            q.brand and catalog.product_words(q.brand) in words.split()
+        ):
+            return True
+        noun = _NOUN.get(q.category or '')
+        if noun and re.search(rf"\b(?:{noun})\b", words):
+            return True
+    return False
+
+
+def validate_groups(raw: list) -> Groups:
+    if not isinstance(raw, list) or len(raw) > 12:
+        raise ValueError("Некорректный список товаров")
+    groups = []
+    for group in raw:
+        if not isinstance(group, list) or not 1 <= len(group) <= 24:
+            raise ValueError("Некорректный список вариантов")
+        groups.append([ProductQuery.model_validate(row) for row in group])
+    return groups
+
+
+def dump_groups(groups: Groups) -> list:
+    return [[q.model_dump(exclude_none=True) for q in group] for group in groups]
+
+
+def apply_removals(groups: Groups, text: str) -> Groups:
+    """Apply an explicit change to the purchase, independently of a trade-in refusal."""
+    kept = list(groups)
+    for clause in re.split(r"[,;.!?\n]+|\s+(?=(?:только|верну(?:ть|сь|ться)|оставля\w*)\b)",
+                           normalize_clauses(text), flags=re.I):
+        words = normalize(clause)
+        if _DECLINE_TRADE.search(words):
+            words = _DECLINE_TRADE.sub(" ", words)
+        if not (_ONLY.search(words) or _REMOVE.search(words)):
+            continue
+        named = [g for g in kept if _mentions(words, g)]
+        if not named:
+            continue
+        if re.search(r"\bне (?:убирай\w*|вычеркивай\w*|отменяй\w*)\b", words):
+            continue
+        if _REMOVE.search(words):
+            if re.search(r"\bбез (?:дисковод\w*|сим\w*|карты|переплат\w*|ремонта)\b", words):
+                continue
+            kept = [g for g in kept if g not in named]
+        elif not re.search(r"\b(?:только (?:по карте|картой|наличными|переводом|цен\w*|спросить|посмотреть)|(?:сколько|цен\w*|посчитай)\b.*\bтолько)", words):
+            kept = named
+    return kept
+
+
+def normalize_clauses(text: str) -> str:
+    return re.sub(r"\s+[-–—]\s+", ", ", text.lower())
+
+
+def quoted_groups(trace: list[dict], pending: str) -> Groups:
+    categories: dict[str, Groups] = {}
+    skus = set()
+    for row in trace:
+        query = ProductQuery.model_validate(row['query'])
+        if not query.model:
+            continue
+        shown = [m for m in row['matches'] if m.get('shown')]
+        if not shown and any(m["relation"] == "exact" and m.get("id") in skus for m in row["matches"]):
+            continue
+        if len(shown) == 1 and shown[0]['relation'] == 'exact':
+            m = shown[0]
+            if m.get('id') and m['id'] in skus:
+                continue
+            if m.get('id'):
+                skus.add(m['id'])
+            attrs = {k: v for k, v in m['attributes'].items() if k != "few"}
+            query = query.model_copy(update={'attributes': {**query.attributes, **attrs},
+                                            'model': m.get('model') or query.model})
+        package = categories.setdefault(query.category or query.brand or '', [])
+        if not any(q == query for g in package for q in g):
+            package.append([query])
+    groups = []
+    clauses = quotes.purchase_clauses(quotes.retail_part(pending))
+    for package in categories.values():
+        if len(package) == 1 or (len(clauses) > 1 and all(
+            any(_key(g[0]) == _key(q) for clause in clauses if (q := catalog.listing_query(clause))) for g in package
+        )):
+            groups.extend(package)
+        else:
+            groups.append([q for g in package for q in g][:24])
+    return groups
+
+
+def advance(groups: Groups, pending: str, offered: Groups) -> Groups:
+    active = apply_removals(groups, quotes.retail_part(pending))
+    if not offered:
+        return active
+    if not active or len(offered) > 1 and not _ADD.search(pending):
+        return offered[:12]
+    for group in offered:
+        keys = {_key(q) for q in group}
+        pos = next((i for i, prior in enumerate(active) if any(_key(q) in keys for q in prior)), None)
+        if pos is not None:
+            active[pos] = group
+        elif _ADD.search(pending) or _EXPLICIT_SWITCH.search(pending) and active != groups:
+            active.append(group)
+        elif len(offered) == 1:
+            # A new unrelated standalone search starts a new selection.
+            active = [group]
+        else:
+            active.append(group)
+    return active[:12]
+
+
+def selections(ctx: ChatContext, palette: catalog.ImportColors) -> Groups:
+    subject = ctx.quoted_subject or {}
+    if 'basket' in subject:
+        return validate_groups(subject['basket'])
+    # Older stored messages and transcripts that contain only visible text.
+    active: Groups = []
+    pending = []
+    for who, text in ctx.history:
+        if who == 'client':
+            pending.append(text)
+        elif who == 'bot':
+            question = '\n'.join(pending)
+            pending = []
+            by_category = {}
+            for line in text.splitlines():
+                match = quotes._SENT_PRICE.fullmatch(line.strip())
+                query = catalog.listing_query(match['title'], palette) if match else None
+                if query and query.brand:
+                    bucket = by_category.setdefault(query.category or query.brand, [])
+                    if query not in bucket:
+                        bucket.append(query)
+            active = advance(active, question, list(by_category.values()))
+    return active
+
+
+def change_parts(text: str) -> list[str]:
+    return [part.strip() for part in re.split(
+        r"[,;.!?\n]+|\s+(?:и (?:ещ[её] )?|плюс |добав(?:ь|ьте|им) |замени(?:ть|м|те)? на )", text, flags=re.I
+    ) if part.strip()]
+
+
+def wants_item_changes(text: str) -> bool:
+    return bool(re.search(r"\b(?:добавь|заменим на|погорячился|только .{1,35} оставь|"
+                          r"только .{1,35} беру|без (?:(?:самой|самого|этих) )?(?:телефона|приставки|наушников|ноутбука)|"
+                          r"об[ае] цен\w*|поч[её]м кажд\w*|по ч[её]м кажд\w*)\b", text, re.I))
+
+
+def adjust_query(base: ProductQuery, text: str, palette: catalog.ImportColors) -> ProductQuery:
+    if base.category == "console":
+        text = re.sub(r"\b(825)(?!\s*(?:гб|gb))\b", r"\1 ГБ", text, flags=re.I)
+    changes = quotes.query_from_words(base, text, palette).attributes
+    return base.model_copy(update={"attributes": {**base.attributes, **changes}})
+
+
+async def turn_groups(session, import_id, ctx: ChatContext, text: str, active: Groups,
+                      palette: catalog.ImportColors) -> Groups:
+    """Resolve each purchase clause separately; use the listing only for a matching reference."""
+    remaining = apply_removals(active, text)
+    listing = catalog.listing_query(ctx.item_title, palette)
+    references = [*remaining]
+    if listing and not any(_key(q) == _key(listing) for g in remaining for q in g):
+        references.append([listing])
+    mentioned: Groups = []
+    replaced = re.search(r"\b(.+?)\s+замени(?:ть|м|те)? на (.+)", text, re.I)
+    if replaced:
+        remaining = [g for g in remaining if not _mentions(replaced[1], g)]
+        text = replaced[2]
+    for part in change_parts(text):
+        if _REMOVE.search(normalize(part)) and not _DECLINE_TRADE.search(part):
+            continue
+        named = await catalog.models_in_text(session, import_id, part)
+        candidates = [q for group in references for q in group if _mentions(part, [q])]
+        edition = set(catalog.product_words(part).split()) & {"digital", "disk", "disc", "slim"}
+        if edition:
+            editions = [q for group in references for q in group if q.category == "console" and
+                        edition <= set(catalog.product_words(q.model or "").split())]
+            if editions:
+                candidates = editions
+                named = [q for q in named if q.category != "console" or any(_key(q) == _key(p) for p in editions)]
+        if len(candidates) == 1 and named and any(_key(q) == _key(candidates[0]) for q in named):
+            named = [candidates[0]]
+        if named:
+            queries = []
+            for q in named:
+                prior = next((p for p in candidates if _key(p) == _key(q)), None)
+                queries.append(adjust_query(prior or q, part, palette))
+        elif candidates:
+            # Multiple earlier models from the same family stay alternatives.
+            identified = {}
+            for q in candidates:
+                identified.setdefault(_key(q), q)
+            queries = [adjust_query(q, part, palette) for q in identified.values()]
+        else:
+            continue
+        if queries and queries not in mentioned:
+            mentioned.append(queries)
+    if not mentioned:
+        return remaining
+    if replaced:
+        return advance(remaining, "добавь", mentioned)
+    if len(mentioned) > 1 and re.search(r"\bили\b", text, re.I):
+        return [[q for group in mentioned for q in group][:24]]
+    if len(mentioned) > 1:
+        return advance(remaining, "добавь", mentioned)
+    if remaining != active:
+        return advance(remaining, text, mentioned)
+    if not active:
+        return mentioned
+    return advance(remaining, "добавь" if wants_total(text) else text, mentioned)
+
+
+async def quote_total(session, import_id: int | None, groups: Groups, palette: catalog.ImportColors,
+                      card_markup: Decimal | None, credit: int | None, *, include_sum: bool = True,
+                      include_cash: bool = False, transfer_terms: str = "", trade_device: str = "") -> tuple[str, list]:
+    lines, results, missing = [], [], []
+    amounts = []
+    for group in groups:
+        q = group[0]
+        if len(group) > 1:
+            models = list(dict.fromkeys(q.model for q in group if q.model))
+            missing.append("Какой вариант включить в сумму — " + " или ".join(models[:4]) + "?")
+            continue
+        result = await catalog.search(session, import_id, q.model_copy(update={"model_id": None}), limit=32,
+                                      allow_other_models=False, palette=palette)
+        results.append(result)
+        matches = [m for m in result.matches if m.relation == "exact"]
+        prices = {int(m.item.price) for m in matches}
+        if len(prices) != 1 or result.status != 'exact' or len(matches) == 32:
+            if matches:
+                missing.append(quotes.present_exact_quote([result], quotes.format_quote([result], card_markup),
+                                                          variant_choice=False, ask=True))
+            else:
+                missing.append(quotes.format_quote([result], card_markup))
+            continue
+        price = prices.pop()
+        amounts.append(price)
+        lines.append(quotes._line(matches[0], card_markup))
+    if missing:
+        return "\n\n".join([*lines, *missing]), results
+    subtotals = {}
+    if include_cash or card_markup is None:
+        subtotals["наличными"] = sum(amounts)
+    if card_markup is not None:
+        subtotals["картой"] = sum(quotes._card_total(p, card_markup) for p in amounts)
+    if transfer_terms and (rate := re.search(r"(?:плюс\s+|\+)\s*(\d+(?:[,.]\d+)?)\s*%", transfer_terms, re.I)):
+        markup = Decimal(rate[1].replace(",", "."))
+        subtotals["переводом"] = sum(quotes._card_total(p, markup) for p in amounts)
+    for method, subtotal in subtotals.items():
+        if include_sum:
+            lines.append(f"Итого {method} без обмена — {format_price(subtotal)} ₽.")
+    if credit is not None:
+        device = f" за ваш {trade_device}" if trade_device else ""
+        lines.append(f"По трейд-ину{device} можем предварительно зачесть до {format_price(credit)} ₽.")
+        differences = [f"{method} — от {format_price(max(0, subtotal - credit))} ₽" for method, subtotal in subtotals.items()]
+        lines.append("С учётом обмена доплата " + ", ".join(differences) + ". Точная сумма — после осмотра.")
+    return "\n".join(lines), results

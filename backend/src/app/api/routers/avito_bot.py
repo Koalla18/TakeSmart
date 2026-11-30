@@ -23,7 +23,7 @@ from sqlalchemy import delete, func, or_, select
 
 from src.app.api.admin.endpoints import get_current_admin
 from src.app.core import avito_bot_service as bot
-from src.app.core import avito_bot_analytics, avito_catalog, avito_client, avito_price_update, llm_client
+from src.app.core import avito_basket, avito_bot_analytics, avito_catalog, avito_client, avito_price_update, llm_client
 from src.app.core.avito_bot_engine import ChatContext, render_template
 from src.app.core.logger import get_logger
 from src.app.database.models.admin import Admin
@@ -682,6 +682,8 @@ async def test_chat(body: TestIn) -> DecisionOut:
                     raise ValueError("Некорректные предложения")
                 if options:
                     subject["options"] = [avito_catalog.ProductQuery.model_validate(option).model_dump() for option in options]
+                if "basket" in turn.quoted_subject:
+                    subject["basket"] = avito_basket.dump_groups(avito_basket.validate_groups(turn.quoted_subject["basket"]))
             except ValueError as exc:
                 raise HTTPException(status_code=422, detail="Некорректный контекст товара") from exc
             break

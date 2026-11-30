@@ -27,14 +27,18 @@ _ADDRESS_NUMBER = re.compile(r"(?:\b\d{1,5}[а-яa-z]?\b|https?://|\b[а-яa-z]{
 _OTHER_REQUEST = re.compile(r"\b(?:менеджер\w*|возврат\w*|жалоб\w*|претенз\w*|оплат\w*|сколько|поч[её]м)\b", re.I)
 _HELLO = re.compile(r"(?:здравствуй(?:те)?|здраствуйте|привет(?:ствую)?|добр(?:ый|ое|ого) (?:день|дня|вечер|вечера|утро|утра))")
 _ABOUT_BOT = re.compile(r"(?:кто )?(?:вы|ты|это) (?:бот|робот|ии|живой человек|реальный человек)(?: или (?:человек|бот|робот))?")
-_SHOP_VISIT_TOPIC = re.compile(r"\b(?:адрес\w*|где вас (?:найти|искать)|где вы находитесь|"
-                               r"открыты|закрыты|открываетесь|закрываетесь|часы работы|режим работы)\b")
+_SHOP_VISIT_TOPIC = re.compile(r"\b(?:адрес\w*|где вас (?:найти|искать)|где вы находитесь|куда подъезжать|"
+                               r"где самовывоз|с которого часа работаете|где (?:можно )?(?:сам )?(?:телефон |товар )?посмотреть до оплаты|"
+                               r"до скольки|открыты|закрыты|открываетесь|закрываетесь|закроетесь|откроетесь|павильон|часы работы|режим работы)\b")
 _SHOP_VISIT_WORDS = frozenset((
     "привет здравствуйте доброго времени суток добрый день вечер доброе утро спасибо ясно хорошо подскажите скажи скажите "
     "напомни напомнишь напомните пожалуйста просто а и как какой какому у к в по во с на вас вы ваш вашего мне "
     "магазин магазина магазине забрать забирать самовывоз самовывоза самовывозом где найти искать находитесь "
     "адрес адреса адресу адресом москве если я сам сама поеду приеду подъеду сегодня завтра сейчас уже еще открыты закрыты "
-    "открываетесь закрываетесь до со скольки сколько часы режим работы"
+    "открываетесь закрываетесь закроетесь откроетесь до со скольки сколько часы режим работы когда куда подъезжать "
+    "не курсе если понедельник вторник среда четверг пятница суббота воскресенье павильон приставкой какого "
+    "сам телефон товар можно посмотреть оплаты самовывоз которого часа работаете уточнять человека надо понял поняла "
+    "поеду обе оба вечером утром днем"
 ).split())
 _REQUEST_STAFF = re.compile(
     r"\b(?:(?:позовите|позвать|подключите|подключить|соедините|переключите|передайте|хочу поговорить|можно поговорить)"
@@ -56,7 +60,12 @@ _NO_RESERVE = re.compile(
     r"\b(?:не\s+(?:беру|забираю|буду брать|хочу|бронируй(?:те)?|оформляй(?:те)?|откладывай(?:те)?)|"
     r"(?:пока\s+)?не\s+(?:надо|нужно)\s+(?:оформлять|брон\w*)|передумал\w*)\b"
 )
-_CONDITIONAL_BOOKING = re.compile(r"\b(?:если (?:я |мы |бы )|допустим|например|пока думаю|что будет)\b")
+_CONDITIONAL_BOOKING = re.compile(r"\b(?:если (?:я |мы |бы |потом |напишу|скажу)|допустим|например|пока думаю|что будет)\b")
+_NO_BOOKING_TURN = frozenset((
+    "стоп нет спасибо я пока передумал передумала пожалуйста ничего давайте теперь сегодня просто только смотрю "
+    "выбираю спрашиваю цену цены приеду подъеду посмотреть хочу сам сама не оформлять надо нужно нужна "
+    "бронь ставить бронировать откладывать оформляй оформляйте бронируй бронируйте бронируем откладывайте"
+).split())
 _RESERVE_QUESTION = re.compile(
     r"\b(?:напишите|укажите|подскажите|пришлите)\b[^.!?\n]{0,125}\b(?:фио|телефон\w*|имя)\b", re.I,
 )
@@ -71,7 +80,7 @@ _CONTACT = re.compile(r"(?<!\d)(?:\+?7|8)?[\s(.-]*(?:\d[\s().-]*){10}(?!\d)")
 _PHONE_SECRET = re.compile(
     r"\b(?:cvv|cvc|код из смс|пин[- ]?код|номер вашей карты)\b|(?<!\d)(?:\d[ -]?){15,19}\d(?!\d)", re.I,
 )
-_WARRANTY = re.compile(r"\bгаранти\w*\b", re.I)
+_WARRANTY = re.compile(r"\bгаранти(?!р)\w*\b", re.I)
 _WARRANTY_TERMS = re.compile(r"\b(?:гаранти\w*|гарантийн\w*)\b", re.I)
 _TERM = re.compile(r"\b\d+\s*(?:месяц\w*|дн(?:ей|я)|год\w*|лет)\b", re.I)
 _DELIVERY_REQUEST = re.compile(rf"\b(?:достав\w*|отправ\w*|курьер\w*|привез\w*|{_CARRIER}|{_PICKUP_POINT})\b", re.I)
@@ -92,8 +101,10 @@ _NEGATED_CITY = re.compile(r"\bне\s+(?:в|из|до)\s+[а-яё-]+", re.I)
 _DELIVERY_PRICE = re.compile(r"\b(?:сколько|поч[её]м|стоимост\w*|цен[ауы])\b", re.I)
 _TRANSIT_TIME = re.compile(
     r"\b(?:сколько|скок[ао]?)\s+(?:(?:будет|надо|примерно)\s+)?(?:ждать|ехат[ьъ]|дней|по времени)|"
+    r"\b(?:како[йе]|сколько)\s+(?:срок|время)\s+(?:доставк\w*|отправк\w*)\b|"
     r"\bкогда\s+(?:приедет|доставят|привезут)\b", re.I,
 )
+_DELIVERY_DEADLINE = re.compile(r"\b(?:гарантиру\w*|успеет\w*|точно (?:успеет|прид[её]т))\s+(?:к|до)\s+(?:завтра|послезавтра|выходных|пятниц\w*)\b", re.I)
 _NON_DELIVERY_PRICE = re.compile(
     r"\b(?:по\s*ч[её]м|сколько\s+за|цена\s+(?:устройства|товара|на\s+)|финальн\w*\s+цен\w*)\b", re.I,
 )
@@ -115,7 +126,7 @@ _ACKNOWLEDGEMENT = re.compile(r"(?:ну |ага )?(?:ок|оке[йи]|поня�
 
 def unverified_prize_reply(pending: str, history: list[tuple[str, str]]) -> str | None:
     if not _PRIZE_CLAIM.search(pending):
-        if not re.search(r"\b(?:как|мой|этот|за)\s+приз\b", pending, re.I) or not any(
+        if not re.search(r"\bприз(?:а|ом|у)?\b", pending, re.I) or not any(
             author == "client" and _PRIZE_CLAIM.search(text) for author, text in history[-5:]
         ):
             return None
@@ -168,10 +179,32 @@ def asks_for_staff(text: str) -> bool:
 
 
 def requires_staff(text: str, configured_topics: str) -> bool:
+    text = re.sub(r"\bбез\s+(?:(?:всяк\w*|лишн\w*)\s+)?(?:скидок(?: и менеджеров)?|менеджер\w*)\b", "", text, flags=re.I)
     if asks_for_staff(text) or _STAFF_CASE.search(text):
         return True
     normalized = normalize(text)
     return any(keyword_matches(topic, normalized) for topic in re.split(r"[,;\n]", configured_topics) if topic.strip())
+
+
+_EMPTY_QUESTION = re.compile(
+    r"(?:(?:подскажите|скажите|извините|пожалуйста|уточните|поясните|можете (?:уточнить|пояснить)) )*"
+    r"(?:(?:а )?(?:что|чем) (?:именно )?(?:бы )?(?:вы )?(?:(?:хотите|хотели(?: бы)?|желаете|вас) )?"
+    r"(?:уточнить|узнать|интересует|интересуетесь|имели в виду|имеете в виду)|"
+    r"(?:не совсем понял[аи]? |не понял[аи]? )?(?:ваш вопрос|свой вопрос|ваш запрос|свой запрос)|"
+    r"(?:можете |не могли бы вы )?(?:переформулировать|повторить) (?:ваш |свой )?(?:вопрос|запрос)|"
+    r"(?:я )?не (?:совсем )?понял[аи]?|(?:уточните|уточнить))(?: пожалуйста)?"
+)
+
+
+def without_empty_questions(reply: str) -> str:
+    """Drop only whole, non-specific questions. Preserve concrete questions and quoted prices."""
+    parts = re.split(r"(?<=[.!?…])(?=\s)|(?<=\n)", reply)
+    kept = []
+    for part in parts:
+        if _EMPTY_QUESTION.fullmatch(normalize(part)):
+            continue
+        kept.append(part)
+    return "".join(kept).strip()
 
 
 def clarification_for(pending: str, subject: str | None = None) -> str:
@@ -195,7 +228,7 @@ def clarification_for(pending: str, subject: str | None = None) -> str:
         return "Подскажите, пожалуйста, вас интересует срок гарантии или обращение по уже купленному товару?"
     if re.search(r"\b(?:цена|поч[её]м|сколько стоит|в наличии|есть)\b", pending, re.I):
         return "Подскажите, пожалуйста, какую модель и комплектацию вы рассматриваете?"
-    return "Подскажите, пожалуйста, что именно хотите уточнить?"
+    return ""
 
 
 def _agrees_to_book(text: str) -> bool:
@@ -203,16 +236,14 @@ def _agrees_to_book(text: str) -> bool:
 
 
 def declines_booking(text: str) -> bool:
-    return bool(re.search(r"\b(?:не (?:бронируй\w*|оформляй\w*|откладывай\w*)|"
-                          r"(?:брон\w*|оформлять|откладывать) (?:пока )?не (?:надо|нужно))\b", normalize(text)))
+    return bool(re.search(r"\b(?:не (?:бронируй\w*|бронируем|оформляй\w*|откладывай\w*)|"
+                          r"не (?:надо|нужно) (?:ставить бронь|бронировать)|"
+                          r"(?:брон\w*|оформлять|откладывать) (?:пока )?не (?:надо|нужно|нужна))\b", normalize(text)))
 
 
 def booking_question_reply(pending: str, order_status: str | None, cancelable: bool) -> str | None:
     words = normalize(pending)
-    if not order_status and declines_booking(words) and re.fullmatch(
-        r"(?:(?:стоп|нет|спасибо|я|пока|передумал[аи]?|пожалуйста|ничего|давайте) )*"
-        r"(?:ничего )?(?:оформлять|бронировать|откладывать) (?:пока )?не (?:надо|нужно)", words,
-    ):
+    if not order_status and declines_booking(words) and set(words.split()) <= _NO_BOOKING_TURN:
         return "Хорошо, оставим без брони."
     if not re.search(r"\b(?:брон\w*|заброн\w*|заказ\w*|заявк\w*)\b", words):
         return None
@@ -228,7 +259,8 @@ def booking_question_reply(pending: str, order_status: str | None, cancelable: b
             return "Ваша заявка уже отменена."
         return "По текущей заявке отмену нужно уточнить у менеджера."
     if _CONDITIONAL_BOOKING.search(words) and re.search(r"\b(?:напишу|скажу)\b", words) and "беру" in words:
-        return "Чтобы оформить бронь, нужно выбрать конкретный товар и указать имя, телефон и время самовывоза."
+        status = "" if order_status else "Сейчас брони нет. "
+        return status + "Чтобы оформить бронь, нужно выбрать конкретный товар и указать имя, телефон и время самовывоза."
     if not order_status and "не" in tokens and tokens <= {
         "я", "пока", "просто", "только", "смотрю", "спрашиваю", "бронить", "бронировать",
         "не", "надо", "нужно", "бронируй", "бронируйте",
@@ -239,7 +271,7 @@ def booking_question_reply(pending: str, order_status: str | None, cancelable: b
 
 def booking_consent(pending: str, history: list[tuple[str, str]]) -> bool:
     normalized = normalize(pending)
-    if _NO_RESERVE.search(normalized):
+    if _NO_RESERVE.search(normalized) or declines_booking(normalized):
         return False
     if _agrees_to_book(normalized):
         return True
@@ -256,7 +288,7 @@ def booking_consent(pending: str, history: list[tuple[str, str]]) -> bool:
             awaiting_contact |= bool(_RESERVE_QUESTION.search(message))
         if author == "client":
             previous = normalize(message)
-            if _NO_RESERVE.search(previous):
+            if _NO_RESERVE.search(previous) or declines_booking(previous):
                 return False
             if _agrees_to_book(previous):
                 return awaiting_contact or accepts_new_price
@@ -389,6 +421,14 @@ def shop_answers(pending: str, knowledge: str, history: list[tuple[str, str]]) -
         part = part.strip()
         if not part:
             continue
+        if re.search(r"\b(?:ид[её]т\s+(?:с ним|с ней|в комплекте)|"
+                     r"входит\s+в\s+комплект|(?:в|из)\s+комплект[ае])\b", part, re.I) and re.search(
+            r"\b(?:hdmi|кабел\w*|зарядк\w*|адаптер\w*|чехол\w*)\b", part, re.I,
+        ) and not _DELIVERY_PRICE.search(part):
+            answers.append("Точный состав комплекта по прайсу подтвердить не могу.")
+            continue
+        if answers and re.fullmatch(r"если в прайсе нет (?:так и скажи(?:те)?|просто скажи(?:те)?)", normalize(part)):
+            continue
         if _CARRIER_LINK.search(part) and _SEND_INFORMATION.search(part):
             next_question = "Вам нужна ссылка на пункт выдачи или хотите отследить отправление?"
             continue
@@ -416,6 +456,9 @@ def shop_answers(pending: str, knowledge: str, history: list[tuple[str, str]]) -
         if _STAFF_CASE.search(part) and shipping:
             remaining.append(part)
             continue
+        if _DELIVERY_DEADLINE.search(part) and (delivery_in_turn or _DELIVERY.search(last_answer)):
+            answers.append("Гарантировать доставку к этому сроку не могу.")
+            continue
         if _TRANSIT_TIME.search(part):
             if shipping or _DELIVERY.search(last_answer):
                 answers.append("Точный срок зависит от маршрута доставки.")
@@ -426,6 +469,7 @@ def shop_answers(pending: str, knowledge: str, history: list[tuple[str, str]]) -
                 continue
         if warranty and _WARRANTY.search(part) and re.fullmatch(
             r"(?:а |на )?(?:на )?(?:сколько|скок[ао]?) (?:лет|месяцев|дней) (?:там )?гаранти\w*"
+            r"|(?:а |и )?(?:сколько|скок[ао]?) гарантии(?: (?:дадите|даете))?"
             r"|(?:а )?гаранти\w* (?:на )?(?:сколько|скок[ао]?)(?: лет| месяцев| дней)?", normalize(part)
         ):
             answers.append(warranty)

@@ -1087,6 +1087,30 @@ Google Pixel 11 Pro XL 12/256 ГБ Obsidian — 82 990 ₽
                        ("82 990 ₽", "PlayStation"), ("iPhone 14", "состояние"))
             await turn("плойку не надо, только пиксель", ("82 990 ₽",), ("PlayStation",))
 
+            # The listing is unrelated. An employee echoed the second buyer message in Avito.
+            history.clear()
+            title = "iPhone Air, 256 ГБ"
+            await turn("Привет! Хочу чёрный Google Pixel 11 Pro XL 12/256 и ещё плойку с дисководом. "
+                       "Свой айфон 14 могу сдать в зачёт? Я в Казани, оба СДЭКом реально?",
+                       ("82 990 ₽", "78 990 ₽", "iPhone 14", "СДЭК"))
+            second = "У моего 128 гигов, аккум 99%, стекло родное. А сам пиксель по карте сколько выйдет?"
+            history.append({"author": "staff", "text": second})
+            await turn(second, ("96 268 ₽", "iPhone 14 на 128 ГБ", "до 15 000 ₽"), ("аксессуар",))
+            await turn("а еще плейстшен ?", ("PlayStation", "78 990 ₽", "91 628 ₽"), ("что именно",))
+            await turn("ну я еще беру еще Плейстейшн", ("вы выбрали", "Pixel", "PlayStation"), ("что именно",))
+            await turn("ну что в итоге будет по цене все вместе с моим айфоном на трейд ин",
+                       ("161 980 ₽", "от 146 980 ₽", "15 000 ₽", "после осмотра"), ("напишите", "уточните"))
+
+        # The model resolves the indirect reference; the actual SKU and price come from PostgreSQL.
+        for phrase, index, family, price in (
+            ("А та, что к телевизору подключается, сколько будет?", 2, "PlayStation", "78 990 ₽"),
+            ("А тот, на который звонить, почём?", 1, "Google Pixel", "82 990 ₽"),
+        ):
+            model = AsyncMock(return_value=json.dumps({"queries": [], "offer_refs": [index], "price_requested": True}))
+            with patch.object(bot, "llm_call", new=model):
+                await turn(phrase, (family, price), ("уточните",))
+            model.assert_awaited_once()
+
     async def test_trade_condition_is_attached_only_to_the_device_being_offered(self):
         await self.save(AvitoBotConfig(enabled=True, price_list=PRICE))
         for condition, expected in (("у моего батарея 87%, экран не меняли", "reply"),

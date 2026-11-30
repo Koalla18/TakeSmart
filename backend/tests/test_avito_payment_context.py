@@ -79,3 +79,69 @@ def test_bargain_after_comparing_with_the_listing_price():
     assert price_request(ChatContext("iPhone 17 256 ГБ, Blue", None, None, []), phrase).queries
     assert not bargaining("У конкурента за 75к забрал брат, а у вас есть на 512?")
     assert not bargaining("не про торг, просто цена нужна")
+
+
+def test_compare_buyers_amount_to_one_price_list_variant():
+    from decimal import Decimal
+    from src.app.core.avito_bot_engine import CatalogItem
+    from src.app.core.avito_catalog import Match, ProductQuery, SearchResult
+    from src.app.core.avito_quotes import confirm_price
+
+    ctx = ChatContext("iPhone 17 256 ГБ, Blue", None, None, [])
+    item = CatalogItem("iPhone 17 256 ГБ, Blue", "smartphone", 75990)
+    result = SearchResult(ProductQuery(model="iPhone 17"), [Match(item, "exact")], "exact")
+    phrases = [
+        ("88 148 по карте без трейд-ина, правильно?", True),
+        ("75 990 картой без обмена, правильно?", False),
+        ("75 990 наличными и 88 148 картой, правильно?", True),
+        ("88 148 наличными и 75 990 картой, правильно?", False),
+    ]
+    for phrase, correct in phrases:
+        reply = confirm_price(ctx, phrase, [result], "Проверенная цена", trade_in_listing=True, card_markup=Decimal(16))
+        assert reply.startswith("Да," if correct else "Нет,"), (phrase, reply)
+
+
+def test_cash_price_confirmation_and_card_wording_in_context():
+    from src.app.core.avito_quotes import financing_reply
+
+    ctx = ChatContext("iPad Air 13 M4 2026 Wi-Fi 128 ГБ, Blue", None, None, [])
+    quote = price_request(ctx, "Синий айпад из этого объявления на 128 за 80 000 отдадите?")
+    assert quote and quote.confirmation and quote.queries[0].attributes["storage_gb"] == 128
+    assert "iPad Air 13" in quote.queries[0].model
+    assert price_request(ctx, "Продавец называл 30 000, если наличными — это верно?").confirmation
+    assert asks_card("по картe сколько выйдет?")  # Latin e from a mixed keyboard.
+    assert asks_card("41 748 на карте за А57, правильно?")
+    assert not asks_card("у меня на карте осталось 41 748 ₽")
+    assert financing_reply("82 990 наличкой без кредита?", "Кредит — плюс 15% к стоимости.") == ""
+
+
+def test_four_digit_offer_is_compared_to_the_actual_accessory_price():
+    from src.app.core.avito_bot_engine import CatalogItem
+    from src.app.core.avito_catalog import Match, ProductQuery, SearchResult
+    from src.app.core.avito_quotes import confirm_price
+
+    ctx = ChatContext("Блок Apple 35w", None, None, [])
+    item = CatalogItem("Блок Apple 35w", "accessory", 4500)
+    result = SearchResult(ProductQuery(model="Блок Apple 35w"), [Match(item, "exact")], "exact")
+    for phrase, yes in [("А за 3000 есть?", False), ("За 4500 действительно есть?", True)]:
+        reply = confirm_price(ctx, phrase, [result], "4 500 ₽", trade_in_listing=False, card_markup=None)
+        assert reply.startswith("Да," if yes else "Нет,"), reply
+    from src.app.core.avito_quotes import _buyer_amounts
+    values = [v for _, v in _buyer_amounts("Samsung S26 Ultra 16 256 ГБ за 99 990, правильно?")]
+    assert values == [99990]
+
+
+def test_card_price_for_a_previously_chosen_mac_after_pickup_question():
+    mini = {"brand": "Apple", "model": "Mac mini M4", "category": "computer",
+            "attributes": {"ram_gb": 16, "storage_gb": 512}, "reference": "conversation"}
+    ctx = ChatContext("Samsung Galaxy A57 8/256 ГБ", None, None, [
+        ("client", "Лучше возьму мак мини М4 16/512"),
+        ("bot", "Mac mini M4 16/512 ГБ — 77 990 ₽ без trade-in"),
+        ("client", "Самовывоз где у вас?"),
+        ("bot", "Наш адрес — ул. Барклая, 10."),
+    ], mini)
+    quote = price_request(ctx, "И сколько картой за выбранный мак мини? И память какая была?")
+    assert quote and quote.payment == "card"
+    assert len(quote.queries) == 1
+    assert quote.queries[0].model == "Mac mini M4"
+    assert quote.queries[0].attributes["storage_gb"] == 512
