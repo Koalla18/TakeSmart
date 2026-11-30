@@ -62,6 +62,17 @@ def test_payment_for_the_same_variant_and_cash_price_in_the_listing():
     assert not quotes.asks_card("Покажите на карте метро")
 
 
+def test_console_capacity_without_units_and_an_amount_in_rubles_are_distinct():
+    from src.app.core import avito_catalog, avito_quotes
+
+    console = avito_catalog.ProductQuery(brand="Sony", model="PlayStation 5 Slim Digital", category="console")
+    for text in ("PS5 Slim Digital 825", "Меня интересует PS5 Slim Digital на 825. Сколько за неё?",
+                 "на 825 гигов", "825 ГБ"):
+        assert avito_quotes.query_from_words(console, text).attributes["storage_gb"] == 825
+    for text in ("скидка 825 ₽", "доставка 825 рублей", "цена 825 990 ₽"):
+        assert "storage_gb" not in avito_quotes.query_from_words(console, text).attributes
+
+
 def test_listing_finds_the_same_variant_in_localized_color_titles():
     from src.app.core.avito_catalog import listing_query
 

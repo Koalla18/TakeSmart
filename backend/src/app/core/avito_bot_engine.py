@@ -1335,7 +1335,8 @@ def unsupported_variant_fact(reply: str, items: Sequence[CatalogItem], anchor: s
 
 
 _CAPACITY = re.compile(r"(?<![\w/])(?:(\d+)\s*/\s*)?(\d+)\s*(гб|gb|тб|tb)\b|"
-                       r"(?<![\w/])(?:(\d+)\s*/\s*)?(32|64|128|256|512|1024|2048|4096)(?![\w/])",
+                       r"(?<![\w/])(?:(\d+)\s*/\s*)?(32|64|128|256|512|825|1024|2048|4096)(?![\w/])"
+                       r"(?!\s*(?:\d{3}\s*)?(?:₽|%|руб\w*\b|тыс\w*\b))",
                        re.IGNORECASE)
 
 

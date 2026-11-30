@@ -7,7 +7,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # Корень проекта (два уровня вверх от этого файла: core → app → src → root)
 BASE_DIR = Path(__file__).resolve().parent.parent.parent.parent
 DEFAULT_SECRET_KEY = "changeme-set-in-production"
-RELEASE_VERSION = "0.1.7"
+RELEASE_VERSION = "0.1.8"
 
 
 class Settings(BaseSettings):
