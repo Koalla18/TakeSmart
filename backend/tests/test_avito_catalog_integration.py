@@ -788,6 +788,40 @@ Google Pixel 11 Pro XL 12/256 ГБ Obsidian — 82 990 ₽
             self.assertEqual(ordinary.action, "reply")
             self.assertTrue(ordinary.messages)
 
+    async def test_corrected_checkout_remembers_items_payment_and_card_confirmation(self):
+        prices = ("Google Pixel 11 Pro XL 12/256 ГБ Obsidian — 82 990 ₽\n"
+                  "PlayStation 5 Slim Disk CFI-2115A 1 ТБ — 78 990 ₽\n"
+                  "PlayStation 5 Slim Digital 825 ГБ — 76 990 ₽\n"
+                  "PlayStation 5 Slim Digital 1 ТБ — 78 990 ₽")
+        await self.save(AvitoBotConfig(enabled=True, price_list=prices))
+        history = []
+
+        async def turn(message):
+            response = await preview_reply(PreviewInput(text=message, item_title=SAMSUNG, history=history))
+            self.assertEqual(response.action, "reply", response.reason)
+            self.assertIsNone(response.order)
+            history.append({"author": "client", "text": message})
+            history.extend({"author": "bot", **m.model_dump()} for m in response.messages)
+            return "\n".join(m.text for m in response.messages)
+
+        await turn("Почём чёрный Pixel 11 Pro XL 12/256 и PS5 Slim с дисководом?")
+        answer = await turn("За первый картой, за вторую наличкой. Сколько вместе?")
+        self.assertIn("175 258 ₽", answer)
+        self.assertNotIn("187 896 ₽", answer)
+        self.assertIn("175 258 ₽", await turn("Ещё раз, сколько за оба вместе?"))
+        self.assertIn("161 980 ₽", await turn("А если оба наличкой?"))
+        self.assertIn("96 268 ₽", await turn("Плойку пока не беру. Сколько только за телефон картой?"))
+        self.assertIn("Да, 96 268 ₽", await turn("А комиссия уже включена?"))
+        tomorrow = await turn("Если завтра приду, эти 96 268 по карте ещё будут?")
+        self.assertIn("96 268 ₽", tomorrow)
+        self.assertIn("может измениться", tomorrow)
+        history.clear()
+        await turn("PS5 Slim с дисководом сколько?")
+        digital = await turn("Не с дисководом, передумал. Сколько самая недорогая цифровая Slim?")
+        self.assertIn("Digital 825 ГБ", digital)
+        self.assertIn("76 990 ₽", digital)
+        self.assertNotIn("78 990 ₽", digital)
+
     async def test_live_macbook_wording_answers_trade_in_and_remembers_ram_and_storage(self):
         title = "MacBook Pro 14 M5"
         original = (

@@ -133,3 +133,13 @@ def test_trade_memory_corrections_are_not_requests_to_buy_another_capacity():
         a = assess(history, t)
         assert a.condition_known and a.phone.attributes["storage_gb"] == size
         history.append(("client", t))
+
+
+def test_purchase_and_exchange_storage_can_be_corrected_in_the_same_turn():
+    history = [("client", "Хочу iPad Air на 128. Сдам iPhone 14 128, батарея 99%, без ремонта."),
+               ("bot", "iPad Air 128 ГБ — 86 990 ₽ без trade-in")]
+    text = "Оговорился, у айфона 256, на планшете оставляем 128. Сколько теперь доплатить?"
+    retail, details = separate_trade_in(text, history)
+    assert "128" in retail and "256" not in retail and "256" in details
+    result = assess(history, text)
+    assert result.phone.attributes["storage_gb"] == 256 and result.condition_known

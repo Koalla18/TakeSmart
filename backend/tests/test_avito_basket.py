@@ -35,6 +35,25 @@ def test_multiple_showings_of_the_same_sku_count_once():
     assert basket.quoted_groups([original, alias], "а чёрный пиксель?") == [[PIXEL]]
 
 
+def test_assign_payment_to_the_requested_item_without_guessing():
+    groups = [[PIXEL], [PS]]
+    assert basket.split_payment(groups, "Телефон наличными, а приставку картой") == ["наличными", "картой"]
+    assert basket.split_payment(groups, "За первый картой, вторую налом") == ["картой", "наличными"]
+    assert basket.split_payment(groups, "Пиксель переводом, приставку наличными") == ["переводом", "наличными"]
+    assert basket.split_payment(groups, "Оба картой и наличными сколько?") is None
+    assert basket.split_payment(groups, "Приставку картой, остальное либо картой либо налом") == ["", "картой"]
+
+
+def test_split_total_never_moves_to_a_different_model():
+    receipt = ("Google Pixel 11 Pro XL 12/256 ГБ — 82 990 ₽ без trade-in (картой — 96 268 ₽)\n"
+               "PlayStation 5 Slim Disk CFI-2115A 1 ТБ — 78 990 ₽ без trade-in\n"
+               "Итого при такой оплате без обмена — 175 258 ₽.")
+    history = [("bot", receipt)]
+    assert basket.previous_split_payment([[PIXEL], [PS]], history) == ["картой", "наличными"]
+    other = PIXEL.model_copy(update={"model": "Google Pixel 11"})
+    assert basket.previous_split_payment([[other], [PS]], history) is None
+
+
 class BasketQuoteTests(IsolatedAsyncioTestCase):
     async def test_subtotals_use_each_current_row_and_round_before_adding(self):
         # Reimport between turns: callers must not reuse a cached (or advertised) unit price.
@@ -56,6 +75,13 @@ class BasketQuoteTests(IsolatedAsyncioTestCase):
                 self.assertIn(amount, first)
             prices[PIXEL.model] = 84000
             self.assertIn("162 990", await total())
+            mixed, _ = await basket.quote_total(None, 7, groups, catalog.import_colors(""), Decimal("16"), None,
+                                                 methods=["картой", "переводом"], transfer_terms="Переводом +5%.")
+            self.assertIn("переводом — 82 940 ₽", mixed)
+            self.assertIn("180 380 ₽", mixed)
+            no_rate, _ = await basket.quote_total(None, 7, groups, catalog.import_colors(""), None, None,
+                                                   methods=["наличными", "переводом"])
+            self.assertNotIn("Итого", no_rate)
 
     async def test_alternatives_and_unavailable_sku_do_not_form_subtotal(self):
         alternate = PS.model_copy(update={"model": "PlayStation 5 Slim Digital"})

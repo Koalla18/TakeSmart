@@ -73,7 +73,7 @@ def offer_reference(ctx: ChatContext, text: str, palette: catalog.ImportColors) 
 
 def wants_total(text: str) -> bool:
     words = normalize(text)
-    return bool((_BOTH.search(words) and _AMOUNT.search(words)) or re.search(
+    return bool((_BOTH.search(words) and (_AMOUNT.search(words) or _payment_methods(words))) or re.search(
         r"\b(?:итог (?:за|с) |доплат\w* за |(?:посчита\w*|сложи\w*) .{0,60}\bи\b)", words))
 
 
@@ -91,7 +91,7 @@ def asks_balance_due(text: str) -> bool:
         return False
     return bool(re.search(
         r"\b(?:сколько|скок[ао]?|какую сумму) (?:(?:же|мне|нам|тогда|еще|сверху|"
-        r"нужно|надо|останется|остается|придется|будет|денег) )*"
+        r"нужно|надо|останется|остается|придется|будет|денег|теперь) )*"
         r"(?:добавить|доложить|докинуть|накинуть|доплат\w*|доплач\w*)\b|"
         r"\b(?:доплата|доплатить) (?:тогда )?сколько\b", words))
 
@@ -334,7 +334,8 @@ def change_parts(text: str) -> list[str]:
 
 
 def wants_item_changes(text: str, selected: Groups | None = None) -> bool:
-    return bool((_DROP_ITEM.search(text) and selected and apply_removals(selected, text) != selected)
+    kept = apply_removals(selected, text) if selected and _REMOVE.search(normalize(text)) else selected
+    return bool((kept != selected and (_DROP_ITEM.search(text) or any(_mentions(text, g) for g in kept)))
                 or re.search(r"\b(?:добавь|заменим на|погорячился|только .{1,35} оставь|"
                           r"только .{1,35} беру|без (?:(?:самой|самого|этих) )?(?:телефона|приставки|наушников|ноутбука)|"
                           r"об[ае] цен\w*|поч[её]м кажд\w*|по ч[её]м кажд\w*)\b", text, re.I))
@@ -364,7 +365,9 @@ async def turn_groups(session, import_id, ctx: ChatContext, text: str, active: G
         if _REMOVE.search(normalize(part)) and not _DECLINE_TRADE.search(part):
             continue
         named = await catalog.models_in_text(session, import_id, part)
-        candidates = [q for group in references for q in group if _mentions(part, [q])]
+        candidates = [q for group in remaining for q in group if _mentions(part, [q])]
+        if listing and (quotes.refers_to_listing(part) or not candidates and _mentions(part, [listing])):
+            candidates = [listing]
         edition = set(catalog.product_words(part).split()) & {"digital", "disk", "disc", "slim"}
         if edition:
             editions = [q for group in references for q in group if q.category == "console" and
@@ -404,13 +407,71 @@ async def turn_groups(session, import_id, ctx: ChatContext, text: str, active: G
     return advance(remaining, "добавь" if wants_total(text) else text, mentioned)
 
 
+def _payment_methods(text: str) -> list[str]:
+    return [method for method, requested in (("наличными", quotes.asks_cash(text)), ("картой", quotes.asks_card(text)),
+                                              ("переводом", quotes._TRANSFER.search(text))) if requested]
+
+
+def split_payment(groups: Groups, text: str) -> list[str] | None:
+    """Bind payment methods to items only when the buyer assigns them individually."""
+    if len(groups) < 2 or len(_payment_methods(text)) < 2:
+        return None
+    methods = [""] * len(groups)
+    assigned = False
+    for part in re.split(r"[,;.!?\n]+|\s+(?:а|и)\s+", text, flags=re.I):
+        choices = _payment_methods(part)
+        if len(choices) != 1:
+            continue
+        targets = [i for i, group in enumerate(groups) if _mentions(part, group)]
+        if not targets and (position := _ordinal_index(normalize(part))) is not None and position < len(groups):
+            targets = [position]
+        if not targets:
+            continue
+        assigned = True
+        if len(targets) == 1:
+            i, = targets
+            method = choices[0]
+            methods[i] = method if methods[i] in ("", method) else "?"
+    return methods if assigned else None
+
+
+def previous_split_payment(groups: Groups, history: list[tuple[str, str]]) -> list[str] | None:
+    for author, message in reversed(history):
+        if author == "client":
+            if _payment_methods(message):
+                return None
+            continue
+        rows = [m for line in message.splitlines() if " ₽ без trade-in" in line and (m := quotes._SENT_PRICE.fullmatch(line))]
+        if not rows:
+            continue
+        if "Итого при такой оплате" in message and len(rows) == len(groups) and all(
+            len(g) == 1 and (offered := catalog.listing_query(row["title"])) and _key(offered) == _key(g[0])
+            for g, row in zip(groups, rows)
+        ):
+            return ["картой" if row["card"] else "переводом" if row["transfer"] else "наличными" for row in rows]
+        break
+    return None
+
+
 async def quote_total(session, import_id: int | None, groups: Groups, palette: catalog.ImportColors,
                       card_markup: Decimal | None, credit: int | None, *, include_sum: bool = True,
-                      include_cash: bool = False, transfer_terms: str = "", trade_device: str = "") -> tuple[str, list]:
+                      include_cash: bool = False, transfer_terms: str = "", trade_device: str = "",
+                      methods: list[str] | None = None) -> tuple[str, list]:
     lines, results, missing = [], [], []
     amounts = []
-    for group in groups:
+    rate = re.search(r"(?:плюс\s+|\+)\s*(\d+(?:[,.]\d+)?)\s*%", transfer_terms, re.I)
+    transfer_markup = Decimal(rate[1].replace(",", ".")) if rate else None
+    if methods is not None:
+        unclear = [g[0].model or "товар" for g, m in zip(groups, methods, strict=True)
+                   if m not in {"картой", "наличными", "переводом"}]
+        if unclear:
+            return f"Каким способом будете платить за {' и '.join(unclear)}?", []
+        if "переводом" in methods and transfer_markup is None:
+            return "У меня нет подтверждённой цены для оплаты переводом. Посчитать этот товар наличными или картой?", []
+    for index, group in enumerate(groups):
         q = group[0]
+        method = methods[index] if methods else "картой"
+        markup = {"картой": card_markup, "переводом": transfer_markup}.get(method)
         if len(group) > 1:
             models = list(dict.fromkeys(q.model for q in group if q.model))
             missing.append("Какой вариант включить в сумму — " + " или ".join(models[:4]) + "?")
@@ -422,24 +483,25 @@ async def quote_total(session, import_id: int | None, groups: Groups, palette: c
         prices = {int(m.item.price) for m in matches}
         if len(prices) != 1 or result.status != 'exact' or len(matches) == 32:
             if matches:
-                missing.append(quotes.present_exact_quote([result], quotes.format_quote([result], card_markup),
+                missing.append(quotes.present_exact_quote([result], quotes.format_quote([result], markup, payment_method=method),
                                                           variant_choice=False, ask=True))
             else:
-                missing.append(quotes.format_quote([result], card_markup))
+                missing.append(quotes.format_quote([result], markup, payment_method=method))
             continue
         price = prices.pop()
-        amounts.append(price)
-        lines.append(quotes._line(matches[0], card_markup))
+        amounts.append(quotes._card_total(price, markup) if methods and markup is not None else price)
+        lines.append(quotes._line(matches[0], markup, payment_method=method))
     if missing:
         return "\n\n".join([*lines, *missing]), results
     subtotals = {}
-    if include_cash or card_markup is None:
+    if methods:
+        subtotals["при такой оплате"] = sum(amounts)
+    elif include_cash or card_markup is None:
         subtotals["наличными"] = sum(amounts)
-    if card_markup is not None:
+    if not methods and card_markup is not None:
         subtotals["картой"] = sum(quotes._card_total(p, card_markup) for p in amounts)
-    if transfer_terms and (rate := re.search(r"(?:плюс\s+|\+)\s*(\d+(?:[,.]\d+)?)\s*%", transfer_terms, re.I)):
-        markup = Decimal(rate[1].replace(",", "."))
-        subtotals["переводом"] = sum(quotes._card_total(p, markup) for p in amounts)
+    if not methods and transfer_markup is not None:
+        subtotals["переводом"] = sum(quotes._card_total(p, transfer_markup) for p in amounts)
     for method, subtotal in subtotals.items():
         if include_sum:
             lines.append(f"Итого {method} без обмена — {format_price(subtotal)} ₽.")

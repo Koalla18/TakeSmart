@@ -112,6 +112,8 @@ _ESTIMATE_FOLLOWUP = re.compile(r"(?:(?:а|ну|и|тогда|за|него|мо
 _TRADE_DIFFERENCE = re.compile(r"\b(?:(?:сколько|скок[ао]?)\s+(?:будет\s+)?доплат\w*|доплат\w*\s+с моим)\b", re.I)
 _OWN_CAPACITY = re.compile(r"(?:а\s+)?мой\s+(?:на\s+)?(?P<size>\d+(?:\s*(?:гб|тб|gb|tb))?)"
                            r"(?:[, ]+(?:а\s+)?не\s+\d+(?:\s*(?:гб|тб|gb|tb))?)?[.?!]*", re.I)
+_DEVICE_MEMORY = re.compile(r"\bу (?:(?P<own>моего|сдаваемого|старого) )?(?P<family>\w+) "
+                            r"(?:на )?(?P<size>64|128|256|512|1024)\b", re.I)
 _OWN_DEVICE = re.compile(r"\b(?:у меня|мой|моя|мо[её]|свой|могу сдать)\b", re.IGNORECASE)
 _OFFER_DEVICE = re.compile(r"\b(?:сдать|сдам|сдаю|отдаю|примете|выкуп\w*|сколько\s+дадите)\b", re.IGNORECASE)
 _ACCEPT_DEVICE = re.compile(r"\b(?:примете|принимаете|возьм[её]те)\b", re.I)
@@ -177,6 +179,9 @@ _NOT_CARD_PAYMENT = re.compile(
 )
 _CARD_FEE = re.compile(r"\b(?:наценк\w*|надбавк\w*|комисси\w*|процент\w*|дороже)\b|"
                        r"(?:\+|\bплюс)\s*\d+(?:[.,]\d+)?\s*%", re.I)
+_FEE_INCLUDED = re.compile(r"\b(?:уже (?:с (?:наценк|надбавк|комисси)|включ)|"
+                           r"(?:наценк\w*|надбавк\w*|комисси\w*) (?:уже )?(?:учтен|включен)|"
+                           r"сверху (?:еще )?(?:прибав|добав|платить|доплач))", re.I)
 _CARD_FOLLOWUP = re.compile(
     r"(?:(?:понял[аи]?|тогда|а|ну|если|мерси|спасибо|хорошо|и|все|же|можно|ли|оплатить|заплатить) )*"
     r"(?:(?:за |на )?(?:ту же версию|тот же вариант|нее|него|них) )?"
@@ -202,6 +207,7 @@ _CASH_OR_EXCHANGE = re.compile(
 )
 _CASH_BUDGET = re.compile(r"\b(?:до|не дороже|в пределах)\s+(\d{1,3}(?:[ \u00a0]\d{3})+|\d{1,8})\s*"
                           r"([кk]\b|тыс\w*|₽|руб\w*)", re.I)
+_CHEAPEST = re.compile(r"\b(?:сам\w* (?:деш[её]в\w*|недорог\w*|бюджетн\w*)|минимальн\w* цен\w*)\b", re.I)
 _REJECT_COLOR = re.compile(r"(?:только не|любой кроме|любой цвет кроме|кроме)\s+(.+)")
 _CREDIT = re.compile(r"\bкредит(?:а|е|ом|у|ы)?\b", re.I)
 _INSTALLMENTS = re.compile(r"\bрассрочк[аеуиой]*\b", re.I)
@@ -266,7 +272,7 @@ _RAM_AND_STORAGE = re.compile(
 )
 _SENT_PRICE = re.compile(
     r"^(?P<title>.+?)\s+—\s+(?P<retail>\d[\d\s]*)\s*₽(?:\s+без trade-in)?"
-    r"(?:\s+\(картой — (?P<card>[\d\s]+)₽\))?\.?\s*$"
+    r"(?:\s+\((?:картой — (?P<card>[\d\s]+)|переводом — (?P<transfer>[\d\s]+))₽\))?\.?\s*$"
 )
 _BUYER_VOICE = re.compile(
     r"^\s*(?:(?:[А-ЯЁ][а-яё-]+),\s*)?(?:(?:добрый (?:день|вечер)|доброе утро|здравствуйте|привет)[!.,\s]+)?"
@@ -395,7 +401,7 @@ def separate_trade_in(pending: str, history: list[tuple[str, str]] | None = None
         return "", f"{trade}\n{retail}"
     if trade and _named_phone(trade)[0] and not _NO_TRADE_DEVICE.search(trade):
         history = [*(history or []), ("client", trade)]
-    if history and (describes_trade_condition(retail) or _OWN_TRADE_DETAIL.search(retail)
+    if history and (describes_trade_condition(retail) or _OWN_TRADE_DETAIL.search(retail) or _DEVICE_MEMORY.search(retail)
                     or _ESTIMATE_FOLLOWUP.fullmatch(normalize(retail)) or trade_memory_answer(retail, history)):
         retail, followup = _split_trade_followup(retail, history)
         if followup:
@@ -453,6 +459,8 @@ def purchase_clauses(pending: str) -> list[str]:
     ):
         return []
     clauses = [part.strip() for part in _ADD_PRODUCT.split(pending) if part.strip()]
+    clauses = [f"PlayStation {part}" if re.match(r"^(?:slim|слим)\b", part, re.I)
+               and console_edition(part) & {"digital", "disk"} else part for part in clauses]
     products = [part for part in clauses if mentions_product(part) or refers_to_listing(part) or _POINTS_AT_PRODUCT.search(part)]
     if len(products) == 2 and _AD_PRICE_REFERENCE.search(products[1]) and re.search(
         r"\b(?:вернуть|верн[её]мся|вернусь|возвращаемся)\b", products[0], re.I
@@ -621,7 +629,7 @@ def _family_offers(ctx: ChatContext, pending: str, palette: ImportColors | None,
 
 _SEPARATE_DRIVE = re.compile(r"\b(?:дисковод (?:отдельно|отдельный|почем|сколько стоит)|"
                              r"(?:сам|отдельный|отдельно|купить|нужен|почем|сколько стоит) дисковод)\b")
-_WANTS_DRIVE = re.compile(r"\b(?:с (?:дисками|дисководом)|без дисковода)\b")
+_WANTS_DRIVE = re.compile(r"\b(?:с (?:дисками|дисководом)|без дисковода|не (?:digital|disk|disc))\b")
 
 
 def _console_request(ctx: ChatContext, pending: str, listing: ProductQuery | None,
@@ -660,7 +668,7 @@ def _console_request(ctx: ChatContext, pending: str, listing: ProductQuery | Non
         return QuoteRequest([q.model_copy(update={"reference": "conversation"}) for q in candidates[:6]],
                             contextual_product=True)
     if preference and not (specific or re.search(r"\b(?:не (?:надо|хочу)|чем отлич\w*|сравн\w*)\b", wording)):
-        edition = "digital" if "без дисковода" in wording else "disk"
+        edition = "digital" if "digital" in console_edition(wording) else "disk"
         qualifiers = " ".join(sorted({edition, *editions}))
         sizes = [str(size) + " ГБ" for _, size in _options(pending, "Sony", palette)[1]]
         return QuoteRequest([], catalog_words=" ".join([f"PlayStation 5 {qualifiers}", *sizes]))
@@ -680,6 +688,11 @@ def bargaining(pending: str) -> bool:
 
 def can_resolve_from_words(pending: str) -> bool:
     return not (_DEPENDENT_PRODUCT.search(pending) or _COMPARISON.search(pending))
+
+
+def wants_cheapest(text: str) -> bool:
+    match = _CHEAPEST.search(text)
+    return bool(match and not re.search(r"\bне\s+$", text[:match.start()], re.I))
 
 
 def cash_budget(purchase: str) -> int | None:
@@ -908,6 +921,16 @@ def _split_trade_followup(pending: str, history: list[tuple[str, str]]) -> tuple
         return "", pending
     _, device = previous
     remaining, details = [], []
+    if correction := _DEVICE_MEMORY.search(pending):
+        family = product_words(correction["family"])
+        recent_prices = next((t for who, t in reversed(history) if who in ("bot", "staff") and quoted_prices(t)), "")
+        offered_names = [m["title"] for line in recent_prices.splitlines() if (m := _SENT_PRICE.fullmatch(line))]
+        own = correction["own"]
+        if (family in product_words(device.model or "").split() or own and family in {"телефона", "телефон"}) and (
+            own or not any(family in product_words(name).split() for name in offered_names)
+        ):
+            details.append(f"{correction['size']} ГБ")
+            pending = pending[:correction.start()] + pending[correction.end():]
     for part in re.split(r"(?<=[?!.;])\s+|\n+|(?:,\s*|\s+и\s+)(?=(?:а\s+)?(?:у моего|насч[её]т \d{2}|по \d{2})\b)",
                          pending, flags=re.I):
         numbered = re.search(r"\b(?:насч[её]т|по|про)\s+(\d{2})\b", part, re.I)
@@ -1190,6 +1213,12 @@ def _amount_to_check(text: str) -> re.Match[str] | None:
 def price_request(ctx: ChatContext, pending: str, import_colors: ImportColors | None = None, *,
                   product_options: bool = False) -> QuoteRequest | None:
     purchase = retail_part(pending)
+    if (_FEE_INCLUDED.search(normalize(purchase)) and not mentions_product(purchase)
+            and not (_CREDIT.search(purchase) or _TRANSFER.search(purchase) or _SERVICE_FEE.search(purchase)
+                     or _INSTALLMENTS.search(purchase))):
+        previous = next((t for who, t in reversed(ctx.history) if who in ("bot", "staff")), "")
+        if any((m := _SENT_PRICE.fullmatch(line)) and m["card"] for line in previous.splitlines()):
+            purchase = "Это финальная цена картой?"
     if re.search(r"\b(?:диск|дисковод) отдельно (?:я )?не (?:просил[аи]?|нужен)\b", purchase, re.I):
         retained_console = re.split(r"[.!?;]", purchase.rstrip(".!?;"))[-1]
         if _category_reference(retained_console)[0] == "console":
@@ -1247,7 +1276,7 @@ def price_request(ctx: ChatContext, pending: str, import_colors: ImportColors | 
             reference and model_key(reference.model or "").startswith("iphone ") for reference in (subject, listing)
         ),
     )
-    payment = "transfer" if _TRANSFER.search(pending) else "card" if asks_card(pending) else None
+    payment = "transfer" if _TRANSFER.search(purchase) else "card" if asks_card(purchase) else None
     cash_limit = cash_budget(purchase)
     options = (ctx.quoted_subject or {}).get("options")
     console_options = [option for option in options or [] if option.get("category") == "console"]
@@ -1264,7 +1293,8 @@ def price_request(ctx: ChatContext, pending: str, import_colors: ImportColors | 
     stated_payment = bool(payment == "card" and trade_in_amounts(purchase) and re.search(
         r"\b(?:то есть|верно|правильно|итого|получается|ровно|подтверди(?:те)?)\b", purchase, re.I))
     confirmation = bool(_PRICE_CONFIRMATION.search(possible_price) or stated_payment or stated_offer)
-    explicit = bool(confirmation or bargaining(purchase) or _PRICE_WORD.search(possible_price) or _HOW_MUCH.search(possible_price))
+    explicit = bool(confirmation or bargaining(purchase) or wants_cheapest(purchase)
+                    or _PRICE_WORD.search(possible_price) or _HOW_MUCH.search(possible_price))
     last_answer = next((message for author, message in reversed(ctx.history) if author in ("bot", "staff")), "")
     ram_reply = re.fullmatch(r"(?:тогда |на )?(4|6|8|12|16|18|24|32|36|48|64|96|128|192)(?: гб| gb)?", normalize(purchase))
     if ram_reply and subject and "сколько оперативной памяти вам нужно" in normalize(last_answer):
@@ -1393,7 +1423,7 @@ def _card_total(price: int, markup: Decimal) -> int:
     return int((Decimal(price) * (1 + markup / 100)).quantize(Decimal(1), rounding=ROUND_HALF_UP))
 
 
-def _line(match: Match, card_markup: Decimal | None = None) -> str:
+def _line(match: Match, card_markup: Decimal | None = None, *, payment_method: str = "картой") -> str:
     item = match.item
     name = item.name
     color = item.attributes.get("color")
@@ -1421,7 +1451,7 @@ def _line(match: Match, card_markup: Decimal | None = None) -> str:
     line = f"{title} — {format_price(int(item.price))} ₽ без trade-in"
     if card_markup is not None:
         card_total = _card_total(int(item.price), card_markup)
-        line += f" (картой — {format_price(card_total)} ₽)"
+        line += f" ({payment_method} — {format_price(card_total)} ₽)"
     return line
 
 
@@ -1476,7 +1506,7 @@ def _variant_difference(key: str, difference: dict) -> str:
     return f"{label} — {display(difference['found'])} вместо {wanted}"
 
 
-def format_quote(results: list[SearchResult], card_markup: Decimal | None = None) -> str:
+def format_quote(results: list[SearchResult], card_markup: Decimal | None = None, *, payment_method: str = "картой") -> str:
     if not results or all(r.status == "ambiguous" for r in results):
         return "Подскажите, пожалуйста, какую модель вы имеете в виду?"
     lines = []
@@ -1512,7 +1542,7 @@ def format_quote(results: list[SearchResult], card_markup: Decimal | None = None
                 else:
                     lines.append(f"Цену на {target} пока не могу подтвердить." if target else "Пока не могу подтвердить цену.")
         for match in matches:
-            line = _line(match, card_markup)
+            line = _line(match, card_markup, payment_method=payment_method)
             if line not in seen:
                 if match.differences:
                     if set(match.differences) == {"sim"} and match.differences["sim"]["found"] is None:
@@ -1616,10 +1646,16 @@ def explain_options(pending: str, results: list[SearchResult]) -> str | None:
     return None
 
 
+def asks_future_price(pending: str) -> bool:
+    return bool(_FUTURE_PICKUP.search(pending) and (_REPLY_MONEY.search(pending) or _PRICE_WORD.search(pending)))
+
+
 def confirm_price(ctx: ChatContext, pending: str, results: list[SearchResult], price_text: str, *,
                   trade_in_listing: bool, card_markup: Decimal | None) -> str:
     if not results or any(result.status != "exact" for result in results):
         return f"Пока не могу подтвердить финальную цену запрошенной комплектации.\n\n{price_text}"
+    if asks_future_price(pending):
+        return f"Сегодня действуют эти цены. К дню покупки прайс может измениться.\n\n{price_text}"
 
     current_prices = {int(match.item.price) for result in results for match in _shown_matches(result)}
     # «Без обмена» describes the purchase. It does not change the payment method.

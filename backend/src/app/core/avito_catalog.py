@@ -412,6 +412,8 @@ def mentioned_brands(text: str) -> set[str]:
 
 def console_edition(text: str) -> set[str]:
     words = product_words(text)
+    words = re.sub(r"\bне (?:с дисководом|с дисками|disk|disc|дисковая)\b", "digital", words)
+    words = re.sub(r"\bне (?:без дисковода|digital)\b", "disk", words)
     qualifiers = set(re.findall(r"\b(?:slim|pro)\b", words))
     if _CONSOLE_DIGITAL.search(words):
         qualifiers.add("digital")

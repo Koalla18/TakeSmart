@@ -779,6 +779,7 @@ async def quote_product(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatCon
             queries = [queries[0].model_copy(update={"attributes": {**queries[0].attributes, "color": shades[0]}})]
     results = []
     cash_limit = avito_quotes.cash_budget(purchase)
+    cheapest = quote and not clauses and avito_quotes.wants_cheapest(pending)
     for query in queries:
         if cash_limit is not None:
             query = query.model_copy(update={"max_cash_price": cash_limit})
@@ -797,11 +798,16 @@ async def quote_product(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatCon
                 })
         if quote:
             result = await avito_catalog.search(
-                session, import_id, query, spread_storage=True, allow_other_models=False, palette=palette,
+                session, import_id, query, spread_storage=not cheapest, allow_other_models=False, palette=palette,
             )
         else:
             result = await avito_catalog.search(session, import_id, query, palette=palette)
         results.append(result)
+    if cheapest and results and all(r.status == "exact" for r in results):
+        result, match = min(((r, m) for r in results for m in r.matches if m.relation == "exact"),
+                            key=lambda pair: pair[1].item.price)
+        result.matches = [match]
+        results = [result]
     if quote:
         await avito_catalog.confirm_storefront_variants(session, results, palette)
     listing = await avito_catalog.listing_items(session, import_id, ctx.item_title, palette) if not results and quote is None else []
@@ -1051,7 +1057,7 @@ async def decide(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatContext, p
             total_requested and re.search(r"\b(?:slim|disk|digital|pro|на \d+|замени\w*)\b", retail, re.I)
         ):
             groups = await avito_basket.turn_groups(session, import_id, ctx, retail, active, palette)
-        if groups and (active or len(groups) > 1):
+        if groups and (active or len(groups) > 1 or balance_requested):
             if total_requested and avito_basket.needs_second_item(retail, groups):
                 return Decision("reply", f"Вижу {groups[0][0].model}. Какой второй товар включить в сумму?", "rule")
             scope = avito_basket.total_scope(retail, groups, palette) if total_requested else groups
@@ -1065,10 +1071,16 @@ async def decide(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatContext, p
             credit = (trade_assessment.limit_rub if exchange and trade_device and trade_assessment.condition_known
                       and trade_device.attributes.get("storage_gb") else None)
             device_label = f"{trade_device.model} на {trade_device.attributes['storage_gb']} ГБ" if credit else ""
+            methods = avito_basket.split_payment(scope, retail)
+            if not (asks_card or avito_quotes.asks_cash(retail) or transfer or purchase_change):
+                methods = avito_basket.previous_split_payment(scope, past)
+            transfer_terms = transfer
+            if methods and "переводом" in methods and not transfer_terms:
+                transfer_terms = avito_quotes.transfer_reply("переводом", cfg.knowledge)
             summary, results = await avito_basket.quote_total(
-                session, import_id, scope, palette, cfg.card_markup_percent if avito_quotes.asks_card(topic_text) else None,
+                session, import_id, scope, palette, cfg.card_markup_percent if methods or avito_quotes.asks_card(topic_text) else None,
                 credit, include_sum=total_requested, include_cash=avito_quotes.asks_cash(topic_text),
-                transfer_terms=transfer, trade_device=device_label)
+                transfer_terms=transfer_terms, trade_device=device_label, methods=methods)
             if (exchange or wants_trade_in and not total_requested) and (not credit or not results or
                     not all(r.status == "exact" for r in results)):
                 summary += "\n\n" + trade_terms()
@@ -1186,7 +1198,7 @@ async def decide(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatContext, p
     compare_card = (quote and not (avito_quotes.asks_cash(search_text) or transfer or finance)
                     and avito_basket.comparing_card(ctx, search_text))
     card_markup = (cfg.card_markup_percent if quote and
-                   (asks_card or compare_card or avito_quotes.carry_card_quote(ctx, quote, search_text)) else None)
+                   (asks_card or quote.payment == "card" or compare_card or avito_quotes.carry_card_quote(ctx, quote, search_text)) else None)
     price_text = (quote.clarification or avito_quotes.format_quote(requested.results, card_markup)) if quote else None
     if quote and quote.has_separate_product and not requested.results:
         price_text = clarify()
@@ -1194,7 +1206,7 @@ async def decide(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatContext, p
     if exact and (explanation := avito_quotes.explain_options(search_text, requested.results)) and not service_text and not services.question:
         return Decision("reply", explanation, "catalog")
     availability = exact and avito_quotes.asks_availability(search_text)
-    if quote and quote.confirmation and not quote.clarification and price_text:
+    if quote and (quote.confirmation or avito_quotes.asks_future_price(search_text)) and not quote.clarification and price_text:
         price_text = avito_quotes.confirm_price(
             ctx, search_text, requested.results, price_text,
             trade_in_listing=is_trade_in_listing(cfg, item_id, ctx.item_title), card_markup=card_markup,
