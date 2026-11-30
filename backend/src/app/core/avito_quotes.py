@@ -9,7 +9,7 @@ from itertools import chain
 from typing import Literal
 
 from src.app.core.avito_catalog import (
-    ImportColors, Match, ProductQuery, Scalar, SearchResult, _SIM_LABEL, attribute_value, console_drive_question,
+    ImportColors, Match, ProductQuery, Scalar, SearchResult, _SIM_LABEL, _compatible_model_keys, attribute_value, console_drive_question,
     console_edition, console_option, listing_query, mentioned_brands, model_key, playstation_console, product_spellings,
     product_words,
 )
@@ -1277,6 +1277,14 @@ def price_request(ctx: ChatContext, pending: str, import_colors: ImportColors | 
     ) or not can_resolve_from_words(purchase))
     source = anchored_listing or named or previous or (subject if discussed else listing)
     extra, capacities, colors = _options(remainder, source.brand if source else None, import_colors)
+    # Repeating a family name to confirm a price doesn't reopen every variant of that family.
+    confirmed_subject = False
+    if (confirmation and named and discussed and subject and not from_listing and not options
+            and not (extra or capacities or colors) and product_words(subject.brand or "") == product_words(named.brand or "")):
+        brand = product_words(named.brand or "")
+        if model_key(subject.model or "", brand) in _compatible_model_keys(model_key(named.model or "", brand), brand):
+            source = subject
+            confirmed_subject = True
     resize = _relative_memory(purchase) if not capacities and not requires_interpretation else None
     if _MEMORY_CHOICE in last_answer and not resize and _MEMORY_CHOICE_REPLY.fullmatch(normalize(purchase)):
         kind = _memory_kind(purchase)
@@ -1376,7 +1384,7 @@ def price_request(ctx: ChatContext, pending: str, import_colors: ImportColors | 
         restrictions["max_cash_price"] = cash_limit
     queries = [source.model_copy(update={"attributes": attrs_, "required": required, **restrictions}) for attrs_ in options[:6]]
     return QuoteRequest(queries, payment, supplement, trade_in, variant_choice=variant_choice, confirmation=confirmation,
-                        contextual_product=bool((previous and source is previous) or anchored_listing))
+                        contextual_product=bool(confirmed_subject or (previous and source is previous) or anchored_listing))
 
 
 def _card_total(price: int, markup: Decimal) -> int:

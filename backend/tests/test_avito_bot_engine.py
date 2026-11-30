@@ -73,6 +73,20 @@ def test_console_capacity_without_units_and_an_amount_in_rubles_are_distinct():
         assert "storage_gb" not in avito_quotes.query_from_words(console, text).attributes
 
 
+def test_confirming_card_price_with_a_short_model_name_keeps_the_selected_variant():
+    from src.app.core import avito_quotes
+
+    attrs = {"ram_gb": 8, "storage_gb": 256, "color": "gray"}
+    ctx = ChatContext(quoted_subject={"model": "Samsung Galaxy A57 5G", "brand": "samsung",
+                                     "category": "smartphone", "attributes": attrs, "reference": "conversation"})
+    request = avito_quotes.price_request(ctx, "Хорошо, а 41 748 на карте за А57 это правильно?")
+    assert request.confirmation and request.contextual_product
+    assert request.queries[0].attributes == attrs
+    switch = avito_quotes.price_request(ctx, "А за А17 41 748 на карте это правильно?")
+    assert switch.queries[0].model == "Galaxy A17"
+    assert switch.queries[0].attributes == {}
+
+
 def test_listing_finds_the_same_variant_in_localized_color_titles():
     from src.app.core.avito_catalog import listing_query
 
