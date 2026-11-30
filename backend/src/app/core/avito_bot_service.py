@@ -1029,6 +1029,7 @@ async def decide(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatContext, p
 
     wants_trade_in = avito_quotes.asks_trade_in(topic_text) or bool(trade and trade_device) or trade_callback
     asks_card = avito_quotes.asks_card(search_text)
+    asks_card_fee = avito_quotes.mentions_card_fee(search_text)
     balance_requested = exchange and trade_device is not None and avito_basket.asks_balance_due(topic_text)
     total_requested = avito_basket.wants_total(pending_text) or balance_requested
     palette = avito_catalog.import_colors(cfg.price_list)
@@ -1077,7 +1078,8 @@ async def decide(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatContext, p
             trace = avito_quotes.quote_trace(results, True)
             retained = active if avito_basket.hypothetical_removal(retail) else groups
             return Decision("handoff" if exchange and trade_needs_inspection else "reply",
-                            "\n\n".join(filter(None, (summary, service_text, finance, transfer))), "catalog",
+                            "\n\n".join(filter(None, (summary, card_terms if asks_card_fee else None,
+                                                     service_text, finance, transfer))), "catalog",
                             reason="Нужна оценка сдаваемого устройства" if exchange and trade_needs_inspection else None,
                             search=trace, price_reply=bool(results),
                             quoted_subject={**avito_quotes.quoted_subject(trace), "basket": avito_basket.dump_groups(retained)})
@@ -1098,7 +1100,7 @@ async def decide(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatContext, p
             basket.order = None
         basket.text = "\n\n".join(filter(None, (
             basket.text, service_text, trade_terms() if wants_trade_in else None, finance, transfer,
-            card_terms if asks_card and not basket.price_reply else None,
+            card_terms if asks_card_fee or (asks_card and not basket.price_reply) else None,
             "Итоговую сумму с обменом подтвердим перед оформлением." if booking_waits_for_trade else None,
         )))
         if trade_needs_inspection and not basket.order and basket.action == "reply":
@@ -1213,7 +1215,9 @@ async def decide(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatContext, p
                 ask=not (quote.supplement or wants_trade_in or quote.followup or quote.payment or finance
                          or services.question or requested.intent.booking_requested),
             )
-    if quote and price_text and asks_card:
+    if quote and price_text and asks_card and (asks_card_fee or not any(
+        match.get("shown") for row in search_data for match in row["matches"]
+    )):
         price_text += f"\n\n{card_terms}"
     if quote and price_text and avito_quotes.bargaining(search_text):
         price_text = "Скидку заранее обещать не могу.\n\n" + price_text
@@ -1398,7 +1402,7 @@ async def decide(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatContext, p
             for result in requested.results
         )
         reply = avito_quotes.without_retail_prices(reply, availability_confirmed=availability_confirmed,
-                                                   financing_answered=bool(finance))
+                                                   financing_answered=bool(finance), card_answered=card_markup is not None)
         if quote and wants_trade_in:
             reply = avito_quotes.without_trade_in_restatement(reply)
     if reply:

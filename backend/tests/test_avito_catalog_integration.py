@@ -413,8 +413,10 @@ Google Pixel 11 Pro XL 12/256 ГБ Obsidian — 82 990 ₽
             first = await preview_reply(PreviewInput(text=request, item_title=listing, item_price="61990"))
             self.assertEqual(len(first.messages), 1)
             text = first.messages[0].text
-            for expected in ("Илья", "86 990 ₽", "100 908 ₽", "16%", "trade-in", "состояние"):
+            for expected in ("Илья", "86 990 ₽", "100 908 ₽", "trade-in", "состояние"):
                 self.assertIn(expected, text)
+            self.assertNotIn("16%", text)
+            self.assertNotIn("Подскажу цену по прайсу", text)
             self.assertNotIn("61 990", text)
             self.assertNotIn("93 990", text)
             self.assertEqual(first.search[0]["status"], "exact")
@@ -424,8 +426,9 @@ Google Pixel 11 Pro XL 12/256 ГБ Obsidian — 82 990 ₽
             ))
             gray_text = gray.messages[0].text
             self.assertEqual(gray.action, "reply", gray.reason)
-            for expected in ("Илья", "79 990 ₽", "92 788 ₽", "128 ГБ", "16%", "trade-in", "состояние"):
+            for expected in ("Илья", "79 990 ₽", "92 788 ₽", "128 ГБ", "trade-in", "состояние"):
                 self.assertIn(expected, gray_text)
+            self.assertNotIn("16%", gray_text)
             for unrelated in ("62 990 ₽", "86 990 ₽", "97 990 ₽", "не могу подтвердить"):
                 self.assertNotIn(unrelated, gray_text)
             self.assertEqual(gray.search[0]["status"], "exact")
@@ -507,9 +510,9 @@ Google Pixel 11 Pro XL 12/256 ГБ Obsidian — 82 990 ₽
             self.assertEqual(len(first.messages), 1)
             answer = first.messages[0]
             for expected in ("Илья", "75 990 ₽", "88 148 ₽", "SIM + eSIM вместо только eSIM",
-                             "16%", "Кредит — плюс 15% к стоимости.", "устройства, которое хотите сдать"):
+                             "Кредит — плюс 15% к стоимости.", "устройства, которое хотите сдать"):
                 self.assertIn(expected, answer.text)
-            for wrong in ("65 990", "70 000", "90 000", "Рассрочки нет"):
+            for wrong in ("65 990", "70 000", "90 000", "16%", "Рассрочки нет"):
                 self.assertNotIn(wrong, answer.text)
             self.assertEqual(answer.text.count("напишите модель"), 1)
             shown, = [m for m in first.search[0]["matches"] if m.get("shown")]
@@ -525,6 +528,7 @@ Google Pixel 11 Pro XL 12/256 ГБ Obsidian — 82 990 ₽
             await self.save(cfg.model_copy(update={"knowledge": "Кредит недоступен.", "card_markup_percent": Decimal("10")}))
             second = await preview_reply(PreviewInput(text=pending, item_title=title))
             self.assertIn("83 589 ₽", second.messages[0].text)
+            self.assertNotIn("10%", second.messages[0].text)
             self.assertIn("Кредит недоступен.", second.messages[0].text)
             self.assertNotIn("15%", second.messages[0].text)
             credit_only = await preview_reply(PreviewInput(text="А в кредит?", item_title=title, history=history))
@@ -535,6 +539,14 @@ Google Pixel 11 Pro XL 12/256 ГБ Obsidian — 82 990 ₽
             self.assertIn("картой — плюс 10%", card_and_credit.messages[0].text)
             self.assertIn("Кредит недоступен.", card_and_credit.messages[0].text)
             self.assertNotIn("₽", card_and_credit.messages[0].text)
+            for question in ("Почему картой дороже?", "Какой процент по карте?"):
+                fee = await preview_reply(PreviewInput(text=question, item_title=title, history=history))
+                self.assertEqual(fee.messages[0].text.count("10%"), 1)
+            with_fee = await preview_reply(PreviewInput(
+                text="Сколько стоит iPhone 17 на 256 по карте и какая наценка?", item_title=title, history=history,
+            ))
+            self.assertIn("83 589 ₽", with_fee.messages[0].text)
+            self.assertEqual(with_fee.messages[0].text.count("10%"), 1)
             credit_with_trade = await preview_reply(PreviewInput(text="Хочу кредит и трейд-ин", item_title=title))
             self.assertIn("Кредит недоступен.", credit_with_trade.messages[0].text)
             self.assertEqual(credit_with_trade.messages[0].text.count("напишите модель"), 1)
@@ -822,10 +834,11 @@ Google Pixel 11 Pro XL 12/256 ГБ Obsidian — 82 990 ₽
 
             first, answer = await turn(original)
             self.assertEqual(first.source, "catalog")
-            for expected in ("есть в наличии", "MacBook Pro 14 M5", "картой", "16%", "12 месяцев",
+            for expected in ("есть в наличии", "MacBook Pro 14 M5", "картой", "12 месяцев",
                              "iPhone 14 на 128 ГБ", "состояние"):
                 self.assertIn(expected, answer)
             self.assertNotIn("56 990 ₽", answer)
+            self.assertNotIn("16%", answer)
             self.assertNotIn("149 990 ₽", answer)
             self.assertFalse(any("iPhone" in row["query"].get("model", "") for row in first.search))
 

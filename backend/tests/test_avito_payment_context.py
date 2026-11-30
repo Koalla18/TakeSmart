@@ -2,6 +2,22 @@ from src.app.core.avito_bot_engine import ChatContext
 from src.app.core.avito_quotes import asks_card, bargaining, payment_only, price_request, separate_trade_in
 
 
+def test_only_explain_card_markup_when_it_is_the_subject():
+    from src.app.core.avito_quotes import mentions_card_fee
+
+    assert mentions_card_fee("Сколько картой и какая комиссия?")
+    for phrase in ("Сколько картой и какой процент по кредиту?", "Аккум 99 процентов. А по карте сколько?",
+                   "Картой не дороже 90 тысяч, есть такое?"):
+        assert not mentions_card_fee(phrase)
+
+
+def test_supplement_keeps_warranty_and_separate_transfer_policy():
+    from src.app.core.avito_quotes import without_retail_prices
+
+    supplement = "При оплате картой плюс 16%, а гарантия 12 месяцев. Переводом +3%."
+    assert without_retail_prices(supplement, card_answered=True) == "Гарантия 12 месяцев. Переводом +3%."
+
+
 def test_card_questions_distinguish_payment_from_sim_map_and_negation():
     for phrase in ("нал / карта", "а на карте тогда сколько спишут?", "сколько с карты спишут?"):
         assert asks_card(phrase), phrase

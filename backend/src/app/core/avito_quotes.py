@@ -175,6 +175,8 @@ _NOT_CARD_PAYMENT = re.compile(
     r"(?:без\s+(?:оплаты\s+)?|не\s+)(?:по карте|картой)|"
     r"(?:по карте|картой)\s+не (?:буду|хочу|надо|нужно))\b", re.I,
 )
+_CARD_FEE = re.compile(r"\b(?:наценк\w*|надбавк\w*|комисси\w*|процент\w*|дороже)\b|"
+                       r"(?:\+|\bплюс)\s*\d+(?:[.,]\d+)?\s*%", re.I)
 _CARD_FOLLOWUP = re.compile(
     r"(?:(?:понял[аи]?|тогда|а|ну|если|мерси|спасибо|хорошо|и|все|же|можно|ли|оплатить|заплатить) )*"
     r"(?:(?:за |на )?(?:ту же версию|тот же вариант|нее|него|них) )?"
@@ -1536,8 +1538,10 @@ def present_exact_quote(results: list[SearchResult], prices: str, *, variant_cho
             lead = "Да, этот вариант есть в наличии."
         elif cash:
             lead = "Вот итоговая цена наличными без трейд-ина."
+        elif variant_choice:
+            lead = "Да, могу предложить этот вариант."
         else:
-            lead = "Да, могу предложить этот вариант." if variant_choice else "Подскажу цену по прайсу."
+            return prices
         return f"{lead}\n\n{prices}"
     introduction = "Да, есть несколько вариантов в наличии." if availability else "Вот какие варианты могу предложить."
     different_categories = len({result.query.category for result in results if result.query.category}) > 1
@@ -1698,6 +1702,10 @@ def payment_only(pending: str) -> bool:
     if _CARD_FOLLOWUP.fullmatch(normalize(pending)):
         return False
     remainder = pending
+    if mentions_card_fee(pending):
+        remainder = re.sub(r"\bсколько\s+процент\w*\b", " ", remainder, flags=re.I)
+        remainder = _CARD_FEE.sub(" ", remainder)
+        remainder = re.sub(r"\b(?:почему|насколько|какая|какой|какую|при|оплате|без)\b", " ", remainder, flags=re.I)
     for topic in (_CREDIT, _INSTALLMENTS, _CARD, _TRANSFER, _BARE_TRADE_IN):
         remainder = topic.sub(" ", remainder)
     return all(_FINANCING_FILLER.fullmatch(word) for word in normalize(remainder).split())
@@ -1840,6 +1848,19 @@ def asks_card(pending: str) -> bool:
     return bool(_CARD.search(payment) or (_CARD_PRICE_CHECK.search(payment) and _REPLY_MONEY.search(payment)))
 
 
+def mentions_card_fee(text: str) -> bool:
+    previous_card = False
+    for part in re.split(r"[.!?;\n]+|,\s*(?:а|и)\s+|\s+и\s+", text, flags=re.I):
+        card = asks_card(part)
+        if _CARD_FEE.search(re.sub(r"\bне дороже\b", " ", part, flags=re.I)) and (card or previous_card and re.fullmatch(
+            r"(?:а |и )?(?:какая|какой|сколько|есть ли|без) (?:наценк\w*|надбавк\w*|комисси\w*|процент\w*)",
+            normalize(part),
+        )):
+            return True
+        previous_card = card
+    return False
+
+
 def asks_cash(pending: str) -> bool:
     pending = re.sub(r"\bне\s+(?:наличными|наличкой|налом|наликом)\b", " ", pending, flags=re.I)
     return bool(_CASH_FOLLOWUP.fullmatch(normalize(pending)) or
@@ -1884,10 +1905,18 @@ def asked_for_trade_in_details(history: list[tuple[str, str]]) -> bool:
                for author, text in history if author in ("staff", "bot"))
 
 
-def without_retail_prices(reply: str, *, availability_confirmed: bool = False, financing_answered: bool = False) -> str:
+def without_retail_prices(reply: str, *, availability_confirmed: bool = False, financing_answered: bool = False,
+                          card_answered: bool = False) -> str:
     """Leave retail prices to the catalog, including statements about whether they are known."""
+    if card_answered and mentions_card_fee(reply):
+        # A model may put the card reminder and the requested warranty in the same sentence.
+        reply = re.sub(r"(?:,\s*(?:(?:а|и)\s+)?|\s+и\s+)(?=(?:гаранти|доставк|самовывоз|"
+                       r"кредит|рассрочк|(?:при оплате )?картой|по карте|переводом))",
+                       "\n", reply, flags=re.I)
     kept = []
     for clause in _SUPPLEMENT_CLAUSE.split(reply):
+        if card_answered and mentions_card_fee(clause) and not _SERVICE_FEE.search(clause):
+            continue
         if financing_answered and (_CREDIT.search(clause) or _INSTALLMENTS.search(clause)):
             continue
         if availability_confirmed and _STOCK_DENIAL.search(clause):
