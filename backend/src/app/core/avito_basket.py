@@ -15,7 +15,8 @@ _BOTH = re.compile(r"\b(?:оба|обе|обоих|обеих|двоих|дво�
 _AMOUNT = re.compile(r"\b(?:сколько|скок\w*|поч[её]м|цен\w*|стоимост\w*|сумм\w*|итог\w*|выйдет|выходит|спишут|получится|обойд\w*|допла\w*|посчита\w*|отда\w*|ден[еь]г\w*|платить|налом|картой)\b", re.I)
 _DECLINE_TRADE = re.compile(r"\b(?:без (?:(?:его|её|их) зач[её]та|моего (?:телефона|айфона)|сдачи|обмена|зач[её]та|трейд[ -]?ин\w*|trade[ -]?in)|не сдаю|сдавать не буду)\b", re.I)
 _ADD = re.compile(r"\b(?:к (?:нему|ней|ним)|добав\w*|плюс|(?:и|а|хочу|беру) ещ[её]|заодно|вдобавок|в придачу)\b", re.I)
-_REMOVE = re.compile(r"\b(?:убери\w*|вычерк\w*|передумал\w*|погорячился|не (?:нуж\w*|надо|беру|брать|буду брать|буду покупать)|(?:брать|покупать) не буду|без|вместо)\b")
+_DROP_ITEM = re.compile(r"\b(?:убери(?:те)?|убер[её]м|убира(?:ем|й(?:те)?)|вычерк\w*)\b", re.I)
+_REMOVE = re.compile(rf"(?:{_DROP_ITEM.pattern})|\b(?:передумал\w*|погорячился|не (?:нуж\w*|надо|беру|брать|буду брать|буду покупать)|(?:брать|покупать) не буду|без|вместо)\b")
 _ONLY = re.compile(r"\b(?:оставь\w*|только|один лишь)\b")
 _NOUN = {
     'smartphone': r'телефон\w*|смартфон\w*', 'console': r'плойк\w*|приставк\w*|консол\w*',
@@ -23,6 +24,51 @@ _NOUN = {
     'headphones': r'наушник\w*', 'haircare': r'стайлер\w*|фен\w*', 'accessory': r'аксессуар\w*',
 }
 _EXPLICIT_SWITCH = re.compile(r"\b(?:вместо|замен\w*|переключ\w*|лучше возьму)\b")
+_ORDINAL = re.compile(r"\b(перв|втор|трет|четверт)(?:ый|ой|ая|ое|ую|ого|ому|ий|ья|ье|ью|ьего|ьему)\b")
+_ORDINAL_STEMS = ("перв", "втор", "трет", "четверт")
+_REFERENCE_FILLER = quotes._PAYMENT_QUERY_WORDS | {
+    "про", "что", "спишут", "спишете", "снимут", "возьмете", "давайте", "саму", "сам",
+    "спрашиваю", "считайте", "посчитайте", "товар", "товара", "товару", "позицию", "позиции",
+    "вариант", "варианту", "варианта", "модель", "из", "списка", "заодно",
+}
+
+
+def _ordinal_index(words: str) -> int | None:
+    matches = _ORDINAL.findall(words)
+    if len(matches) == 1:
+        return _ORDINAL_STEMS.index(matches[0])
+    return None
+
+
+def offer_reference(ctx: ChatContext, text: str, palette: catalog.ImportColors) -> quotes.QuoteRequest | None:
+    """Interpret a price follow-up against the options in the order the buyer saw them."""
+    words = normalize(text)
+    position = _ordinal_index(words)
+    if position is not None and set(_ORDINAL.sub("", words).split()) <= _REFERENCE_FILLER:
+        # A single most recent quote doesn't erase the other products in the purchase.
+        options = (ctx.quoted_subject or {}).get("options") or []
+        groups = ([[ProductQuery.model_validate(q)] for q in options] if len(options) > 1
+                  else selections(ctx, palette))
+        if groups:
+            if position < len(groups) and len(groups[position]) == 1:
+                return quotes.QuoteRequest(groups[position], contextual_product=True)
+            choices = groups[position] if position < len(groups) else [g[0] for g in groups]
+            return quotes.QuoteRequest([], clarification="Какой вариант посчитать — " +
+                                       " или ".join(q.model for q in choices[:4] if q.model) + "?")
+    # Reuse a previously selected edition only when the request actually describes it.
+    # A newer PlayStation generation, another edition or a standalone drive goes through catalog search.
+    edition_words = re.sub(rf"\bпро (?=(?:{_NOUN['console']})\b)", "", words)
+    wanted = catalog.console_edition(edition_words)
+    if wanted and (_AMOUNT.search(words) or quotes.asks_card(words)) and (
+        {"disk", "digital"} & wanted or re.search(rf"\b(?:{_NOUN['console']})\b", edition_words)
+    ):
+        remainder = re.sub(rf"\b(?:{_NOUN['console']}|с дисководом|без дисковода|с дисками|digital|disk|disc|slim|pro)\b", "", edition_words)
+        if set(remainder.split()) <= _REFERENCE_FILLER:
+            matches = [q for g in selections(ctx, palette) for q in g if q.category == "console"
+                       and catalog.playstation_console(q.model or "") and wanted <= catalog.console_edition(q.model or "")]
+            if len(matches) == 1:
+                return quotes.QuoteRequest(matches, contextual_product=True)
+    return None
 
 
 def wants_total(text: str) -> bool:
@@ -33,8 +79,34 @@ def wants_total(text: str) -> bool:
 
 def wants_exchange(text: str) -> bool:
     return not _DECLINE_TRADE.search(text) and bool(
-        quotes.asks_trade_in(text) or quotes.contextual_trade_in(text) or
+        quotes.asks_trade_in(text) or quotes.contextual_trade_in(text) or asks_balance_due(text) or
         re.search(r"\b(?:с (?:уч[её]том|моим)|за вычетом|доплач\w*|доплат\w*)\b", text, re.I))
+
+
+def asks_balance_due(text: str) -> bool:
+    """Recognize a monetary top-up. The caller must have a buyer's trade-in offer to apply it."""
+    words = normalize(text)
+    if re.search(r"\b(?:за (?:доставку|ремонт|гарантию|память|дисковод|чехол)|"
+                 r"(?:к|в) (?:заказ|корзин)\w*)\b", words):
+        return False
+    return bool(re.search(
+        r"\b(?:сколько|скок[ао]?|какую сумму) (?:(?:же|мне|нам|тогда|еще|сверху|"
+        r"нужно|надо|останется|остается|придется|будет|денег) )*"
+        r"(?:добавить|доложить|докинуть|накинуть|доплат\w*|доплач\w*)\b|"
+        r"\b(?:доплата|доплатить) (?:тогда )?сколько\b", words))
+
+
+def named_balance_target(text: str, selected: Groups, palette: catalog.ImportColors) -> str:
+    """A separately named purchase in a trade-in question must go through normal product lookup."""
+    match = re.search(r"\bза\s+(.+?)(?=[,;.!?]|\s+(?:налом|наличными|картой|по карте|"
+                      r"если|с уч[её]том)\b|$)", text, re.I)
+    target = match[1].strip() if match else ""
+    if not target or _BOTH.search(target):
+        return ""
+    if quotes.has_model_identifier(target):
+        return target
+    return target if (quotes.names_another_item(target, palette)
+                      and not any(_mentions(target, group) for group in selected)) else ""
 
 
 def needs_second_item(text: str, groups: Groups) -> bool:
@@ -146,14 +218,20 @@ def apply_removals(groups: Groups, text: str) -> Groups:
         if not (_ONLY.search(words) or _REMOVE.search(words)):
             continue
         named = [g for g in kept if _mentions(words, g)]
+        if not named and _DROP_ITEM.search(words) and (pos := _ordinal_index(words)) is not None:
+            remainder = _DROP_ITEM.sub("", _ORDINAL.sub("", words))
+            if pos < len(groups) and set(remainder.split()) <= _REFERENCE_FILLER | {"если", "давай", "пока"}:
+                named = [groups[pos]]
         if not named:
             continue
-        if re.search(r"\bне (?:убирай\w*|вычеркивай\w*|отменяй\w*)\b", words):
+        if re.search(r"\bне (?:убир\w*|убер\w*|вычерк\w*|отменяй\w*)\b", words):
             continue
         if _REMOVE.search(words):
             if re.search(r"\bбез (?:дисковод\w*|сим\w*|карты|переплат\w*|ремонта)\b", words):
                 continue
             kept = [g for g in kept if g not in named]
+        elif "только" in words and _AMOUNT.search(words) and not re.search(r"\b(?:остав\w*|беру|возьму|заберу)\b", words):
+            continue
         elif not re.search(r"\b(?:только (?:по карте|картой|наличными|переводом|цен\w*|спросить|посмотреть)|(?:сколько|цен\w*|посчитай)\b.*\bтолько)", words):
             kept = named
     return kept
@@ -197,7 +275,13 @@ def quoted_groups(trace: list[dict], pending: str) -> Groups:
     return groups
 
 
+def hypothetical_removal(pending: str) -> bool:
+    return bool(re.search(r"\bесли\b", pending, re.I) and _DROP_ITEM.search(pending))
+
+
 def advance(groups: Groups, pending: str, offered: Groups) -> Groups:
+    if hypothetical_removal(pending):
+        return list(groups)
     active = apply_removals(groups, quotes.retail_part(pending))
     if not offered:
         return active
@@ -249,8 +333,9 @@ def change_parts(text: str) -> list[str]:
     ) if part.strip()]
 
 
-def wants_item_changes(text: str) -> bool:
-    return bool(re.search(r"\b(?:добавь|заменим на|погорячился|только .{1,35} оставь|"
+def wants_item_changes(text: str, selected: Groups | None = None) -> bool:
+    return bool((_DROP_ITEM.search(text) and selected and apply_removals(selected, text) != selected)
+                or re.search(r"\b(?:добавь|заменим на|погорячился|только .{1,35} оставь|"
                           r"только .{1,35} беру|без (?:(?:самой|самого|этих) )?(?:телефона|приставки|наушников|ноутбука)|"
                           r"об[ае] цен\w*|поч[её]м кажд\w*|по ч[её]м кажд\w*)\b", text, re.I))
 

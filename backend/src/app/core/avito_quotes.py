@@ -20,11 +20,12 @@ from src.app.core.avito_bot_engine import (
 from src.app.core.avito_colors import color_candidates, color_key, color_label, color_mentions, color_spans
 
 _PRICE_WORD = re.compile(r"\b(?:цен[ауые]|ценник|по\s*ч[её]м|пач[еёо]м|почом|стоимост\w*|сколько стоит|"
-                         r"во что обойд[её]тся|что по деньгам|какая сумма|какую сумму|финал какой)\b", re.I)
+                         r"во что обойд[её]тся|что по деньгам|что на кассе (?:наличными|картой)|какая сумма|какую сумму|финал какой)\b", re.I)
 _HOW_MUCH = re.compile(r"\b(?:сколько|скок[ао]?)\b", re.IGNORECASE)
 _PRICE_CONFIRMATION = re.compile(
     r"\b(?:(?:финальн|фианльн|окончательн|итогов)\w*\s+(?:цен|стоимост|сумм)\w*|"
     r"(?:цен|стоимост|сумм)\w*\s+(?:финальн|фианльн|окончательн|итогов)\w*|"
+    r"(?:финальная|окончательная|итоговая)\s+(?:(?:за|при оплате)\s+)?(?:налич\w*|налом|наликом|картой)|"
     r"(?:это|цена)\s+финал|(?:это|то есть)\s+(?:это\s+)?окончательно\b|цен\w*\s+(?:без обмена|актуальн\w*|не изменилась)|"
     r"цен\w*\s+в\s+объяв\w*[, ]+(?:она\s+)?(?:окончательн|финальн|настоящ|реальн)\w*|"
     r"(?:сверху\s+(?:нич[её](?:го)?|ничо)|без\s+(?:скрытых\s+)?доплат))\b", re.I,
@@ -32,7 +33,7 @@ _PRICE_CONFIRMATION = re.compile(
 _ASKED_AMOUNT = re.compile(
     r"\bза\s+(?P<rubles>\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d{4,7})(?:\s*(?:руб\w*|₽))?(?![\w/])", re.I,
 )
-_LISTING_ITEM_REFERENCE = re.compile(r"\b(?:из (?:этого )?(?:объявления|объявы)|по (?:этому|данному) объявлению|"
+_LISTING_ITEM_REFERENCE = re.compile(r"\b(?:из (?:этого )?(?:объявления|объявы)|из (?:этой )?карточки|по (?:этому|данному) объявлению|"
                                      r"(?:то[тй]?|та|ту|те),?\s+что (?:в (?:объявлении|объяве)|на фото)|"
                                      r"котор\w*\s+(?:тут\s+|здесь\s+)?в объяв(?:лении|е))\b", re.I)
 _POINTS_AT_PRODUCT = re.compile(r"\b(?:эту модель|этот товар|этот|эту)\b", re.I)
@@ -165,6 +166,7 @@ _TRANSFER_DETAILS = re.compile(
 )
 _CARD = re.compile(
     r"\b(?:(?:по|оплата)\s+(?:банковской\s+)?карт[еe]|(?:на|с) карт[еы]\b(?=[^.!?\n]{0,36}\bспиш\w*)|"
+    r"(?:спишут|спишется|снимут)\s+с\s+(?:банковской\s+)?карты|"
     r"на карточку (?=цен\w*|сколько)|"
     r"нал(?:ичные|ом)?\s*[/+]\s*карта|картой|qr|куар)\b", re.I,
 )
@@ -175,7 +177,8 @@ _NOT_CARD_PAYMENT = re.compile(
 )
 _CARD_FOLLOWUP = re.compile(
     r"(?:(?:понял[аи]?|тогда|а|ну|если|мерси|спасибо|хорошо|и|все|же|можно|ли|оплатить|заплатить) )*"
-    r"(?:по карте|картой|qr|куар)(?: (?:можно|оплатить|заплатить))*"
+    r"(?:(?:за |на )?(?:ту же версию|тот же вариант|нее|него|них) )?"
+    r"(?:по карте|картой|qr|куар)(?: (?:можно|оплатить|заплатить|одним платежом))*"
 )
 _CASH_FOLLOWUP = re.compile(r"(?:(?:а|ну|тогда|если|за)\s+)*(?:нал|налом|наликом|наличными|наличку)")
 _PAYMENT_CATEGORY = {
@@ -535,7 +538,7 @@ _REFERENCE_FILLER = _PAYMENT_QUERY_WORDS | frozenset((
     "вообще моделька модельку модельки эта это тот ту мне подходит теперь вариант с есть вам цену "
     "гига гигабайт гигов гигами гиг назовите скажите сообщите цене честной скидок без всяких менеджеров "
     "версия только тогда такой такая такой-то хочу купить наличку сколько за какая как какой какой-то "
-    "сейчас уже посчитайте посчитай если не все таки ну нужна нужен себя эту пожалуйста ладно"
+    "сейчас уже посчитайте посчитай если не все таки ну нужна нужен себя эту пожалуйста ладно но"
 ).split())
 
 
@@ -803,6 +806,30 @@ def _options(
 _SPOKEN_STORAGE = {"шестьдесят четыре": 64, "сто двадцать восемь": 128,
                    "двести пятьдесят шесть": 256, "пятьсот двенадцать": 512, "пятсот двенадцать": 512}
 _STORAGE_WORDS = re.compile(r"\b(?:" + "|".join(_SPOKEN_STORAGE) + r")\b(?!\s*(?:тысяч|рубл|процент|₽))", re.I)
+
+_MEMORY_KIND = r"(?:оперативн\w* памят\w*|встроенн\w* памят\w*|памят\w*|накопител\w*|оперативк\w*|озу|ssd)"
+_DOUBLE_MEMORY = re.compile(
+    rf"\b(?:{_MEMORY_KIND}\s+)?(?:вдвое|в (?:два|2) раза)\s+(?:больше|меньше)(?:\s+{_MEMORY_KIND})?\b", re.I,
+)
+_MEMORY_CHOICE = "Вы имеете в виду оперативную память или объём накопителя?"
+_MEMORY_CHOICE_REPLY = re.compile(rf"(?:(?:про|только) )?(?:{_MEMORY_KIND}|оперативн(?:ую|ой)|встроенн(?:ую|ой))")
+
+
+def _memory_kind(words: str) -> str:
+    if re.search(r"оператив|озу", words, re.I):
+        return "ram_gb"
+    if re.search(r"накопител|встроенн|ssd", words, re.I):
+        return "storage_gb"
+    return "memory"
+
+
+def _relative_memory(text: str) -> tuple[str, bool] | None:
+    match = _DOUBLE_MEMORY.search(text)
+    if not match or not re.search(_MEMORY_KIND, match[0], re.I):
+        return None
+    if re.search(r"\b(?:чем|у моего|у моей)\b", text, re.I) or re.search(r"\bне\s*$", text[:match.start()], re.I):
+        return None
+    return _memory_kind(match[0]), "больше" in match[0].casefold()
 
 
 def _memory_text(text: str) -> str:
@@ -1250,6 +1277,25 @@ def price_request(ctx: ChatContext, pending: str, import_colors: ImportColors | 
     ) or not can_resolve_from_words(purchase))
     source = anchored_listing or named or previous or (subject if discussed else listing)
     extra, capacities, colors = _options(remainder, source.brand if source else None, import_colors)
+    resize = _relative_memory(purchase) if not capacities and not requires_interpretation else None
+    if _MEMORY_CHOICE in last_answer and not resize and _MEMORY_CHOICE_REPLY.fullmatch(normalize(purchase)):
+        kind = _memory_kind(purchase)
+        if kind != "memory":
+            for who, turn in reversed(ctx.history):
+                if who == "client" and (prior := _relative_memory(turn)):
+                    resize = (kind, prior[1])
+                    break
+    if resize:
+        kind, increase = resize
+        if kind == "memory":
+            if source and source.category == "computer":
+                return QuoteRequest([], payment, clarification=_MEMORY_CHOICE)
+            kind = "storage_gb"
+        base = source.attributes.get(kind) if source else None
+        if not isinstance(base, int) or base <= 0 or not increase and base % 2:
+            question = "Сколько оперативной памяти вам нужно?" if kind == "ram_gb" else "Какой объём накопителя вам нужен?"
+            return QuoteRequest([], payment, clarification=question)
+        extra[kind] = base * 2 if increase else base // 2
     short_turn = normalize(purchase)
     if discussed and options and short_turn in {
         "этот или тот", "не понял какой именно", "не поняла какой именно", "это какой из них",
@@ -1268,7 +1314,7 @@ def price_request(ctx: ChatContext, pending: str, import_colors: ImportColors | 
     any_color = bool(re.search(r"\b(?:любой цвет|цвет любой|цвет неважен)\b", short_turn))
     color_menu = bool(_COLOR_TURN.fullmatch(short_turn) or any_color or excluded)
     variant_choice = bool(not named and not requires_interpretation and (
-        keep_item or color_menu or _AVAILABILITY_TURN.fullmatch(short_turn)
+        keep_item or color_menu or resize or _AVAILABILITY_TURN.fullmatch(short_turn)
         or ("sim" in extra and _PHYSICAL_SIM.search(purchase) and
             all(word in {"не", "а", "только", "мне", "нужна"} for word in normalize(_PHYSICAL_SIM.sub("", purchase)).split()))
         or _short_variant_choice(purchase, capacities, colors, import_colors)

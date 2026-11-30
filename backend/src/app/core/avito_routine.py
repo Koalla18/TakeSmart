@@ -81,6 +81,7 @@ _PHONE_SECRET = re.compile(
     r"\b(?:cvv|cvc|код из смс|пин[- ]?код|номер вашей карты)\b|(?<!\d)(?:\d[ -]?){15,19}\d(?!\d)", re.I,
 )
 _WARRANTY = re.compile(r"\bгаранти(?!р)\w*\b", re.I)
+_DURATION_QUESTION = re.compile(r"\b(?:сколько|скок[ао]?)\s+(?:лет|месяцев|дней)\b", re.I)
 _WARRANTY_TERMS = re.compile(r"\b(?:гаранти\w*|гарантийн\w*)\b", re.I)
 _TERM = re.compile(r"\b\d+\s*(?:месяц\w*|дн(?:ей|я)|год\w*|лет)\b", re.I)
 _DELIVERY_REQUEST = re.compile(rf"\b(?:достав\w*|отправ\w*|курьер\w*|привез\w*|{_CARRIER}|{_PICKUP_POINT})\b", re.I)
@@ -186,13 +187,17 @@ def requires_staff(text: str, configured_topics: str) -> bool:
     return any(keyword_matches(topic, normalized) for topic in re.split(r"[,;\n]", configured_topics) if topic.strip())
 
 
+_CLARIFY_LEAD = re.compile(
+    r"^(?:(?:пожалуйста|скажите|подскажите|извините|уточните|поясните|"
+    r"(?:вы )?можете|не могли бы (?:вы )?|(?:я )?не (?:совсем )?(?:понял[аи]?|понимаю))\b\s*)+"
+)
 _EMPTY_QUESTION = re.compile(
-    r"(?:(?:подскажите|скажите|извините|пожалуйста|уточните|поясните|можете (?:уточнить|пояснить)) )*"
-    r"(?:(?:а )?(?:что|чем) (?:именно )?(?:бы )?(?:вы )?(?:(?:хотите|хотели(?: бы)?|желаете|вас) )?"
-    r"(?:уточнить|узнать|интересует|интересуетесь|имели в виду|имеете в виду)|"
-    r"(?:не совсем понял[аи]? |не понял[аи]? )?(?:ваш вопрос|свой вопрос|ваш запрос|свой запрос)|"
-    r"(?:можете |не могли бы вы )?(?:переформулировать|повторить) (?:ваш |свой )?(?:вопрос|запрос)|"
-    r"(?:я )?не (?:совсем )?понял[аи]?|(?:уточните|уточнить))(?: пожалуйста)?"
+    r"(?:(?:уточнить|пояснить|повторить|переформулировать|уточните|поясните|повторите|"
+    r"переформулируйте)\s*)?(?:пожалуйста )?(?:"
+    r"(?:а )?(?:что|чем) (?:(?:именно|конкретно|бы|вы|вам|вас|хотите|хотели|желаете) )*"
+    r"(?:уточнить|узнать|интересует|интересуетесь|имели в виду|имеете в виду|подсказать)|"
+    r"(?:ваш |свой )?(?:вопрос|запрос)(?: подробнее)?|о ч[её]м (?:именно )?(?:вы говорите|речь)"
+    r")?(?: пожалуйста)?"
 )
 
 
@@ -201,7 +206,8 @@ def without_empty_questions(reply: str) -> str:
     parts = re.split(r"(?<=[.!?…])(?=\s)|(?<=\n)", reply)
     kept = []
     for part in parts:
-        if _EMPTY_QUESTION.fullmatch(normalize(part)):
+        words = normalize(part).strip("* ")
+        if words and _EMPTY_QUESTION.fullmatch(_CLARIFY_LEAD.sub("", words)):
             continue
         kept.append(part)
     return "".join(kept).strip()
@@ -476,7 +482,7 @@ def shop_answers(pending: str, knowledge: str, history: list[tuple[str, str]]) -
             continue
         if warranty and _WARRANTY.search(part) and not (_STAFF_CASE.search(part) or shipping
                 or re.search(r"\b(?:без гарантии|дешевле|дороже)\b", part, re.I)
-                or _NON_DELIVERY_PRICE.search(part) or _DELIVERY_PRICE.search(part)):
+                or _NON_DELIVERY_PRICE.search(part) or _DELIVERY_PRICE.search(_DURATION_QUESTION.sub("", part))):
             answers.append(warranty)
             continue
         if len(normalize(part).split()) <= 5 and pickup and re.fullmatch(

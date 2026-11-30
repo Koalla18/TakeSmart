@@ -632,7 +632,8 @@ async def quote_product(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatCon
                         pending: str, masker: PiiMasker) -> CatalogContext:
     """Единый путь от исходной реплики к предложениям текущего прайса Авито."""
     palette = avito_catalog.import_colors(cfg.price_list)
-    quote = avito_quotes.price_request(ctx, pending, palette)
+    quote = (avito_basket.offer_reference(ctx, pending, palette)
+             or avito_quotes.price_request(ctx, pending, palette))
     if chosen := avito_basket.repeated_choice(ctx, pending, palette):
         quote = avito_quotes.QuoteRequest([chosen], contextual_product=True)
     ready = llm_settings(cfg).ready
@@ -1028,16 +1029,24 @@ async def decide(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatContext, p
 
     wants_trade_in = avito_quotes.asks_trade_in(topic_text) or bool(trade and trade_device) or trade_callback
     asks_card = avito_quotes.asks_card(search_text)
-    total_requested = avito_basket.wants_total(pending_text)
-    purchase_change = avito_basket.wants_item_changes(retail)
+    balance_requested = exchange and trade_device is not None and avito_basket.asks_balance_due(topic_text)
+    total_requested = avito_basket.wants_total(pending_text) or balance_requested
+    palette = avito_catalog.import_colors(cfg.price_list)
+    active = avito_basket.selections(ctx, palette)
+    purchase_change = avito_basket.wants_item_changes(retail, active)
     if (total_requested or purchase_change) and not transfer_details and not re.search(
         r"\b(?:оформите|забронируйте|отложите)\b", normalize(pending_text)
     ):
-        palette = avito_catalog.import_colors(cfg.price_list)
-        active = avito_basket.selections(ctx, palette)
         import_id = await avito_catalog.active_import(session, cfg.price_list)
         groups = avito_basket.apply_removals(active, retail)
-        if purchase_change or avito_quotes.purchase_clauses(retail) or not groups or (
+        target = avito_basket.named_balance_target(retail, groups, palette) if balance_requested else ""
+        if target:
+            selected = await quote_product(session, cfg, ctx, f"Сколько стоит {target}?", PiiMasker(ctx.client_name))
+            if not selected.results:
+                reply = f"Цену на «{target}» по прайсу подтвердить не могу, поэтому доплату за эту модель пока не назову."
+                return Decision("reply", reply, "catalog")
+            groups = avito_basket.advance(active, target, [[r.query for r in selected.results]])
+        elif purchase_change or avito_quotes.purchase_clauses(retail) or not groups or (
             total_requested and re.search(r"\b(?:slim|disk|digital|pro|на \d+|замени\w*)\b", retail, re.I)
         ):
             groups = await avito_basket.turn_groups(session, import_id, ctx, retail, active, palette)
@@ -1045,6 +1054,10 @@ async def decide(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatContext, p
             if total_requested and avito_basket.needs_second_item(retail, groups):
                 return Decision("reply", f"Вижу {groups[0][0].model}. Какой второй товар включить в сумму?", "rule")
             scope = avito_basket.total_scope(retail, groups, palette) if total_requested else groups
+            if balance_requested and len(scope) == 1:
+                revised = [avito_basket.adjust_query(q, retail, palette) for q in scope[0]]
+                groups = [revised if g == scope[0] else g for g in groups]
+                scope = [revised]
             if not scope:
                 names = " или ".join(g[0].model for g in groups if g[0].model)
                 return Decision("reply", f"Для какого товара посчитать доплату — {names}?", "rule")
@@ -1062,11 +1075,12 @@ async def decide(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatContext, p
                     any(avito_quotes.requests_delivery(t) for who, t in [*past[-12:], ("client", pending_text)] if who == "client")):
                 summary += "\n\nЭто расчёт за товары. Стоимость доставки в него не входит."
             trace = avito_quotes.quote_trace(results, True)
+            retained = active if avito_basket.hypothetical_removal(retail) else groups
             return Decision("handoff" if exchange and trade_needs_inspection else "reply",
                             "\n\n".join(filter(None, (summary, service_text, finance, transfer))), "catalog",
                             reason="Нужна оценка сдаваемого устройства" if exchange and trade_needs_inspection else None,
                             search=trace, price_reply=bool(results),
-                            quoted_subject={**avito_quotes.quoted_subject(trace), "basket": avito_basket.dump_groups(groups)})
+                            quoted_subject={**avito_quotes.quoted_subject(trace), "basket": avito_basket.dump_groups(retained)})
     if (avito_quotes.trade_in_only(topic_text) or trade_callback or (trade and not retail)) and not (finance or transfer or asks_card):
         return Decision("handoff" if trade_needs_inspection else "reply",
                         "\n\n".join(filter(None, (trade_terms() if wants_trade_in else "Хорошо, продолжим без трейд-ина.",

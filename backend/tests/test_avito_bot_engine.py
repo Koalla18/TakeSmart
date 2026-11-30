@@ -48,6 +48,20 @@ def test_normalize_and_keywords():
     assert keyword_matches("ещё", normalize("еще"))                  # ё = е
 
 
+def test_payment_for_the_same_variant_and_cash_price_in_the_listing():
+    from src.app.core import avito_quotes as quotes
+
+    ctx = ChatContext(item_title="Samsung Galaxy A57 5G 8/256 ГБ, Gray")
+    offer = quotes.price_request(ctx, "По чем тот серый из карточки? Я про 8/256.")
+    assert len(offer.queries) == 1
+    assert offer.queries[0].attributes["storage_gb"] == 256
+    assert offer.queries[0].attributes["ram_gb"] == 8
+    for phrase in ("И за ту же версию картой одним платежом?", "Сколько спишут с карты за этот же MacBook?"):
+        assert quotes.asks_card(phrase)
+        assert not quotes.payment_only(phrase)
+    assert not quotes.asks_card("Покажите на карте метро")
+
+
 def test_listing_finds_the_same_variant_in_localized_color_titles():
     from src.app.core.avito_catalog import listing_query
 

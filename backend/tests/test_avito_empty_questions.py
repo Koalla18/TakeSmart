@@ -45,3 +45,26 @@ class OutgoingClarificationTests(IsolatedAsyncioTestCase):
         self.assertIn("82 990 ₽", decision.text)
         self.assertEqual(decision.source, "catalog")
         self.assertIsNone(decision.order)
+
+
+def test_paraphrases_with_no_subject_are_removed_from_mixed_replies():
+    variants = (
+        "Не совсем понимаю, что вы хотите уточнить.",
+        "Можете, пожалуйста, уточнить ваш запрос?",
+        "Что конкретно вам подсказать?",
+        "Не могли бы вы уточнить, что именно вас интересует?",
+        "Я не совсем понял ваш вопрос.",
+        "О чём именно речь?",
+        "Что бы вы хотели узнать?",
+    )
+    for question in variants:
+        assert without_empty_questions(question) == ""
+        assert without_empty_questions(f"Картой — 91 628 ₽. {question}") == "Картой — 91 628 ₽."
+        assert without_empty_questions(f"{question}\nКартой — 91 628 ₽.") == "Картой — 91 628 ₽."
+    for specific in (
+        "Сколько памяти у iPhone, который сдаёте?",
+        "Можете, пожалуйста, уточнить, какая нужна версия — с дисководом или без?",
+        "Не совсем понимаю, какой из двух планшетов вы хотите забронировать.",
+        "Подскажите, пожалуйста, адрес ПВЗ в Казани.",
+    ):
+        assert without_empty_questions(specific) == specific
