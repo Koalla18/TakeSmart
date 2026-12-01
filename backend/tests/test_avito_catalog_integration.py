@@ -1170,6 +1170,45 @@ Google Pixel 11 Pro XL 12/256 ГБ Obsidian — 82 990 ₽
             self.assertIn("iPhone 14 на 128 ГБ", answer)
             self.assertNotIn("напишите", answer)
 
+    async def test_poll_recovers_messages_quietly_and_alerts_on_access_failure(self):
+        now = bot._now()
+        await self.save(AvitoBotConfig(enabled=True, avito_connected_at=now - timedelta(minutes=10), avito_user_id=42))
+        message = {"id": "incoming", "author_id": 100, "direction": "in", "created": int(now.timestamp()),
+                   "type": "text", "content": {"text": "Есть в наличии?"}}
+        with (patch.object(avito_client, "list_chats", new=AsyncMock(return_value=[{"id": "chat"}])) as chats,
+              patch.object(avito_client, "list_messages", new=AsyncMock(return_value=[message])),
+              patch.object(bot, "handle_incoming", new=AsyncMock(return_value=True)) as handle,
+              patch.object(bot, "send_push_to_all", new=AsyncMock()) as push):
+            self.assertEqual(await bot.poll_unread(), 1)
+            handle.assert_awaited_once()
+            push.assert_not_awaited()
+            async with AsyncSessionFactory() as session:
+                self.assertGreaterEqual((await bot.load_health(session))["caught_by_poll"], 1)
+
+            chats.side_effect = avito_client.AvitoError("no access")
+            with patch.object(bot, "ALERT_EVERY", timedelta(0)):
+                self.assertEqual(await bot.poll_unread(), 0)
+            push.assert_awaited_once()
+            self.assertEqual(push.await_args.kwargs["tag"], "avito-alert-poll")
+
+    async def test_worker_saves_routine_draft_without_a_push(self):
+        await self.save(AvitoBotConfig(enabled=True, mode="draft", price_list=PRICE))
+        external = f"draft-qa-{uuid4()}"
+        async with AsyncSessionFactory.begin() as session:
+            chat = AvitoChat(avito_chat_id=external, client_name="Макс", item_id=22, item_title=IPHONE)
+            session.add(chat)
+            await session.flush()
+            cid = chat.id
+        await bot.handle_incoming(external, str(uuid4()), 123, "Почём?", account_id=42)
+        with patch.object(bot, "send_push_to_all", new=AsyncMock()) as push:
+            await bot._process_chat(cid)
+            push.assert_not_awaited()
+        async with AsyncSessionFactory() as session:
+            msg = (await session.scalars(select(AvitoMessage).where(
+                AvitoMessage.chat_id == cid, AvitoMessage.author == "bot"))).one()
+            self.assertEqual(msg.status, "draft")
+            self.assertIn("99 000 ₽", msg.text)
+
     async def test_worker_escalates_once_and_keeps_new_buyer_messages(self):
         cfg = AvitoBotConfig(enabled=True, mode="auto", collect_messages_seconds=0,
                              human_mode=False, handoff_message="Передам ваш вопрос менеджеру.", price_list=PRICE)

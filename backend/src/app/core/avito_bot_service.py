@@ -305,7 +305,7 @@ async def llm_call(cfg: AvitoBotConfig, messages: list[dict[str, str]]) -> str:
         logger.warning("avito_bot_llm_failed", error=str(exc))
         await record_llm_usage(None)
         health = await update_health(llm_fail_streak=lambda v: int(v or 0) + 1, last_llm_error=str(exc)[:200])
-        if health["llm_fail_streak"] >= LLM_ALERT_STREAK:
+        if cfg.enabled and health["llm_fail_streak"] >= LLM_ALERT_STREAK:
             await alert("llm", "Авито-бот: модель не отвечает", str(exc)[:150])
         raise
     await record_llm_usage(result)
@@ -1568,7 +1568,7 @@ async def _fail_to_human(chat_id: UUID, exc: Exception, lease: datetime | None =
         async with AsyncSessionFactory() as session:
             cfg = await load_config(session)
             chat = await session.get(AvitoChat, chat_id, with_for_update=True)
-            if chat is None or chat.needs_human:
+            if chat is None or chat.needs_human or not automatic_allowed(cfg, chat):
                 return
             if lease is not None and chat.reply_due_at != lease:
                 return
@@ -1579,7 +1579,9 @@ async def _fail_to_human(chat_id: UUID, exc: Exception, lease: datetime | None =
                 log_event(session, chat.id, "handoff", f"Сбой бота: {exc}"[:200])
             name, item, avito_id, simulated = chat.client_name, chat.item_title, chat.avito_chat_id, chat.is_simulated
             await session.commit()
-        if not simulated and cfg.avito_connected_at:
+        if simulated:
+            return
+        if cfg.avito_connected_at:
             try:
                 await avito_client.mark_read(avito_creds(cfg), avito_id)
             except Exception:  # noqa: BLE001
@@ -1711,7 +1713,6 @@ async def _process_chat(chat_id: UUID, lease: datetime | None = None) -> None:
         await session.commit()
 
     push: tuple[str, str] | None = None
-    push_kind = "avito"
     read_now = False
     extra_pushes: list[tuple[str, str]] = []
     async with AsyncSessionFactory() as session:
@@ -1730,7 +1731,7 @@ async def _process_chat(chat_id: UUID, lease: datetime | None = None) -> None:
 
         if decision.cancel_order:
             cancel_push = await cancel_chat_order(session, chat, state.pending)
-            if cancel_push:
+            if cancel_push and not chat.is_simulated:
                 extra_pushes.append(cancel_push)
             saved = await _order_info(session, chat)
             if not saved or saved[1] != "cancelled":
@@ -1743,8 +1744,7 @@ async def _process_chat(chat_id: UUID, lease: datetime | None = None) -> None:
             chat.human_question = state.pending[:500]
             if not chat.is_simulated:
                 log_event(session, chat.id, "handoff", chat.human_reason)
-            push = ("⚠️ Авито: нужен менеджер", f"{chat.client_name or 'Покупатель'} · {chat.item_title or ''} · {chat.human_reason}")
-            push_kind = "avito_error"
+                push = ("⚠️ Авито: нужен менеджер", f"{chat.client_name or 'Покупатель'} · {chat.item_title or ''} · {chat.human_reason}")
             read_now = not cfg.human_mode and not chat.is_simulated and bool(cfg.avito_connected_at)
             avito_chat_id = chat.avito_chat_id
 
@@ -1763,9 +1763,6 @@ async def _process_chat(chat_id: UUID, lease: datetime | None = None) -> None:
                                          order_payload=order, quoted_subject=dec.quoted_subject if dec else None,
                                          decision_trace=dec.search if dec and dec.search else None,
                                          status="draft", created_at=item_base))
-                if push is None:
-                    title = "Авито: бронь ждёт подтверждения" if order else "Авито: ответ ждёт проверки"
-                    push = (title, f"{chat.client_name or 'Покупатель'}: {text_[:120]}")
                 continue
             # Пауза «печати»: первое сообщение — после паузы решения, следующее — после набора своего текста
             if send_at is None:
@@ -1795,7 +1792,7 @@ async def _process_chat(chat_id: UUID, lease: datetime | None = None) -> None:
         await send_push_to_all(title, body, url="/app", tag=f"avito-order-{chat_id}", kind="avito")
     if push:
         await send_push_to_all(push[0], push[1], url=f"/admin?tab=avito&chat={chat_id}", tag=f"avito-{chat_id}",
-                               kind=push_kind)
+                               kind="avito_error")
 
 
 def planned_parts(cfg: AvitoBotConfig, plan: PlannedReply) -> list[str]:
@@ -2185,6 +2182,8 @@ async def deliver_due_message(message_id: UUID) -> None:
             push = ("⚠️ Авито: бронь не оформилась", f"{chat.client_name or 'Покупатель'} · {chat.human_reason}")
         await session.commit()
         chat_id = chat.id
+        if chat.is_simulated:
+            push = None
     if order is not None:
         await send_order_push(order)
     if push:
@@ -2427,8 +2426,6 @@ async def poll_unread() -> int:
                         caught_by_poll=lambda v: int(v or 0) + caught)
     if caught:
         logger.warning("avito_bot_poll_caught", count=caught)
-        await alert("webhook", "Авито-бот: вебхук пропускает сообщения",
-                    f"Опрос подобрал {caught} сообщ. — проверьте подключение в настройках бота")
     return caught
 
 
@@ -2445,13 +2442,11 @@ async def simulate(text_: str, chat_id: UUID | None, client_name: str, item_titl
         await _cancel_pending_bot(session, chat.id)
         session.add(AvitoMessage(chat_id=chat.id, author="client", text=text_, sent_at=_now()))
         _touch(chat, text_)
-        cancel_push = await _phrase_cancel(session, chat, text_)   # как в настоящем чате
+        await _phrase_cancel(session, chat, text_)   # как в настоящем чате
         if chat.mode == "bot" and not chat.needs_human:
             chat.reply_due_at = _now() + timedelta(seconds=SIM_DEBOUNCE_SECONDS)
         cid = chat.id
         await session.commit()
-    if cancel_push:
-        await send_push_to_all(cancel_push[0], cancel_push[1], url="/app", tag=f"avito-order-{cid}", kind="avito")
     return cid
 
 
