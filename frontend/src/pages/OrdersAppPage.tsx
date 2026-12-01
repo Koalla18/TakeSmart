@@ -102,9 +102,27 @@ function usePwaSetup() {
 }
 async function showOrderNotification(title: string, body: string, tag = 'takesmart-order') {
   if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return
-  const opts = { body, icon: '/app-icon-192.png', badge: '/app-icon-192.png', tag, renotify: true, data: { url: '/app' } } as NotificationOptions
+  const opts = { body, icon: '/app-icon-192.png', badge: '/app-icon-192.png', tag, data: { url: '/app' } }
   try { const reg = await navigator.serviceWorker?.ready; if (reg) { await reg.showNotification(title, opts); return } } catch { /* */ }
   try { new Notification(title, { body, icon: '/app-icon-192.png', tag }) } catch { /* */ }
+}
+
+async function notifyFreshOrders(orders: AppOrder[]) {
+  if (!isStandalone() || typeof Notification === 'undefined' || Notification.permission !== 'granted') return
+
+  try {
+    const registration = await navigator.serviceWorker?.getRegistration()
+    // Для подписанного приложения каждый заказ уже приходит отдельным Web Push.
+    if (await registration?.pushManager?.getSubscription()) return
+  } catch { /* При недоступной подписке используем уведомления из ленты. */ }
+
+  await Promise.all(orders.map(order => {
+    const title = order.source === 'avito' ? 'Новая заявка с Авито!' :
+      order.is_preorder ? 'У вас новый предзаказ!' : 'У вас новый заказ!'
+    const gift = order.gift ? ` · + ${order.gift} в подарок` : ''
+    const body = `${order.order_number} · ${order.customer_name || 'клиент'} · ${fmtRub(order.total_amount)}${gift}`
+    return showOrderNotification(title, body, `order-${order.order_number}`)
+  }))
 }
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array {
@@ -712,8 +730,7 @@ function OrdersFeed() {
           setFreshIds((prev) => { const n = new Set(prev); fresh.forEach((o) => n.add(o.id)); return n })
           const ids = fresh.map((o) => o.id)
           window.setTimeout(() => setFreshIds((prev) => { const n = new Set(prev); ids.forEach((id) => n.delete(id)); return n }), 8000)
-          if (fresh.length === 1) void showOrderNotification(`Новый заказ ${fresh[0].order_number}`, `${fresh[0].customer_name} · ${fmtRub(fresh[0].total_amount)}`, fresh[0].order_number)
-          else void showOrderNotification(`Новых заказов: ${fresh.length}`, 'Откройте приложение, чтобы посмотреть.')
+          void notifyFreshOrders(fresh)
         }
       }
       seenIds.current = new Set(items.map((o) => o.id))
