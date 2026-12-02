@@ -12,6 +12,7 @@ import { AnalyticsTab } from './admin/AnalyticsTab'
 import { AdminShell, AdminShellSkeleton, SegmentedTabs, BTN_PRIMARY, BTN_SECONDARY } from './admin/AdminShell'
 import { readLayoutMode, storeLayoutMode, type AdminLayoutMode } from './admin/adminLayout'
 import { greetingByHour, timeAgo } from './admin/format'
+import { parseGroupPrice, productSaveError } from './admin/productCreation'
 import { AdminIcon } from './admin/AdminIcons'
 import { ADMIN_NAV, ADMIN_SECTION_META, CATEGORY_SEGMENTS, isAdminSection, type AdminSection } from './admin/adminNav'
 import { CommandPalette, type PaletteItem } from './admin/CommandPalette'
@@ -653,15 +654,7 @@ export function AdminPage() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(productData)
     })
-    if (!res.ok) {
-      let detail = 'Ошибка сервера'
-      try {
-        const err = await res.json()
-        if (typeof err.detail === 'string') detail = err.detail
-        else if (Array.isArray(err.detail)) detail = err.detail.map((e: { msg?: string }) => e.msg).join('; ')
-      } catch { /* ignore */ }
-      throw new Error(detail)
-    }
+    if (!res.ok) throw new Error(await productSaveError(res))
     const saved: Product = await res.json()
     // Каталог здесь не перезагружаем: форма товара после сохранения сама зовёт
     // onRefresh (= loadProducts). Раньше на каждое сохранение весь каталог
@@ -4757,6 +4750,7 @@ function GroupCreationModal({
   const [creating, setCreating] = useState(false)
   const [progress, setProgress] = useState('')
   const [createdCount, setCreatedCount] = useState(0)
+  const [creationErrors, setCreationErrors] = useState<string[]>([])
 
   // ── Step 2: Photo upload ──
   const [createdProducts, setCreatedProducts] = useState<CreatedProduct[]>([])
@@ -4819,7 +4813,7 @@ function GroupCreationModal({
         modelCode,
         color: String(attributes.color || ''),
         attributes,
-        price: ov?.price || basePriceStr,
+        price: ov?.price.trim() || basePriceStr,
         stock: ov?.stock || '0',
         enabled: ov?.enabled !== false,
       }
@@ -4857,39 +4851,52 @@ function GroupCreationModal({
 
   // ── Create products ──
   const handleCreate = async () => {
+    if (creating) return
+    setCreationErrors([])
+    const unaddedAxis = axesDef.find(field => {
+      const value = newInputs[field.key]?.trim()
+      return value && !axisValues[field.key]?.includes(value)
+    })
+    if (unaddedAxis) {
+      setCreationErrors([`Нажмите «+» рядом с полем «${unaddedAxis.label}», чтобы введённое значение попало в товары.`])
+      return
+    }
     const missingRequired = selectedCategoryFields.find(field =>
       field.is_required && (field.is_variant
         ? !(axisValues[field.key]?.length)
         : sharedFieldValues[field.key] === undefined || sharedFieldValues[field.key] === '')
     )
     if (missingRequired) {
-      toast(`Заполните обязательное поле «${missingRequired.label}»`, 'error')
+      setCreationErrors([`Заполните обязательное поле «${missingRequired.label}».`])
       return
     }
-    const toCreate = matrix.filter(m => m.enabled)
+    const toCreate = matrix.filter(m => m.enabled).map(item => ({ ...item, price: parseGroupPrice(item.price) }))
     if (toCreate.length === 0) return
+    const invalidPrices = toCreate.filter(item => item.price === null)
+    if (invalidPrices.length) {
+      setCreationErrors(invalidPrices.map(item => `${item.name} — укажите цену больше нуля, например 91 990 или 91 990,50.`))
+      return
+    }
     setCreating(true)
     setCreatedCount(0)
 
     const created: CreatedProduct[] = []
-    // Упавшие строки не глотаем молча — собираем и показываем итог тостом
     const failures: string[] = []
+    let operation = 'Создание товаров'
 
     try {
       for (let i = 0; i < toCreate.length; i++) {
         const item = toCreate[i]
+        operation = item.name
         setProgress(`${i + 1}/${toCreate.length} — ${item.name}`)
 
-        const price = parseFloat(item.price) || 0
-        if (price <= 0) { failures.push(`${item.name} (не указана цена)`); continue }
-
         const payload: Record<string, unknown> = {
-          name: item.name, price,
+          name: item.name.trim(), price: item.price,
           stock_quantity: parseInt(item.stock) || 0,
           is_active: true, condition: 'new',
           brand: brand || null, category_id: categoryId || null,
           description: description || null, color: item.color || null,
-          warranty_months: warranty ? parseInt(warranty) || null : null,
+          warranty_months: warranty ? Number(warranty) : null,
           attributes: Object.keys(item.attributes).length > 0 ? item.attributes : null,
           sku: item.modelCode || null,
         }
@@ -4905,41 +4912,31 @@ function GroupCreationModal({
           created.push({ id: saved.id, name: item.name, color: item.color, sku: item.modelCode || null, images: [] })
           setCreatedCount(created.length)
         } else {
-          const err = await res.json().catch(() => ({}))
-          console.error(`Не удалось создать "${item.name}":`, err)
-          failures.push(item.name)
+          failures.push(`${item.name} — ${await productSaveError(res)}`)
         }
       }
 
-      if (created.length === 0) {
-        toast('Не удалось создать ни одного товара — проверьте цены и данные строк', 'error', 6000)
-        setCreating(false)
-        setProgress('')
-        return // остаёмся на шаге настройки, введённое не теряем
-      }
-
-      if (failures.length > 0) {
-        toast(`Создано ${created.length} из ${toCreate.length}. Не создались: ${failures.join(', ')}`, 'error', 8000)
-      }
-
       if (created.length >= 2) {
+        operation = 'Объединение созданных товаров'
         setProgress('Объединяю в группу…')
-        await authFetch(`${API_BASE_URL}/api/product-groups/merge`, {
+        const res = await authFetch(`${API_BASE_URL}/api/product-groups/merge`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ product_ids: created.map(p => p.id) }),
         })
+        if (!res.ok) failures.push(`${operation} — ${await productSaveError(res)}`)
       }
-
-      setCreatedProducts(created)
-      setActiveProductIdx(0)
-      setStep('photos')
-      setProgress('')
-      setCreating(false)
     } catch (err) {
-      toast(`Ошибка: ${err instanceof Error ? err.message : 'Неизвестно'}`, 'error')
-      setCreating(false)
+      failures.push(`${operation} — ${err instanceof Error ? err.message : 'Не удалось получить ответ сервера'}. Проверьте результат в списке товаров перед повтором.`)
+    } finally {
+      setCreationErrors(failures)
+      if (created.length) {
+        setCreatedProducts(created)
+        setActiveProductIdx(0)
+        setStep('photos')
+      }
       setProgress('')
+      setCreating(false)
     }
   }
 
@@ -5070,6 +5067,14 @@ function GroupCreationModal({
           >×</button>
         </div>
 
+        {creationErrors.length > 0 && (
+          <div role="alert" className="mx-6 mt-3 max-h-32 shrink-0 overflow-y-auto rounded-xl border border-red-400/30 bg-red-500/10 p-3 text-sm text-red-200">
+            <ul className="list-disc space-y-1 pl-4">
+              {creationErrors.map((error, index) => <li key={index}>{error}</li>)}
+            </ul>
+          </div>
+        )}
+
         {/* ═══════════════════ STEP 1: CONFIGURE ═══════════════════ */}
         {step === 'configure' && (
           <>
@@ -5114,7 +5119,7 @@ function GroupCreationModal({
                   <div>
                     <label className="mb-1 block text-xs text-slate-400">Базовая цена * ₽</label>
                     <input type="text" inputMode="decimal" value={basePriceStr}
-                      onChange={e => setBasePriceStr(e.target.value.replace(/[^\d.]/g, ''))}
+                      onChange={e => setBasePriceStr(e.target.value)}
                       placeholder="145990"
                       className="w-full rounded-xl bg-white/10 px-4 py-2.5 text-white placeholder-slate-500 focus:bg-white/15 focus:outline-none" />
                   </div>
@@ -5268,7 +5273,7 @@ function GroupCreationModal({
                               <td className="p-2">
                                 <input type="text" inputMode="decimal"
                                   value={overrides[key]?.price ?? ''}
-                                  onChange={e => updateOverride(key, 'price', e.target.value.replace(/[^\d.]/g, ''))}
+                                  onChange={e => updateOverride(key, 'price', e.target.value)}
                                   placeholder={basePriceStr || '—'}
                                   className="w-full rounded-lg bg-white/10 px-2 py-1 text-xs text-white placeholder-slate-600 focus:bg-white/15 focus:outline-none" />
                               </td>
@@ -5306,7 +5311,7 @@ function GroupCreationModal({
               <div className="flex items-center justify-between">
                 <button onClick={async () => { if (await confirmDialog({ title: 'Выйти из мастера?', message: 'Вы уверены, что хотите выйти? Введённые данные не сохранятся.', confirmLabel: 'Выйти', cancelLabel: 'Остаться' })) onClose() }} disabled={creating} className="rounded-xl bg-white/10 px-5 py-2.5 text-sm text-white hover:bg-white/20 disabled:opacity-40">Отмена</button>
                 <button onClick={handleCreate}
-                  disabled={creating || enabledCount === 0 || !baseName.trim() || !basePriceStr}
+                  disabled={creating || enabledCount === 0 || !baseName.trim() || !basePriceStr.trim()}
                   className="rounded-xl bg-green-600 px-6 py-2.5 text-sm font-semibold text-white hover:bg-green-500 disabled:opacity-40 transition-colors">
                   {creating ? `⏳ Создаю…` : `Создать ${enabledCount} товаров → далее фото`}
                 </button>
