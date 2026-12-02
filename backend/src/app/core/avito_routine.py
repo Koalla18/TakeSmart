@@ -69,8 +69,15 @@ _NO_BOOKING_TURN = frozenset((
 _RESERVE_QUESTION = re.compile(
     r"\b(?:напишите|укажите|подскажите|пришлите)\b[^.!?\n]{0,125}\b(?:фио|телефон\w*|имя)\b", re.I,
 )
+_BOOKING_TIME_QUESTION = re.compile(
+    r"\b(?:к(?:о)? скольки|во сколько|в какое время|когда)\b[^.!?\n]{0,60}\b(?:ждать|подъехать|приехать|прийти|ожидать)\b|"
+    r"\b(?:ждать|ожидать)\b[^.!?\n]{0,40}\b(?:к(?:о)? скольки|во сколько|когда)\b", re.I,
+)
+_BOOKING_CONFIRM_QUESTION = re.compile(
+    r"\b(?:оформить|забронировать|отложить)\b[^.!?\n]{0,60}\b(?:брон\w*|товар|его|её|его)\b", re.I,
+)
 _UPDATED_PRICE_QUESTION = re.compile(r"подходит вам эта цена\b")
-_BOOKING_TIME = re.compile(r"\b(?:к|в)\s+([01]?\d|2[0-3])(?::([0-5]\d))?(?:\s+час(?:у|ам|а|ов)?)?\b", re.I)
+_BOOKING_TIME = re.compile(r"\b(?:к|в)\s+([01]?\d|2[0-3])(?:(?::|\s+)([0-5]\d))?(?:\s+час(?:у|ам|а|ов)?)?\b", re.I)
 _TIME_ONLY_BOOKING_WORDS = frozenset((
     "а да тогда пожалуйста мне нам я мы на сегодня его ее их этот эту отложите отложи забронируйте "
     "забронируй бронируйте заброньте зарезервируйте самовывоз заберу приеду подъеду"
@@ -282,6 +289,10 @@ def booking_consent(pending: str, history: list[tuple[str, str]]) -> bool:
     if _agrees_to_book(normalized):
         return True
     latest_staff_text = next((message for author, message in reversed(history) if author in ("bot", "staff")), "")
+    if re.fullmatch(r"(?:да|давайте|конечно|подтверждаю|оформляйте)", normalized) and _BOOKING_CONFIRM_QUESTION.search(
+        normalize(latest_staff_text)
+    ):
+        return True
     accepts_new_price = bool(_ACCEPT_PRICE.fullmatch(normalized) and _UPDATED_PRICE_QUESTION.search(
         normalize(latest_staff_text)
     ))
@@ -299,6 +310,55 @@ def booking_consent(pending: str, history: list[tuple[str, str]]) -> bool:
             if _agrees_to_book(previous):
                 return awaiting_contact or accepts_new_price
     return False
+
+
+def booking_details_reply(pending: str, history: list[tuple[str, str]]) -> str | None:
+    """Keep replies to a bot's booking-details request in that flow, not in free-form product search."""
+    normalized = normalize(pending)
+    if not history or "?" in pending or _NO_RESERVE.search(normalized) or declines_booking(normalized):
+        return None
+    if re.search(r"\b(?:цен\w*|поч[её]м|сколько стоит|карт\w*|кредит\w*|рассроч\w*|trade.?in|трейд.?ин|достав\w*)\b", normalized):
+        return None
+
+    staff_messages = [message for author, message in history if author in ("bot", "staff")][-6:]
+    latest_staff_text = staff_messages[-1] if staff_messages else ""
+    if not (_RESERVE_QUESTION.search(latest_staff_text) or _BOOKING_TIME_QUESTION.search(latest_staff_text)):
+        return None
+    asked_contact = any(_RESERVE_QUESTION.search(message) for message in staff_messages)
+    asked_time = any(_BOOKING_TIME_QUESTION.search(message) for message in staff_messages)
+    asked_to_book = any(re.search(r"\b(?:брон\w*|заброн\w*|отлож\w*)\b", normalize(message))
+                        for message in staff_messages)
+    if not asked_to_book or not (asked_contact or asked_time):
+        return None
+
+    clock = _BOOKING_TIME.search(pending)
+    time_only_words = set(normalize(pending[:clock.start()] + " " + pending[clock.end():]).split()) if clock else set()
+    has_time = bool(clock and time_only_words <= (_TIME_ONLY_BOOKING_WORDS | {"завтра", "послезавтра"}))
+    visit_day = next((day for day in ("послезавтра", "завтра", "сегодня")
+                      if re.search(rf"\b{day}\b", normalize(pending + " " + " ".join(staff_messages)))), "")
+    visit_time = f"{visit_day} к {int(clock[1]):02d}:{clock[2] or '00'}" if has_time else ""
+    current_name, current_phone = customer_pickup_contacts([pending])
+    has_contact = bool(current_name or current_phone)
+    correction = bool(re.search(r"\b(?:вы же|я же|уже отправил\w*|уже написал\w*)\b", normalized))
+    if not (has_contact or has_time or correction):
+        return None
+
+    client_messages = [text for author, text in history if author == "client"]
+    name, phone = customer_pickup_contacts([*client_messages, pending])
+    missing = [label for label, value in (("ФИО", name), ("номер телефона", phone)) if not value]
+    if missing:
+        if has_time:
+            return f"Понял, буду ждать вас {visit_time}. Для брони напишите, пожалуйста, {' и '.join(missing)}."
+        return f"Спасибо, данные получил. Для брони напишите, пожалуйста, {' и '.join(missing)}."
+
+    if asked_time and not has_time:
+        if correction:
+            return "Да, верно, ФИО и номер записал. Осталось уточнить время: к скольки вас ждать?"
+        return f"Спасибо, {name.split()[0] if name else 'записал'}! К скольки вас сегодня ждать?"
+
+    if has_time:
+        return f"Спасибо, записал время — {visit_time}. Оформить бронь на это время?"
+    return None
 
 
 def timed_booking_prompt(pending: str, history: list[tuple[str, str]], hours: tuple[str, str] | None) -> str | None:

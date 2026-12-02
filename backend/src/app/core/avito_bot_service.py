@@ -49,7 +49,7 @@ from src.app.core.avito_bot_engine import (
 from src.app.core.config import settings
 from src.app.core.integration_secrets import open_sealed, seal
 from src.app.core.avito_routine import (
-    timed_booking_prompt, without_empty_questions,
+    booking_details_reply, timed_booking_prompt, without_empty_questions,
     asks_for_staff, booking_consent, booking_question_reply, clarification_for, contains_payment_secret, customer_phones, customer_pickup_contacts,
     asks_store_visit, declines_booking, incomplete_delivery_address_reply, is_acknowledgement, requires_staff, shop_answers, social_reply, unverified_prize_reply,
 )
@@ -606,7 +606,8 @@ async def basket_reply(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatCont
     name, phone = customer_pickup_contacts(buyer_messages)
     missing = [label for label, value in (("ФИО", name), ("номер телефона", phone)) if not value]
     if missing:
-        return Decision("reply", f"{price_text}\n\nДля брони обоих товаров напишите, пожалуйста, {' и '.join(missing)}.",
+        target = "обоих товаров" if len(results) > 1 else "выбранного товара"
+        return Decision("reply", f"{price_text}\n\nДля брони {target} напишите, пожалуйста, {' и '.join(missing)}.",
                         "catalog", search=trace, price_reply=True)
     items = []
     for result in results:
@@ -624,7 +625,8 @@ async def basket_reply(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatCont
         "product_name": " и ".join(item["product_name"] for item in items), "price": sum(item["price"] for item in items),
         "name": name, "phone": phone, "email": "", "comment": "",
     }
-    return Decision("reply", f"Самовывоз для обоих товаров.\n\n{price_text}", "catalog",
+    pickup_label = "обоих товаров" if len(results) > 1 else "выбранного товара"
+    return Decision("reply", f"Самовывоз для {pickup_label}.\n\n{price_text}", "catalog",
                     search=trace, price_reply=True, order=order)
 
 

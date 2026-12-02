@@ -291,7 +291,7 @@ _BASKET_CATEGORIES = {
 _BASKET_ACTION = re.compile(r"\b(?:оба|обе|подъед\w*|приед\w*|приехать|оформ\w*|брон\w*|заброниру\w*|"
                             r"отлож\w*|куп\w*|возьм\w*|поч[её]м|цен\w*)\b", re.I)
 _BASKET_CONTEXT = re.compile(r"\b(?:оба|обе|обоих|обеих)\b", re.I)
-_PICKUP_CONSENT = re.compile(r"\b(?:самовывоз\w*|подъед\w*|подъех\w*|приед\w*|приех\w*|заберу|зайду)\b", re.I)
+_PICKUP_CONSENT = re.compile(r"\b(?:самовывоз\w*|подой\w*|подъед\w*|подъех\w*|прийт\w*|приед\w*|приех\w*|зай\w*|заберу)\b", re.I)
 _DELIVERY_CHOICE = re.compile(r"\b(?:с доставкой|доставьте|курьером|отправьте|сдэк(?:ом|а)?|доставка)\b", re.I)
 _FUTURE_PICKUP = re.compile(r"\b(?:завтра|послезавтра|в другой день)\b", re.I)
 _SAME_DAY_RESERVE = re.compile(r"\bброн\w*\b[^.!?\n]{0,90}\bдень\s*[-–—]?\s*в\s*[-–—]?\s*день\b", re.I)

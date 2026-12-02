@@ -11,7 +11,7 @@ from src.app.core.avito_quotes import (
     separate_trade_in, trade_in_only, trade_in_phone, transfer_reply,
 )
 from src.app.core.avito_routine import (
-    asks_for_staff, asks_store_visit, booking_consent, clarification_for, requires_staff, shop_answers, social_reply,
+    asks_for_staff, asks_store_visit, booking_consent, booking_details_reply, clarification_for, requires_staff, shop_answers, social_reply,
     timed_booking_prompt, unverified_prize_reply,
 )
 
@@ -220,6 +220,40 @@ def test_contact_reply_can_continue_an_agreed_booking():
     assert not booking_consent("Вот номер +79990000001", [*history, ("client", "Не хочу бронировать")])
 
 
+def test_booking_details_stay_in_the_booking_flow_instead_of_triggering_price_search():
+    prompt = ("Отлично! Можем забронировать MacBook на сегодня — напишите, ко скольки вас ждать, "
+              "ФИО и номер телефона.")
+    history = [("client", "Беру MacBook"), ("bot", prompt)]
+
+    reply = booking_details_reply("Антон Иванов\n89991234455", history)
+    assert reply == "Спасибо, Антон! К скольки вас сегодня ждать?"
+
+    history.append(("client", "Антон Иванов\n89991234455"))
+    history.append(("bot", "Да, верно, ФИО и номер записал. Осталось уточнить время: к скольки вас ждать?"))
+    reply = booking_details_reply("к 18 59", history)
+    assert reply == "Спасибо, записал время — сегодня к 18:59. Оформить бронь на это время?"
+    assert booking_consent("да", [*history, ("bot", reply)])
+
+
+def test_booking_details_do_not_override_a_new_price_or_trade_in_question():
+    prompt = "Можем забронировать MacBook. Напишите, пожалуйста, ФИО и телефон."
+    history = [("bot", prompt)]
+    assert booking_details_reply("Иванов Иван +79990000001, а по карте сколько?", history) is None
+    assert booking_details_reply("Уже отправил, а сколько стоит?", history) is None
+
+
+def test_booking_details_correction_uses_existing_contact_and_asks_only_for_time():
+    history = [
+        ("client", "Антон Иванов 89991234455"),
+        ("bot", "По MacBook вам подсказать цену или доступные комплектации?"),
+        ("client", "Нет, вы же спросили ФИО для брони"),
+    ]
+    prompt = "Можем забронировать MacBook — напишите, ко скольки вас ждать, ФИО и номер телефона."
+    assert booking_details_reply("Нет, вы же спросили про мою ФИО для брони", [*history, ("bot", prompt)]) == (
+        "Да, верно, ФИО и номер записал. Осталось уточнить время: к скольки вас ждать?"
+    )
+
+
 def test_explicit_pickup_time_requests_only_missing_contacts():
     hours = ("10:30", "20:30")
     reply = timed_booking_prompt("Отложите мне на сегодня к 17 часам", [], hours)
@@ -318,6 +352,11 @@ def test_pickup_can_move_from_tomorrow_to_today():
     assert reserve_on_day_of_pickup(pickup_plan("Забронируйте оба", history), terms)
     assert not reserve_on_day_of_pickup(pickup_plan("А если сейчас подъеду?", history), terms)
     assert not pickup_plan("Забронируйте оба с доставкой", history)
+
+
+def test_coming_to_the_store_is_recognized_as_pickup():
+    history = [("client", "Когда можно к вам подойти?")]
+    assert pickup_plan("Да, оформите бронь", history) == "Когда можно к вам подойти?"
 
 
 @pytest.mark.parametrize("message", [
