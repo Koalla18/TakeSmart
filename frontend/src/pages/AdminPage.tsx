@@ -12,7 +12,7 @@ import { AnalyticsTab } from './admin/AnalyticsTab'
 import { AdminShell, AdminShellSkeleton, SegmentedTabs, BTN_PRIMARY, BTN_SECONDARY } from './admin/AdminShell'
 import { readLayoutMode, storeLayoutMode, type AdminLayoutMode } from './admin/adminLayout'
 import { greetingByHour, timeAgo } from './admin/format'
-import { parseGroupPrice, productSaveError } from './admin/productCreation'
+import { parseProductPrice, productSaveError } from './admin/productCreation'
 import { AdminIcon } from './admin/AdminIcons'
 import { ADMIN_NAV, ADMIN_SECTION_META, CATEGORY_SEGMENTS, isAdminSection, type AdminSection } from './admin/adminNav'
 import { CommandPalette, type PaletteItem } from './admin/CommandPalette'
@@ -2442,9 +2442,18 @@ function ProductModal({
     e.preventDefault()
     setSaveError(null)
 
-    const price = parseFloat(priceStr)
-    if (!priceStr || isNaN(price) || price <= 0) {
-      setSaveError('Введите корректную цену (больше 0)')
+    const price = parseProductPrice(priceStr)
+    if (price === null || price === 0) {
+      setSaveError('Введите корректную цену больше нуля, например 91 990,50')
+      return
+    }
+    const discountPrice = discountStr.trim() ? parseProductPrice(discountStr) : 0
+    if (discountPrice === null) {
+      setSaveError('Введите корректную цену со скидкой, например 89 990,50')
+      return
+    }
+    if (discountPrice >= price) {
+      setSaveError('Цена со скидкой должна быть меньше основной цены')
       return
     }
 
@@ -2481,6 +2490,7 @@ function ProductModal({
     const payload: Record<string, unknown> = {
       name: name.trim(),
       price,
+      discount_price: discountPrice || null,
       stock_quantity: parseInt(stockStr) || 0,
       is_active: isActive,
       is_featured: isFeatured,
@@ -2496,17 +2506,6 @@ function ProductModal({
       color: color.trim() || null,
       category_id: categoryId || null,
       attributes: Object.keys(cleanAttributes).length > 0 ? cleanAttributes : null,
-    }
-    if (discountStr) {
-      const dp = parseFloat(discountStr)
-      if (!isNaN(dp) && dp > 0) {
-        if (dp >= price) { setSaveError('Цена со скидкой должна быть меньше основной цены'); return }
-        payload.discount_price = dp
-      } else {
-        payload.discount_price = null
-      }
-    } else {
-      payload.discount_price = null
     }
     if (warrantyStr) {
       const w = parseInt(warrantyStr)
@@ -2578,13 +2577,16 @@ function ProductModal({
   const handleSetImageColor = async (imageId: string, variantColor: string | null) => {
     if (!savedProductId) return
     try {
-      await authFetch(`${API_BASE_URL}/api/products/${savedProductId}/images/${imageId}`, {
+      const res = await authFetch(`${API_BASE_URL}/api/products/${savedProductId}/images/${imageId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ variant_color: variantColor }),
       })
+      if (!res.ok) throw new Error(await productSaveError(res))
       await loadImages(savedProductId)
-    } catch { /* silently fail — API may not support this */ }
+    } catch (error) {
+      toast(error instanceof Error ? error.message : 'Не удалось изменить цвет фото', 'error')
+    }
   }
 
   const handleDeleteImage = async (imageId: string) => {
@@ -3038,7 +3040,7 @@ function ProductModal({
                 required
                 value={priceStr}
                 onFocus={e => { if (e.target.value === '0') setPriceStr('') }}
-                onChange={e => setPriceStr(e.target.value.replace(/[^\d.]/g, ''))}
+                onChange={e => setPriceStr(e.target.value)}
                 placeholder="0"
                 className="w-full rounded-xl bg-white/10 px-4 py-3 text-white placeholder-slate-500 focus:bg-white/20 focus:outline-none"
               />
@@ -3050,7 +3052,7 @@ function ProductModal({
                 inputMode="decimal"
                 value={discountStr}
                 onFocus={e => { if (e.target.value === '0') setDiscountStr('') }}
-                onChange={e => setDiscountStr(e.target.value.replace(/[^\d.]/g, ''))}
+                onChange={e => setDiscountStr(e.target.value)}
                 placeholder="—"
                 className="w-full rounded-xl bg-white/10 px-4 py-3 text-white placeholder-slate-500 focus:bg-white/20 focus:outline-none"
               />
@@ -3154,9 +3156,6 @@ function ProductModal({
               </div>
             )}
           </div>
-
-          {/* Error */}
-          {saveError && <div className="rounded-xl bg-red-900/40 border border-red-500/40 p-3 text-sm text-red-300">{saveError}</div>}
 
           {/* ── PHOTOS ── */}
           {savedProductId && (() => {
@@ -3323,9 +3322,6 @@ function ProductModal({
               )
             }
           })()}
-
-          {/* Error */}
-          {saveError && <div className="rounded-xl bg-red-900/40 border border-red-500/40 p-3 text-sm text-red-300">{saveError}</div>}
 
           {/* ── VARIANT CONSTRUCTOR — shown when product saved ── */}
           {savedProductId && (() => {
@@ -3624,6 +3620,12 @@ function ProductModal({
               </div>
             )
           })()}
+
+          {saveError && (
+            <div role="alert" className="rounded-xl bg-red-900/40 border border-red-500/40 p-3 text-sm text-red-300">
+              {saveError}
+            </div>
+          )}
 
           {/* Buttons */}
           <div className="flex gap-4 pt-2">
@@ -4751,6 +4753,7 @@ function GroupCreationModal({
   const [progress, setProgress] = useState('')
   const [createdCount, setCreatedCount] = useState(0)
   const [creationErrors, setCreationErrors] = useState<string[]>([])
+  const [photoErrors, setPhotoErrors] = useState<string[]>([])
 
   // ── Step 2: Photo upload ──
   const [createdProducts, setCreatedProducts] = useState<CreatedProduct[]>([])
@@ -4870,9 +4873,9 @@ function GroupCreationModal({
       setCreationErrors([`Заполните обязательное поле «${missingRequired.label}».`])
       return
     }
-    const toCreate = matrix.filter(m => m.enabled).map(item => ({ ...item, price: parseGroupPrice(item.price) }))
+    const toCreate = matrix.filter(m => m.enabled).map(item => ({ ...item, price: parseProductPrice(item.price) }))
     if (toCreate.length === 0) return
-    const invalidPrices = toCreate.filter(item => item.price === null)
+    const invalidPrices = toCreate.filter(item => item.price === null || item.price === 0)
     if (invalidPrices.length) {
       setCreationErrors(invalidPrices.map(item => `${item.name} — укажите цену больше нуля, например 91 990 или 91 990,50.`))
       return
@@ -4966,31 +4969,35 @@ function GroupCreationModal({
 
   const handleUploadPhotos = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || [])
-    if (!files.length || !activeProduct) return
+    if (!files.length || !activeProduct || uploading) return
     setUploading(true)
+    setPhotoErrors([])
+    const failures: string[] = []
+    const imagesUrl = `${API_BASE_URL}/api/products/${activeProduct.id}/images`
 
-    for (const file of files) {
+    for (const raw of files) {
       try {
+        const file = await compressImageForUpload(raw)
         const fd = new FormData()
         fd.append('file', file)
         if (activeProduct.color) fd.append('variant_color', activeProduct.color)
-        let url = `${API_BASE_URL}/api/products/${activeProduct.id}/images`
-        if (activeProduct.color) url += `?variant_color=${encodeURIComponent(activeProduct.color)}`
-        await authFetch(url, { method: 'POST', body: fd })
-      } catch { /* skip */ }
+        const res = await authFetch(imagesUrl, { method: 'POST', body: fd })
+        if (!res.ok) failures.push(`${raw.name} — ${await productSaveError(res)}`)
+      } catch {
+        failures.push(`${raw.name} — не удалось получить ответ при загрузке фото`)
+      }
     }
 
-    // Reload images for this product
     try {
-      const res = await authFetch(`${API_BASE_URL}/api/products/${activeProduct.id}/images`)
-      if (res.ok) {
-        const imgs = await res.json()
-        setCreatedProducts(prev => prev.map((p, i) =>
-          i === activeProductIdx ? { ...p, images: imgs } : p
-        ))
-      }
-    } catch { /* skip */ }
+      const res = await authFetch(imagesUrl)
+      if (!res.ok) throw new Error(await productSaveError(res))
+      const images: CreatedProduct['images'] = await res.json()
+      setCreatedProducts(prev => prev.map(p => p.id === activeProduct.id ? { ...p, images } : p))
+    } catch (error) {
+      failures.push(`Не удалось обновить список фото${error instanceof Error ? ` — ${error.message}` : ''}`)
+    }
 
+    setPhotoErrors(failures)
     setUploading(false)
     if (fileInputRef.current) fileInputRef.current.value = ''
   }
@@ -5020,6 +5027,7 @@ function GroupCreationModal({
   }
 
   const hasAnyValues = Object.values(axisValues).some(v => v.length > 0)
+  const errors = [...creationErrors, ...photoErrors]
 
   // ── Unique colors for step 2 sidebar grouping ──
   const colorGroups = createdProducts.reduce<Record<string, CreatedProduct[]>>((acc, p) => {
@@ -5067,10 +5075,10 @@ function GroupCreationModal({
           >×</button>
         </div>
 
-        {creationErrors.length > 0 && (
+        {errors.length > 0 && (
           <div role="alert" className="mx-6 mt-3 max-h-32 shrink-0 overflow-y-auto rounded-xl border border-red-400/30 bg-red-500/10 p-3 text-sm text-red-200">
             <ul className="list-disc space-y-1 pl-4">
-              {creationErrors.map((error, index) => <li key={index}>{error}</li>)}
+              {errors.map((error, index) => <li key={index}>{error}</li>)}
             </ul>
           </div>
         )}

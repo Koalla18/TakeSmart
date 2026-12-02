@@ -24,14 +24,17 @@ export interface Product {
 }
 
 /**
- * Цена в рублях без копеек: «67 990 ₽».
+ * Цена в рублях: «67 990 ₽» или «67 990,50 ₽».
  * API отдаёт Decimal строкой («67990.00») — приводим к числу, иначе строка
  * печатается как есть, с точкой и нулями. Нечисловое значение возвращаем как было.
  */
 export function formatPrice(price: number | string): string {
   const value = typeof price === 'number' ? price : Number(price)
   if (!Number.isFinite(value)) return `${price} ₽`
-  return value.toLocaleString('ru-RU', { maximumFractionDigits: 0 }) + ' ₽'
+  return value.toLocaleString('ru-RU', {
+    minimumFractionDigits: Number.isInteger(value) ? 0 : 2,
+    maximumFractionDigits: 2,
+  }) + ' ₽'
 }
 
 /** Дата поступления по предзаказу: «26 сентября» (год — только если не текущий) */

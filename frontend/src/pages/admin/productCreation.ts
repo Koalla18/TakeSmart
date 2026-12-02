@@ -32,9 +32,9 @@ export async function productSaveError(response: Response): Promise<string> {
     : `Сервер вернул ошибку HTTP ${response.status}`
 }
 
-export function parseGroupPrice(input: string): number | null {
+export function parseProductPrice(input: string): number | null {
   const text = input.trim().replace(/\s*₽$/, '')
   if (!/^(?:\d+|\d{1,3}(?:[ \u00a0\u202f]\d{3})+)(?:[.,]\d{1,2})?$/.test(text)) return null
   const price = Number(text.replace(/\s/g, '').replace(',', '.'))
-  return price > 0 && price < 10_000_000_000 ? price : null
+  return price < 10_000_000_000 ? price : null
 }
