@@ -56,7 +56,7 @@ class Product(Base):
     # Базовые характеристики (структурированные — для фильтров и поиска)
     brand: Mapped[str | None] = mapped_column(String(100), nullable=True, index=True)
     model: Mapped[str | None] = mapped_column(String(150), nullable=True)
-    color: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    color: Mapped[str | None] = mapped_column(String(255), nullable=True)
     warranty_months: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     # Произвольные характеристики — любые поля без изменения схемы БД.

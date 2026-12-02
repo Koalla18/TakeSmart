@@ -12,7 +12,7 @@ from fastapi.responses import Response
 
 from src.app.core.static_service import static_service
 from src.app.database.unit_of_work import UnitOfWork
-from src.app.schemas.product_image import ProductImageOut, ReorderRequest
+from src.app.schemas.product_image import ProductImageColorUpdate, ProductImageOut, ReorderRequest
 
 router = APIRouter(prefix="/products/{product_id}/images", tags=["Product Images"])
 
@@ -49,10 +49,10 @@ async def list_images(
 async def upload_image(
     product_id: UUID,
     file: UploadFile = File(..., description="Изображение товара (JPEG / PNG / WebP, макс. 5 МБ)"),
-    variant_color: Optional[str] = Form(None, description="Цвет варианта (если привязка к цвету)"),
+    variant_color: Optional[str] = Form(None, max_length=255, description="Цвет варианта (если привязка к цвету)"),
 ) -> ProductImageOut:
     async with UnitOfWork() as uow:
-        product = await uow.products.get_by_id(product_id)
+        product = await uow.products.get_for_update(product_id)
         if not product:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Товар не найден")
 
@@ -100,6 +100,8 @@ async def upload_image(
     "/{image_id}", status_code=status.HTTP_204_NO_CONTENT, response_class=Response, summary="Удалить изображение", dependencies=[Depends(get_current_admin)])
 async def delete_image(product_id: UUID, image_id: UUID) -> None:
     async with UnitOfWork() as uow:
+        if not await uow.products.get_for_update(product_id):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Изображение не найдено")
         image = await uow.product_images.get_by_id(image_id)
         if not image or image.product_id != product_id:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Изображение не найдено")
@@ -138,6 +140,8 @@ async def delete_image(product_id: UUID, image_id: UUID) -> None:
     "/{image_id}/set-main", summary="Сделать изображение главным", dependencies=[Depends(get_current_admin)])
 async def set_main_image(product_id: UUID, image_id: UUID) -> ProductImageOut:
     async with UnitOfWork() as uow:
+        if not await uow.products.get_for_update(product_id):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Изображение не найдено")
         image = await uow.product_images.get_by_id(image_id)
         if not image or image.product_id != product_id:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Изображение не найдено")
@@ -159,7 +163,7 @@ async def set_main_image(product_id: UUID, image_id: UUID) -> ProductImageOut:
     "/reorder", summary="Изменить порядок изображений", dependencies=[Depends(get_current_admin)])
 async def reorder_images(product_id: UUID, body: ReorderRequest) -> list[ProductImageOut]:
     async with UnitOfWork() as uow:
-        product = await uow.products.get_by_id(product_id)
+        product = await uow.products.get_for_update(product_id)
         if not product:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Товар не найден")
 
@@ -175,3 +179,35 @@ async def reorder_images(product_id: UUID, body: ReorderRequest) -> list[Product
         )
         for img in images
     ]
+
+
+@router.patch(
+    "/{image_id}", summary="Изменить цвет изображения", dependencies=[Depends(get_current_admin)]
+)
+async def update_image_color(
+    product_id: UUID, image_id: UUID, body: ProductImageColorUpdate
+) -> ProductImageOut:
+    async with UnitOfWork() as uow:
+        if not await uow.products.get_for_update(product_id):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Изображение не найдено")
+        images = await uow.product_images.get_by_product(product_id)
+        image = next((item for item in images if item.id == image_id), None)
+        if image is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Изображение не найдено")
+
+        variant_color = body.variant_color or None
+        if image.variant_color != variant_color:
+            if image.is_main:
+                previous_group = [
+                    item for item in images if item.id != image.id and item.variant_color == image.variant_color
+                ]
+                if previous_group and not any(item.is_main for item in previous_group):
+                    previous_group[0].is_main = True
+            image.is_main = not any(item.is_main and item.variant_color == variant_color for item in images)
+            image.variant_color = variant_color
+            await uow.commit()
+
+    return ProductImageOut(
+        **{k: v for k, v in vars(image).items() if not k.startswith("_")},
+        url=static_service.build_url(image.file_path),
+    )

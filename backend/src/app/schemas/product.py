@@ -23,7 +23,7 @@ class ProductCreate(BaseModel):
     sku: Optional[str] = Field(None, max_length=100, examples=["APL-IP16P-256-BLK"])
     brand: Optional[str] = Field(None, max_length=100, examples=["Apple"])
     model: Optional[str] = Field(None, max_length=150, examples=["iPhone 16 Pro"])
-    color: Optional[str] = Field(None, max_length=50, examples=["Чёрный титан"])
+    color: Optional[str] = Field(None, max_length=255, examples=["Чёрный титан"])
     warranty_months: Optional[int] = Field(None, ge=0, le=120)
     condition: str = Field("new", pattern="^(new|used)$", description="Состояние: new или used")
     is_active: bool = Field(True)
@@ -78,7 +78,7 @@ class ProductUpdate(BaseModel):
     sku: Optional[str] = Field(None, max_length=100)
     brand: Optional[str] = Field(None, max_length=100)
     model: Optional[str] = Field(None, max_length=150)
-    color: Optional[str] = Field(None, max_length=50)
+    color: Optional[str] = Field(None, max_length=255)
     warranty_months: Optional[int] = Field(None, ge=0, le=120)
     condition: Optional[str] = Field(None, pattern="^(new|used)$", description="Состояние: new или used")
     is_active: Optional[bool] = None

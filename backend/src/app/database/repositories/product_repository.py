@@ -18,6 +18,11 @@ class ProductRepository(BaseRepository[Product]):
     def __init__(self, session: AsyncSession) -> None:
         super().__init__(Product, session)
 
+    async def get_for_update(self, product_id: UUID) -> Product | None:
+        return await self.session.scalar(
+            select(Product).where(Product.id == product_id).with_for_update(key_share=True)
+        )
+
     async def catalog_page(
         self, *, offset: int, limit: int, only_active: bool, category_id: UUID | None, brand: str | None,
         search: str | None, min_price: Decimal | None, max_price: Decimal | None, condition: str | None,

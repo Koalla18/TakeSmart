@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class ProductImageOut(BaseModel):
@@ -18,6 +18,10 @@ class ProductImageOut(BaseModel):
     variant_color: str | None = None
 
     model_config = {"from_attributes": True}
+
+
+class ProductImageColorUpdate(BaseModel):
+    variant_color: str | None = Field(max_length=255)
 
 
 class ReorderRequest(BaseModel):
