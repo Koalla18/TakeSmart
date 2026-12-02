@@ -128,7 +128,20 @@ def test_cash_price_confirmation_and_card_wording_in_context():
     assert asks_card("по картe сколько выйдет?")  # Latin e from a mixed keyboard.
     assert asks_card("41 748 на карте за А57, правильно?")
     assert not asks_card("у меня на карте осталось 41 748 ₽")
-    assert financing_reply("82 990 наличкой без кредита?", "Кредит — плюс 15% к стоимости.") == ""
+    assert financing_reply("82 990 наличкой без кредита?") == ""
+
+
+def test_card_amount_after_a_color_choice_and_model_with_bare_capacity():
+    ctx = ChatContext("iPhone 17 256 ГБ, Blue", None, None, [])
+    for wording in ("Синий iPhone 17 256 SIM + eSIM сколько наличными?", "Сколько стоит айфон 17 256 синий?"):
+        quote = price_request(ctx, wording)
+        assert quote and not quote.confirmation
+        assert quote.queries[0].model == "iPhone 17"
+    assert price_request(ctx, "iPhone 17 256 за 75 990 ₽, верно?").confirmation
+    for wording in ("Сколько с карты за синий?", "За синий в итоге сколько с карты?", "С карты сколько тогда?"):
+        assert price_request(ctx, wording).payment == "card"
+    assert not asks_card("Сколько с карты памяти можно перенести?")
+    assert not asks_card("Сколько наличными, не с карты?")
 
 
 def test_four_digit_offer_is_compared_to_the_actual_accessory_price():
@@ -161,3 +174,14 @@ def test_card_price_for_a_previously_chosen_mac_after_pickup_question():
     assert len(quote.queries) == 1
     assert quote.queries[0].model == "Mac mini M4"
     assert quote.queries[0].attributes["storage_gb"] == 512
+
+
+def test_current_financing_policy_applies_to_legacy_offers_and_monthly_followups():
+    from src.app.core.avito_quotes import check_financing_claims, financing_reply, monthly_payment_followup
+
+    assert financing_reply("можно кредит и рассрочку?") == "Кредит и рассрочка недоступны."
+    assert payment_only("Кредит можно? Сколько конкретно в месяц?")
+    assert payment_only("А есть рассрочка без процентов?")
+    assert check_financing_claims("Гарантия год. Кредит — плюс 15% к стоимости.") == "Гарантия год. Кредит недоступен."
+    assert monthly_payment_followup("А сколько в месяц?", [("bot", "Кредит недоступен.")])
+    assert not monthly_payment_followup("А сколько в месяц?", [("bot", "Кредит недоступен."), ("client", "доставка?"), ("bot", "По Москве курьером.")])

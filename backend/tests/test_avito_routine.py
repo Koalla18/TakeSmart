@@ -438,3 +438,48 @@ def test_exchange_memory_does_not_leak_after_replacement_or_withdrawal():
     history.append(("client", "сдавать не буду"))
     assert trade_in_phone(history, "батарея 97, стекло родное") is None
     assert not booking_needs_trade_quote("Оформляйте", history)
+
+
+def test_booking_time_after_a_split_reply_preserves_the_name_and_current_visit_day():
+    history = [
+        ("client", "Хотел забрать завтра"),
+        ("bot", "Для брони на завтра напишите имя и телефон."),
+        ("client", "Антон Иванов"),
+        ("bot", "Во сколько вас ожидать сегодня?"),
+        ("bot", "Телефон пришлите, как будет удобно — без номера бронь не оформлю."),
+    ]
+    answer = booking_details_reply("к 18 59, сегодня", history)
+    assert "сегодня к 18:59" in answer and "номер телефона" in answer
+    assert "ФИО" not in answer and "оформлена" not in answer
+    assert booking_details_reply("к 18 59", [*history, ("client", "Бронь отменяем"), ("bot", "Хорошо.")]) is None
+
+
+def test_delivery_payment_preserves_the_item_and_respects_the_local_cash_policy():
+    policies = ("ДОСТАВКА\nВ другие регионы — только СДЭК. Оплата переводом +3% к стоимости.\n"
+                "По Москве — до адреса. За доставку оплата сразу переводом, за устройство — курьеру наличными.")
+    text = "А за сами наушники сколько перевести при доставке?"
+    regional = shop_answers(text, policies, [("client", "Я в Казани")])
+    assert "перевести" in regional.remaining and "наушники" in regional.remaining
+    moscow = shop_answers(text, policies, [("client", "Я в Москве")])
+    assert "наличными" in moscow.remaining and "перевести" not in moscow.remaining
+    assert "курьеру наличными" in " ".join(moscow.facts)
+
+
+def test_shop_phone_only_comes_from_the_store_section():
+    policies = "МАГАЗИН\nТелефон +7 (999) 000-00-01.\nБРОНЬ\nПример для заказа +7 (999) 000-00-02."
+    question = "Номер телефона магазина подскажете?"
+    assert shop_answers(question, policies, []).facts == ("Телефон магазина — +7 (999) 000-00-01.",)
+    assert "000-00-02" not in " ".join(shop_answers(question, policies.split("БРОНЬ")[1], []).facts)
+
+
+def test_standalone_name_is_scoped_to_the_request_and_masked_in_model_history():
+    from src.app.core.avito_bot_engine import PiiMasker
+    from src.app.core.avito_routine import booking_history
+
+    history = [("bot", "Напишите имя и телефон для брони."), ("client", "Антон Иванов")]
+    answer = booking_details_reply("Антон Иванов", history[:1])
+    assert answer and "номер телефона" in answer and "ФИО" not in answer
+    masker = PiiMasker()
+    assert "Антон" not in masker.mask(booking_history(history)[-1][1])
+    assert booking_history([("bot", "Какой товар ищете?"), history[1]])[-1] == history[1]
+    assert booking_history([history[0], ("client", "Гугл Пиксель")])[-1] == ("client", "Гугл Пиксель")

@@ -11,7 +11,7 @@ from src.app.core.avito_catalog import ProductQuery
 
 # A group is one requested product. Multiple queries in a group are alternatives, never quantities.
 Groups = list[list[ProductQuery]]
-_BOTH = re.compile(r"\b(?:оба|обе|обоих|обеих|двоих|двои[хм]|пару|две позиции|две вещи|вс[её] (?:это |их )?(?:вместе|сразу|скопом)|за вс[её]|вс(?:ю|ей) (?:покупк\w*|корзин\w*)|общ(?:ая|ую) (?:цен\w*|стоимост\w*|сумм\w*)|сложи\w*|вместе|суммарно|в сумме)\b", re.I)
+_BOTH = re.compile(r"\b(?:оба|обе|обоих|обеих|двоих|двои[хм]|пару|две позиции|две вещи|вс[её] (?:это |их )?(?:вместе|сразу|скопом)|за вс[её]|вс(?:ю|ей) (?:покупк\w*|корзин\w*)|общ(?:ая|ую) (?:цен\w*|стоимост\w*|сумм\w*)|сложи\w*|вместе|суммарно|в сумме|за (?:оставшееся|оставшиеся (?:товары|позиции)|то что осталось))\b", re.I)
 _AMOUNT = re.compile(r"\b(?:сколько|скок\w*|поч[её]м|цен\w*|стоимост\w*|сумм\w*|итог\w*|выйдет|выходит|спишут|получится|обойд\w*|допла\w*|посчита\w*|отда\w*|ден[еь]г\w*|платить|налом|картой)\b", re.I)
 _DECLINE_TRADE = re.compile(r"\b(?:без (?:(?:его|её|их) зач[её]та|моего (?:телефона|айфона)|сдачи|обмена|зач[её]та|трейд[ -]?ин\w*|trade[ -]?in)|не сдаю|сдавать не буду)\b", re.I)
 _ADD = re.compile(r"\b(?:к (?:нему|ней|ним)|добав\w*|плюс|(?:и|а|хочу|беру) ещ[её]|заодно|вдобавок|в придачу)\b", re.I)
@@ -73,12 +73,19 @@ def offer_reference(ctx: ChatContext, text: str, palette: catalog.ImportColors) 
 
 def wants_total(text: str) -> bool:
     words = normalize(text)
-    return bool((_BOTH.search(words) and (_AMOUNT.search(words) or _payment_methods(words))) or re.search(
+    # A standalone final question can follow another instruction, e.g. removing one item.
+    final_question = any(re.fullmatch(
+        r"(?:(?:а|и|ну|тогда) )*(?:сколько (?:тогда )?(?:в итоге|по итогу|итого)|(?:в итоге|итого) сколько)"
+        r"(?: (?:выйдет|получится|будет|с меня|к оплате|наличными|налом|картой))*",
+        normalize(clause),
+    ) for clause in re.split(r"[,;.!?\n—]+", text))
+    return bool(final_question or (_BOTH.search(words) and (_AMOUNT.search(words) or _payment_methods(words))) or re.search(
         r"\b(?:итог (?:за|с) |доплат\w* за |(?:посчита\w*|сложи\w*) .{0,60}\bи\b)", words))
 
 
-def wants_exchange(text: str) -> bool:
+def wants_exchange(text: str, *, include_prior_offer: bool = False) -> bool:
     return not _DECLINE_TRADE.search(text) and bool(
+        include_prior_offer or
         quotes.asks_trade_in(text) or quotes.contextual_trade_in(text) or asks_balance_due(text) or
         re.search(r"\b(?:с (?:уч[её]том|моим)|за вычетом|доплач\w*|доплат\w*)\b", text, re.I))
 
@@ -134,6 +141,65 @@ def comparing_card(ctx: ChatContext, text: str) -> bool:
         return False
     previous = next((reply for author, reply in reversed(ctx.history) if author in {"staff", "bot"}), "")
     return any((m := quotes._SENT_PRICE.fullmatch(line.strip())) and m["card"] for line in previous.splitlines())
+
+
+def asks_color_price_difference(text: str) -> bool:
+    words = normalize(text)
+    fillers = {
+        "а", "и", "то", "есть", "так", "какая", "какой", "какую", "будет", "ли", "они", "между",
+        "этими", "двумя", "ними", "у", "них", "при", "в", "по", "на", "за", "сколько", "насколько",
+        "чем", "одного", "другого", "пожалуйста", "подскажите", "скажите", "все", "таки", "тогда",
+        "карте", "картой", "налом", "наличными",
+    }
+    return bool(re.search(r"\bцвет(?:а|ами|ов|ах|ам)\b", words)
+                and re.search(r"\b(?:разниц\w*|отлича\w*|дороже|дешевле)\b", words)
+                and re.search(r"\b(?:рубл\w*|цен\w*|стоимост\w*|дороже|дешевле|сколько)\b", words)
+                and all(w in fillers or re.fullmatch(r"(?:цвет|разниц|отлича|рубл|цен|стоимост|оплат)\w*|дороже|дешевле", w)
+                        for w in words.split()))
+
+
+async def color_price_difference(session, import_id, ctx: ChatContext, palette: catalog.ImportColors,
+                                 card_markup: Decimal | None) -> tuple[str, list]:
+    """Use the quoted titles for identity and the current import for both amounts."""
+    clarify = "Какие два цвета и какую комплектацию сравнить по цене?"
+    offers = []
+    for who, text in reversed(ctx.history):
+        if who not in {"bot", "staff"}:
+            continue
+        for line in text.splitlines():
+            if row := quotes._SENT_PRICE.fullmatch(line.strip()):
+                query = catalog.listing_query(row["title"], palette)
+                if not query or not query.brand or not query.model or not query.attributes.get("color"):
+                    return clarify, []
+                if query not in offers:
+                    offers.append(query)
+        if len(offers) >= 2:
+            break
+    if len(offers) != 2 or _key(offers[0]) != _key(offers[1]) or offers[0].brand != offers[1].brand:
+        return clarify, []
+    results, matches = [], []
+    for offer in offers:
+        result = await catalog.search(session, import_id, offer, limit=2, allow_other_models=False, palette=palette)
+        exact = [m for m in result.matches if m.relation == "exact"]
+        if result.status != "exact" or len(exact) != 1:
+            return "По текущему прайсу не удалось подтвердить однозначную цену для обоих цветов.", []
+        results.append(result)
+        matches.append(exact[0])
+    specs, colors, amounts = [], [], []
+    for match in matches:
+        item = match.item
+        attrs = dict(item.attributes.get("catalog_attributes", {}))
+        attrs.pop("few", None)
+        colors.append(attrs.pop("color", None))
+        specs.append((item.attributes.get("model_id"), attrs))
+        price = int(item.price)
+        amounts.append(quotes._card_total(price, card_markup) if card_markup is not None else price)
+    if specs[0] != specs[1] or not all(colors) or colors[0] == colors[1]:
+        return clarify, []
+    method = "картой" if card_markup is not None else "наличными"
+    difference = abs(amounts[0] - amounts[1])
+    label = f"Разница {method} — {format_price(difference)} ₽." if difference else f"Цена {method} одинаковая."
+    return f"{quotes.format_quote(results, card_markup)}\n\n{label}", results
 
 
 def descriptive_reference(text: str) -> bool:
@@ -210,7 +276,7 @@ def dump_groups(groups: Groups) -> list:
 def apply_removals(groups: Groups, text: str) -> Groups:
     """Apply an explicit change to the purchase, independently of a trade-in refusal."""
     kept = list(groups)
-    for clause in re.split(r"[,;.!?\n]+|\s+(?=(?:только|верну(?:ть|сь|ться)|оставля\w*)\b)",
+    for clause in re.split(r"[,;.!?\n]+|\s+а\s+|\s+(?=(?:только|верну(?:ть|сь|ться)|оставля\w*)\b)",
                            normalize_clauses(text), flags=re.I):
         words = normalize(clause)
         if _DECLINE_TRADE.search(words):
@@ -285,14 +351,20 @@ def advance(groups: Groups, pending: str, offered: Groups) -> Groups:
     active = apply_removals(groups, quotes.retail_part(pending))
     if not offered:
         return active
-    if not active or len(offered) > 1 and not _ADD.search(pending):
+    words = normalize(pending)
+    adding = bool(_ADD.search(words)) or (
+        words.startswith("и ") and re.search(r"\b(?:нужен|нужна|нужны|беру|возьму|хочу)\b", words)
+        and not re.search(r"\b(?:не|вместо|замен\w*)\b", words)
+        and all(_mentions(words, group) for group in offered)
+    )
+    if not active or len(offered) > 1 and not adding:
         return offered[:12]
     for group in offered:
         keys = {_key(q) for q in group}
         pos = next((i for i, prior in enumerate(active) if any(_key(q) in keys for q in prior)), None)
         if pos is not None:
             active[pos] = group
-        elif _ADD.search(pending) or _EXPLICIT_SWITCH.search(pending) and active != groups:
+        elif adding or _EXPLICIT_SWITCH.search(pending) and active != groups:
             active.append(group)
         elif len(offered) == 1:
             # A new unrelated standalone search starts a new selection.
@@ -335,10 +407,11 @@ def change_parts(text: str) -> list[str]:
 
 def wants_item_changes(text: str, selected: Groups | None = None) -> bool:
     kept = apply_removals(selected, text) if selected and _REMOVE.search(normalize(text)) else selected
-    return bool((kept != selected and (_DROP_ITEM.search(text) or any(_mentions(text, g) for g in kept)))
+    return bool((kept != selected and (_DROP_ITEM.search(text) or re.search(r"\bне (?:беру|буду брать)\b", text, re.I)
+                                       or any(_mentions(text, g) for g in kept)))
                 or re.search(r"\b(?:добавь|заменим на|погорячился|только .{1,35} оставь|"
                           r"только .{1,35} беру|без (?:(?:самой|самого|этих) )?(?:телефона|приставки|наушников|ноутбука)|"
-                          r"об[ае] цен\w*|поч[её]м кажд\w*|по ч[её]м кажд\w*)\b", text, re.I))
+                          r"об[ае] цен\w*|поч[её]м кажд\w*|по ч[её]м кажд\w*|сколько за кажд\w*)\b", text, re.I))
 
 
 def adjust_query(base: ProductQuery, text: str, palette: catalog.ImportColors) -> ProductQuery:
@@ -459,8 +532,7 @@ async def quote_total(session, import_id: int | None, groups: Groups, palette: c
                       methods: list[str] | None = None) -> tuple[str, list]:
     lines, results, missing = [], [], []
     amounts = []
-    rate = re.search(r"(?:плюс\s+|\+)\s*(\d+(?:[,.]\d+)?)\s*%", transfer_terms, re.I)
-    transfer_markup = Decimal(rate[1].replace(",", ".")) if rate else None
+    transfer_markup = quotes.transfer_markup(transfer_terms)
     if methods is not None:
         unclear = [g[0].model or "товар" for g, m in zip(groups, methods, strict=True)
                    if m not in {"картой", "наличными", "переводом"}]

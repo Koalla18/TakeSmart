@@ -2,15 +2,16 @@ import asyncio
 import os
 import sys
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.app.core.avito_bot_engine import CatalogItem, ChatContext
-from src.app.core.avito_catalog import Match, ProductQuery, SearchResult, import_colors, listing_query
-from src.app.core.avito_quotes import asked_title, console_drive_answer, names_another_item, price_request, refers_to_listing_family
+from src.app.core.avito_catalog import Match, ProductQuery, SearchResult, import_colors, listing_query, model_key, models_in_text
+from src.app.core.avito_quotes import asked_title, console_drive_answer, names_another_item, price_request, query_from_words, refers_to_listing_family
 
 
 PIXEL = "Google Pixel 11 Pro XL, 12/256 ГБ, SIM + eSIM"
@@ -105,6 +106,65 @@ def test_current_non_playstation_console_is_not_replaced_by_prior_sony_offer():
     ctx.quoted_subject = ProductQuery(category="console", brand="Microsoft", model="Xbox Series S").model_dump()
     quote = price_request(ctx, "Она с дисководом?", PALETTE)
     assert quote is None or all("PlayStation" not in q.model for q in quote.queries)
+
+
+@pytest.mark.parametrize(("first", "followup", "model", "attrs"), [
+    ("Блок Apple 20w", "А на 35 ватт что по цене?", "Блок Apple 35w", {}),
+    ("AirPods 4 ANC", "А без шумодава в какую цену?", "AirPods 4", {}),
+    ("AirPods 4", "А с шумоподавлением?", "AirPods 4 ANC", {}),
+    ("Apple Watch SE 3 40 2026 M/L, Midnight", "А на 44 Starlight?", "watch se 3 44", {"color": "starlight"}),
+    ("iPad Air 13 M4 2026 Wi-Fi 128 ГБ Blue", "а на 512 тот же цвет?",
+     "iPad Air 13 M4 2026 Wi-Fi", {"storage_gb": 512, "color": "blue"}),
+])
+def test_change_configuration_after_a_stored_quote(first, followup, model, attrs):
+    subject = listing_query(first).model_copy(update={"model_id": 47, "reference": "conversation"})
+    quote = price_request(ChatContext(quoted_subject=subject.model_dump()), followup)
+    query, = quote.queries
+    assert query.model == model and query.attributes == attrs
+    assert query.model_id == (47 if subject.model == model else None)
+
+
+@pytest.mark.parametrize("sim", ["физической сим и есим", "eSIM плюс обычная симка"])
+def test_requested_sim_combination(sim):
+    query, = price_request(ChatContext(), f"Сколько стоит iPhone 17 256 с {sim}?").queries
+    assert query.attributes == {"storage_gb": 256, "sim": "physical_esim"}
+
+
+@pytest.mark.parametrize(("model", "turn", "category", "attrs"), [
+    ("iPad Air 13 M4 Wi-Fi", "Ищу синий айпад Эйр 13 M4, вайфай, 128. Что за нал?", "tablet",
+     {"storage_gb": 128, "color": "синий"}),
+    ("Apple Watch SE 3 40 2026 M/L", "Apple Watch SE 3 40 мм Midnight, цена?", "watch", {"color": "midnight"}),
+    ("Mac mini M4", "Лучше возьму мак мини м4 16/512. Сколько за эту версию?", "computer", {"ram_gb": 16, "storage_gb": 512}),
+])
+def test_spoken_model_is_grounded_in_imported_names(model, turn, category, attrs):
+    names = ["iPad Air 13 M4 2026 LTE", "iPad Air 13 M4 2026 Wi-Fi", "iPad Air 13 M4 Wi-Fi"] if category == "tablet" else [model]
+    rows = [SimpleNamespace(id=i, brand_key="apple", category_key=category, name=name,
+                            key=model_key(name, "apple"), min_price=10000) for i, name in enumerate(names, 1)]
+    db = SimpleNamespace(execute=AsyncMock(return_value=Mock(all=lambda: rows)))
+    [subject] = asyncio.run(models_in_text(db, 1, turn))
+    assert subject.model == model
+    assert query_from_words(subject, turn).attributes == attrs
+
+
+def test_explicit_dyson_card_question_and_prior_mac_selection():
+    samsung = "Samsung Galaxy A57 5G 8/256 ГБ, Gray"
+    request = price_request(ChatContext(samsung), "А Dyson HS08 картой?")
+    assert request and request.payment == "card" and not request.queries
+    mac = "Mac mini M4 16/512 ГБ — 77 990 ₽ без trade-in"
+    ctx = ChatContext(samsung, history=[("bot", mac), ("client", "самовывоз где?"), ("bot", "На Барклая")])
+    request = price_request(ctx, "и сколько картой за выбранный мак мини? И память какая была?")
+    query, = request.queries
+    assert request.payment == "card" and request.contextual_product and query.model == "Mac mini M4"
+    assert query.attributes == {"ram_gb": 16, "storage_gb": 512}
+
+
+@pytest.mark.parametrize("turn", ["А обычный диск с игрой подойдёт?", "Могу в эту поставить свой диск с игрой?"])
+def test_disc_compatibility_question_stays_on_selected_console(turn):
+    quote = price_request(ChatContext(DIGITAL), turn)
+    query, = quote.queries
+    assert quote.contextual_product and query.model == DIGITAL
+    result = SearchResult(query, [Match(CatalogItem(DIGITAL, "console", 76990), "exact")], "exact")
+    assert console_drive_answer(turn, [result], "76 990 ₽").startswith("Нет")
 
 
 def test_customer_naming_products_in_an_unrelated_listing_uses_those_price_rows():

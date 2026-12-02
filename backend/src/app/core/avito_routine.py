@@ -312,6 +312,24 @@ def booking_consent(pending: str, history: list[tuple[str, str]]) -> bool:
     return False
 
 
+def booking_history(history: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Identify a standalone full name only when the previous staff turn requested it."""
+    labelled = []
+    asked_name = False
+    staff_turn = False
+    for author, text in history:
+        if author in ("bot", "staff"):
+            requests_name = bool(_RESERVE_QUESTION.search(text) and re.search(r"\b(?:имя|фио|фамилию)\b", text, re.I))
+            asked_name = requests_name or (staff_turn and asked_name)
+            staff_turn = True
+        elif author == "client":
+            if asked_name and re.fullmatch(r"[А-ЯЁ][а-яё-]+(?:[ \t]+[А-ЯЁ][а-яё-]+){1,2}", text.strip()) and not mentions_product(text):
+                text = f"ФИО: {text.strip()}"
+            staff_turn = False
+        labelled.append((author, text))
+    return labelled
+
+
 def booking_details_reply(pending: str, history: list[tuple[str, str]]) -> str | None:
     """Keep replies to a bot's booking-details request in that flow, not in free-form product search."""
     normalized = normalize(pending)
@@ -321,7 +339,13 @@ def booking_details_reply(pending: str, history: list[tuple[str, str]]) -> str |
         return None
 
     staff_messages = [message for author, message in history if author in ("bot", "staff")][-6:]
-    latest_staff_text = staff_messages[-1] if staff_messages else ""
+    latest_turn = []
+    for author, message in reversed(history):
+        if author in ("bot", "staff"):
+            latest_turn.append(message)
+        elif latest_turn:
+            break
+    latest_staff_text = "\n".join(reversed(latest_turn))
     if not (_RESERVE_QUESTION.search(latest_staff_text) or _BOOKING_TIME_QUESTION.search(latest_staff_text)):
         return None
     asked_contact = any(_RESERVE_QUESTION.search(message) for message in staff_messages)
@@ -334,17 +358,17 @@ def booking_details_reply(pending: str, history: list[tuple[str, str]]) -> str |
     clock = _BOOKING_TIME.search(pending)
     time_only_words = set(normalize(pending[:clock.start()] + " " + pending[clock.end():]).split()) if clock else set()
     has_time = bool(clock and time_only_words <= (_TIME_ONLY_BOOKING_WORDS | {"завтра", "послезавтра"}))
-    visit_day = next((day for day in ("послезавтра", "завтра", "сегодня")
-                      if re.search(rf"\b{day}\b", normalize(pending + " " + " ".join(staff_messages)))), "")
+    visit_day = next((day[0] for message in [pending, *reversed(staff_messages)]
+                      if (day := re.search(r"\b(?:сегодня|завтра|послезавтра)\b", normalize(message)))), "")
     visit_time = f"{visit_day} к {int(clock[1]):02d}:{clock[2] or '00'}" if has_time else ""
-    current_name, current_phone = customer_pickup_contacts([pending])
+    client_messages = [message for author, message in booking_history([*history, ("client", pending)]) if author == "client"]
+    current_name, current_phone = customer_pickup_contacts(client_messages[-1:])
     has_contact = bool(current_name or current_phone)
     correction = bool(re.search(r"\b(?:вы же|я же|уже отправил\w*|уже написал\w*)\b", normalized))
     if not (has_contact or has_time or correction):
         return None
 
-    client_messages = [text for author, text in history if author == "client"]
-    name, phone = customer_pickup_contacts([*client_messages, pending])
+    name, phone = customer_pickup_contacts(client_messages)
     missing = [label for label, value in (("ФИО", name), ("номер телефона", phone)) if not value]
     if missing:
         if has_time:
@@ -375,8 +399,8 @@ def timed_booking_prompt(pending: str, history: list[tuple[str, str]], hours: tu
             if hours[0] <= evening < hours[1]:
                 return f"Мы работаем с {hours[0]} до {hours[1]}. Вы имеете в виду {evening}?"
         return f"В {timestamp} магазин закрыт. Для самовывоза можно выбрать время с {hours[0]} до {hours[1]}."
-    messages = [text for author, text in history if author == "client"]
-    name, phone = customer_pickup_contacts([*messages, pending])
+    messages = [text for author, text in booking_history([*history, ("client", pending)]) if author == "client"]
+    name, phone = customer_pickup_contacts(messages)
     missing = [label for label, value in (("ФИО", name), ("номер телефона", phone)) if not value]
     if not missing:
         return None
@@ -458,13 +482,18 @@ def _purchase_before_shipping(part: str) -> str:
     match = _DELIVERY_REQUEST.search(part)
     if not match:
         return ""
-    before = re.sub(r"\b(?:по|в|до|со?|через)\s*$", "", part[:match.start()].strip(), flags=re.I).strip(" ,")
+    before = re.sub(r"\b(?:по|при|в|до|со?|через)\s*$", "", part[:match.start()].strip(), flags=re.I).strip(" ,")
+    if re.search(r"\b(?:перевести|переводом|переведу)\b", before, re.I) and re.search(r"\bза\s+", before, re.I):
+        return before
     return before if mentions_product(before) or refers_to_listing(before) else ""
 
 
 def shop_answers(pending: str, knowledge: str, history: list[tuple[str, str]]) -> ShopAnswers:
     """Answer independent service questions from the current shop policy."""
     sections = _policy_sections(knowledge)
+    shop_info = " ".join(sections.get("магазин", []))
+    warranty_info = [sentence for heading, lines in sections.items() if "гаранти" in heading
+                     for sentence in _statements(lines)]
     warranty = next((statement for heading, lines in sections.items() if "гаранти" in heading
                      for statement in _statements(lines) if _WARRANTY_TERMS.search(statement) and _TERM.search(statement)), "")
     delivery = [line for heading, lines in sections.items() if "достав" in heading for line in lines]
@@ -486,6 +515,18 @@ def shop_answers(pending: str, knowledge: str, history: list[tuple[str, str]]) -
     for part in parts:
         part = part.strip()
         if not part:
+            continue
+        if re.fullmatch(r"(?:а |и )?(?:(?:дайте|напишите|подскажите|можно|какой у вас) )?"
+                        r"(?:номер(?: телефона)?|телефон) (?:магазина|для связи)(?: подскажете| есть)?",
+                        normalize(part)):
+            phone = re.search(r"\b(?:телефон|тел\.)\s*[:—-]?\s*(\+?7[\s()\d-]{9,20}\d)", shop_info, re.I)
+            answers.append(f"Телефон магазина — {phone[1].strip()}." if phone else
+                           "У меня нет подтверждённого номера магазина. Можете написать нам здесь.")
+            continue
+        if _WARRANTY.search(part) and re.search(r"\b(?:кто принимает|принимает|куда обращаться|куда нести|в сервис)\b", part, re.I):
+            procedure = next((s for s in warranty_info if re.search(r"\b(?:обраща\w*|принос\w*|принима\w*)\b", s, re.I)), "")
+            answers.append(procedure.replace("покупатель обращается", "обращайтесь") if procedure else
+                           "Порядок обращения по гарантии нужно проверить по гарантийному талону.")
             continue
         if re.search(r"\b(?:ид[её]т\s+(?:с ним|с ней|в комплекте)|"
                      r"входит\s+в\s+комплект|(?:в|из)\s+комплект[ае])\b", part, re.I) and re.search(
@@ -567,6 +608,8 @@ def shop_answers(pending: str, knowledge: str, history: list[tuple[str, str]]) -
         if policy:
             answers.extend(_statements([policy]))
             if purchase:
+                if destination == "moscow" and re.search(r"за\s+(?:устройство|товар)[^.]*курьеру\s+наличными", policy, re.I):
+                    purchase = re.sub(r"\b(?:перевести|переводом|переведу)\b", "наличными", purchase, flags=re.I)
                 remaining.append(purchase)
             if re.search(r"\b(?:оба|обе|обоих|обеих|дв[ае]\s+товара)\b", part, re.I) and re.search(
                 r"\b(?:вместе|одн\w*\s+посылк\w*)\b", part, re.I

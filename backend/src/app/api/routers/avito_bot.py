@@ -199,13 +199,16 @@ async def llm_check() -> DecisionOut:
         return DecisionOut(action="handoff", text=None, source=None, rule_id=None, delay_seconds=0,
                            reason="Модель не настроена: проверьте ключ и обязательные поля")
     try:
-        text_ = await bot.llm_call(cfg, [
+        result = await bot.llm_call_result(cfg, [
             {"role": "system", "content": "Ты помощник магазина. Ответь одним коротким предложением по-русски."},
             {"role": "user", "content": "Поздоровайся с покупателем и спроси, чем помочь."},
         ])
     except llm_client.LlmError as exc:
         return DecisionOut(action="handoff", text=None, source=None, rule_id=None, delay_seconds=0, reason=str(exc)[:300])
-    return DecisionOut(action="reply", text=text_.strip()[:500], source="llm", rule_id=None, reason=None, delay_seconds=0)
+    text_ = result.text.strip()
+    if result.reported_model:
+        text_ = f"[{result.reported_model}] {text_}"
+    return DecisionOut(action="reply", text=text_[:500], source="llm", rule_id=None, reason=None, delay_seconds=0)
 
 
 # ── Правила ──────────────────────────────────────────────────────────────────

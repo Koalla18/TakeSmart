@@ -392,6 +392,76 @@ class CatalogIntegration(unittest.IsolatedAsyncioTestCase):
                 admin = await authenticate_admin(username, updated, session)
                 self.assertEqual(admin.hashed_password, current_hash)
 
+    async def test_maks_removes_only_console_and_keeps_trade_offer_for_total(self):
+        pixel = "Google Pixel 11 Pro XL 12/256 ГБ Obsidian"
+        cfg = AvitoBotConfig(enabled=False, price_list=(
+            pixel + " — 82 990 ₽\nPlayStation 5 Slim Disk CFI-2115A 1 ТБ — 78 990 ₽"))
+        await self.save(cfg)
+        history = []
+
+        async def turn(text):
+            reply = await preview_reply(PreviewInput(text=text, item_title=pixel, history=history))
+            self.assertEqual(reply.action, "reply", reply.reason)
+            self.assertIsNone(reply.order)
+            history.append({"author": "client", "text": text})
+            history.extend({"author": "bot", **message.model_dump()} for message in reply.messages)
+            return "\n".join(message.text for message in reply.messages)
+
+        both = await turn("Хочу чёрный Pixel 11 Pro XL 12/256 и ещё плойку с дисководом. Свой iPhone 14 могу сдать в зачёт?")
+        self.assertIn("82 990", both)
+        self.assertIn("78 990", both)
+        assessment = await turn("У моего 128 гигов, аккум 99%, стекло родное, без ремонтов. Сколько дадите?")
+        self.assertIn("до 15 000", assessment)
+        remaining = await turn("плойку не беру, сколько в итоге?")
+        self.assertIn("82 990", remaining)
+        self.assertIn("от 67 990", remaining)
+        self.assertIn("после осмотра", remaining)
+        self.assertNotIn("78 990", remaining)
+        cancelled = await turn("Свой айфон не сдаю, сколько в итоге?")
+        self.assertIn("82 990", cancelled)
+        self.assertNotIn("67 990", cancelled)
+        after = await turn("Итого сколько?")
+        self.assertIn("82 990", after)
+        self.assertNotIn("67 990", after)
+
+    async def test_spoken_models_and_configuration_price_changes(self):
+        price = """iPad Air 13 M4 2026 Wi-Fi 128 ГБ Blue — 86 990 ₽
+iPad Air 13 M4 Wi-Fi 128 ГБ Space Gray — 79 990 ₽
+iPad Air 13 M4 2026 LTE 128 ГБ Blue — 93 990 ₽
+iPad Air 13 M4 2026 Wi-Fi 512 ГБ Blue — 126 990 ₽
+Блок Apple 20w — 3 000 ₽
+Блок Apple 35w — 4 500 ₽
+AirPods 4 — 10 990 ₽
+AirPods 4 ANC — 12 990 ₽
+Apple Watch SE 3 40 2026 M/L Midnight — 23 990 ₽
+Apple Watch SE 3 44 2025 M/L Starlight — 25 990 ₽
+Dyson HS08 Ceramic Pink — 34 990 ₽
+Mac mini M4 16/512 ГБ — 77 990 ₽
+Mac mini M4 24/512 ГБ — 119 990 ₽
+PlayStation 5 Slim Disk CFI-2115A 1 ТБ — 78 990 ₽
+Samsung Galaxy A57 5G 8/256 ГБ Gray — 35 990 ₽"""
+        await self.save(AvitoBotConfig(enabled=True, price_list=price))
+        for turns in (
+            [("Ищу синий айпад Эйр 13 M4, вайфай, 128. Что за нал?", "86 990 ₽"),
+             ("а на 512 тот же цвет?", "126 990 ₽")],
+            [("Блок Apple 20w, цена?", "3 000 ₽"), ("А на 35 ватт что по цене?", "4 500 ₽")],
+            [("AirPods 4 ANC, цена?", "12 990 ₽"), ("А без шумодава в какую цену?", "10 990 ₽")],
+            [("Сколько стоит Apple Watch SE 3 40 мм Midnight?", "23 990 ₽"),
+             ("А на 44 Starlight?", "25 990 ₽")],
+            [("Сколько стоит серый Samsung Galaxy A57 8/256?", "35 990 ₽"), ("А Dyson HS08 картой?", "40 588 ₽")],
+            [("По чём эта плойка с дисководом?", "78 990 ₽"),
+             ("Могу в эту поставить свой диск с игрой?", "Да, это версия с дисководом.")],
+            [("Лучше возьму мак мини м4 16/512. Сколько за эту версию?", "77 990 ₽"),
+             ("и сколько картой за выбранный мак мини? И память какая была?", "90 468 ₽")],
+        ):
+            history = []
+            for question, expected in turns:
+                result = await preview_reply(PreviewInput(text=question, history=history, item_title=SAMSUNG))
+                answer = result.messages[0].text
+                self.assertIn(expected, answer, question)
+                self.assertTrue(result.search and result.search[0]["status"] == "exact", question)
+                history.extend([{"author": "client", "text": question}, {"author": "bot", "text": answer}])
+
     async def test_quote_ipad_dyson_followup_card_and_trade_in(self):
         listing = 'iPad Air (M4, 2026) 13" Wi-Fi 128 гб, «Blue»'
         price = """iPad Air 13 M4 2026 Wi-Fi 128 ГБ Blue — 86 990 ₽
@@ -510,7 +580,7 @@ Google Pixel 11 Pro XL 12/256 ГБ Obsidian — 82 990 ₽
             self.assertEqual(len(first.messages), 1)
             answer = first.messages[0]
             for expected in ("Илья", "75 990 ₽", "88 148 ₽", "SIM + eSIM вместо только eSIM",
-                             "Кредит — плюс 15% к стоимости.", "устройства, которое хотите сдать"):
+                             "Кредит недоступен.", "устройства, которое хотите сдать"):
                 self.assertIn(expected, answer.text)
             for wrong in ("65 990", "70 000", "90 000", "16%", "Рассрочки нет"):
                 self.assertNotIn(wrong, answer.text)
@@ -557,7 +627,7 @@ Google Pixel 11 Pro XL 12/256 ГБ Obsidian — 82 990 ₽
             self.assertNotIn("напишите модель", repeated_trade.messages[0].text)
             await self.save(cfg.model_copy(update={"knowledge": ""}))
             missing_policy = await preview_reply(PreviewInput(text=pending, item_title=title))
-            self.assertIn("По кредиту у меня пока нет подтверждённых условий", missing_policy.messages[0].text)
+            self.assertIn("Кредит недоступен.", missing_policy.messages[0].text)
             self.assertNotIn("15%", missing_policy.messages[0].text)
 
         await self.save(cfg)
@@ -570,8 +640,8 @@ Google Pixel 11 Pro XL 12/256 ГБ Obsidian — 82 990 ₽
         self.assertEqual(model.call_args.args[1][-1]["content"], "И какая гарантия?")
         final = mixed.messages[0].text
         self.assertIn("Гарантия магазина 12 месяцев.", final)
-        self.assertIn("Кредит — плюс 15% к стоимости.", final)
-        self.assertNotIn("Кредит недоступен", final)
+        self.assertEqual(final.count("Кредит недоступен."), 1)
+        self.assertNotIn("15%", final)
         self.assertNotIn("предварительную вилку", final)
         self.assertEqual(final.casefold().count("напишите"), 1)
 

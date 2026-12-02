@@ -80,6 +80,7 @@ class LlmResult:
     text: str
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    reported_model: str | None = None
 
 
 async def complete(cfg: LlmSettings, messages: list[dict[str, str]], max_tokens: int = 500) -> LlmResult:
@@ -116,5 +117,7 @@ async def complete(cfg: LlmSettings, messages: list[dict[str, str]], max_tokens:
     except (ValueError, KeyError, IndexError, TypeError) as exc:
         raise LlmError("Непонятный ответ модели") from exc
     usage = data.get("usage") or {}
+    model = data.get("model")
+    reported_model = model.strip()[:160] if isinstance(model, str) and model.isprintable() else None
     return LlmResult(text, int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0),
-                     int(usage.get("completion_tokens") or usage.get("output_tokens") or 0))
+                     int(usage.get("completion_tokens") or usage.get("output_tokens") or 0), reported_model)

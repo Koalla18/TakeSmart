@@ -19,6 +19,7 @@ def test_quote_of_one_item_does_not_clear_other_selection():
     assert active == groups
     assert basket.apply_removals(active, "только на цену посмотрю, приставку не убирай") == groups
     assert basket.apply_removals(active, "без самой приставки вернуть пиксель") == [[PIXEL]]
+    assert basket.apply_removals(active, "плойку в итоге не беру а телефон за сколько") == [[PIXEL]]
     assert basket.apply_removals(active, "плойка без дисковода?") == groups
     assert basket.apply_removals(active, "телефон без обмена") == groups
     assert basket.apply_removals(active, "только картой за Pixel") == groups
@@ -55,6 +56,95 @@ def test_split_total_never_moves_to_a_different_model():
 
 
 class BasketQuoteTests(IsolatedAsyncioTestCase):
+    async def test_live_basket_item_prices_then_add_total_and_remove(self):
+        prices = {PIXEL.model: 82990, PS.model: 78990}
+
+        async def named(session, revision, text):
+            words = catalog.product_words(text).split()
+            return [q for name, q in (("pixel", PIXEL), ("playstation", PS)) if name in words]
+
+        async def lookup(session, revision, q, **kwargs):
+            product = next(p for p in (PIXEL, PS) if p.model == q.model)
+            item = CatalogItem(q.model, product.category, prices[q.model], stock=1, key=q.model,
+                               attributes={"catalog_model": q.model, "catalog_attributes": product.attributes})
+            return catalog.SearchResult(q, [catalog.Match(item, "exact")], "exact", revision)
+
+        ctx = ChatContext()
+
+        async def turn(text):
+            decision, _ = await bot.plan_chat_reply(None, AvitoBotConfig(), ctx, text, {}, greet=False)
+            self.assertEqual(decision.action, "reply")
+            self.assertIsNone(decision.order)
+            ctx.history.extend([("client", text), ("bot", decision.text)])
+            ctx.quoted_subject = decision.quoted_subject
+            return decision.text
+
+        with patch.object(catalog, "active_import", new=AsyncMock(return_value=7)), \
+                patch.object(catalog, "exact_variant_title", new=AsyncMock(return_value=None)), \
+                patch.object(catalog, "models_in_text", new=named), patch.object(catalog, "search", new=lookup), \
+                patch.object(bot, "active_rules", new=AsyncMock(return_value=[])):
+            each = await turn("Здрасьте. Беру чёрный Pixel 11 Pro XL 12/256 и PS5 Slim с дисководом. Сколько за каждый?")
+            self.assertIn("82 990 ₽", each)
+            self.assertIn("78 990 ₽", each)
+            self.assertNotIn("Итого", each)
+            ctx = ChatContext()
+            self.assertIn("82 990 ₽", await turn("Сколько стоит Pixel 11 Pro XL 12/256 Obsidian?"))
+            second = await turn("И плейстшен нужна с дисками, сколько она отдельно?")
+            self.assertIn("78 990 ₽", second)
+            self.assertNotIn("82 990", second)
+            self.assertIn("161 980 ₽", await turn("Две позиции вместе, без трейдина и за нал сколько?"))
+            phone = await turn("Плойку в итоге не беру, а телефон за сколько?")
+            self.assertIn("82 990 ₽", phone)
+            self.assertNotIn("PlayStation", phone)
+            self.assertEqual([g[0]["model"] for g in ctx.quoted_subject["basket"]], [PIXEL.model])
+            self.assertIn("78 990 ₽", await turn("И плейстшен нужна с дисками"))
+            self.assertIn("82 990 ₽", await turn("Плойку в итоге не беру"))
+            remaining = await turn("Итого за оставшееся наличкой?")
+            self.assertIn("Итого наличными без обмена — 82 990 ₽", remaining)
+            self.assertNotIn("78 990 ₽", remaining)
+
+    async def test_color_difference_checks_current_prices_and_matching_configuration(self):
+        ctx = ChatContext(history=[
+            ("bot", "MacBook Pro 14 M5 24/1 ТБ, Silver — 210 000 ₽ без trade-in"),
+            ("client", "А чёрный?"),
+            ("bot", "MacBook Pro 14 M5 24/1 ТБ, Black — 190 000 ₽ без trade-in"),
+        ])
+        question = "То есть между цветами есть разница? Какая в рублях?"
+        available = {"black": 194990, "silver": 209990}
+        specs = {"storage_gb": 1024, "ram_gb": 24}
+        variants = {"black": [specs], "silver": [specs]}
+
+        async def lookup(session, revision, q, **kwargs):
+            color = q.attributes["color"]
+            self.assertFalse(kwargs["allow_other_models"])
+            self.assertEqual(q.attributes, {**specs, "color": color})
+            if color not in available:
+                return catalog.SearchResult(q, [], "unavailable", revision)
+            matches = [catalog.Match(CatalogItem(
+                q.model, q.category, available[color], stock=1, key=f"{color}-{i}",
+                attributes={"catalog_model": q.model, "model_id": 3, "color": color,
+                            "catalog_attributes": {**attrs, "color": color}}), "exact")
+                for i, attrs in enumerate(variants[color])]
+            return catalog.SearchResult(q, matches, "exact", revision)
+
+        with patch.object(catalog, "active_import", new=AsyncMock(return_value=7)), patch.object(catalog, "search", new=lookup):
+            decision, _ = await bot.plan_chat_reply(None, AvitoBotConfig(), ctx, question, {}, greet=False)
+            self.assertIn("Разница наличными — 15 000 ₽", decision.text)
+            self.assertIn("194 990 ₽", decision.text)
+            self.assertIn("209 990 ₽", decision.text)
+            card, _ = await bot.plan_chat_reply(None, AvitoBotConfig(), ctx,
+                                                "Какая разница в цене между цветами при оплате картой?", {}, greet=False)
+            self.assertIn("Разница картой — 17 400 ₽", card.text)
+            variants["silver"] = [{**specs, "region": "jp"}]
+            different, _ = await bot.plan_chat_reply(None, AvitoBotConfig(), ctx, question, {}, greet=False)
+            self.assertNotIn("₽", different.text)
+            variants["silver"].append(specs)
+            ambiguous, _ = await bot.plan_chat_reply(None, AvitoBotConfig(), ctx, question, {}, greet=False)
+            self.assertNotIn("₽", ambiguous.text)
+            available.pop("black")
+            missing, _ = await bot.plan_chat_reply(None, AvitoBotConfig(), ctx, question, {}, greet=False)
+            self.assertNotIn("₽", missing.text)
+
     async def test_subtotals_use_each_current_row_and_round_before_adding(self):
         # Reimport between turns: callers must not reuse a cached (or advertised) unit price.
         prices = {PIXEL.model: 82990, PS.model: 78990}
