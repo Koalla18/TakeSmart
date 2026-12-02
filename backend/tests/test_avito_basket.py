@@ -2,7 +2,7 @@ from decimal import Decimal
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, patch
 
-from src.app.core import avito_basket as basket, avito_bot_service as bot, avito_catalog as catalog
+from src.app.core import avito_basket as basket, avito_bot_service as bot, avito_catalog as catalog, avito_quotes as quotes
 from src.app.core.avito_bot_engine import CatalogItem, ChatContext, PiiMasker
 from src.app.schemas.avito_bot import AvitoBotConfig
 
@@ -100,8 +100,28 @@ class BasketQuoteTests(IsolatedAsyncioTestCase):
             self.assertIn("78 990 ₽", await turn("И плейстшен нужна с дисками"))
             self.assertIn("82 990 ₽", await turn("Плойку в итоге не беру"))
             remaining = await turn("Итого за оставшееся наличкой?")
-            self.assertIn("Итого наличными без обмена — 82 990 ₽", remaining)
+            self.assertEqual(remaining.count("82 990 ₽"), 1)
+            self.assertIn("наличными", remaining)
             self.assertNotIn("78 990 ₽", remaining)
+
+    async def test_single_remaining_item_quotes_each_payment_once_and_keeps_searchable_title(self):
+        for model, category in (("PlayStation 5 Slim", "console"), ("iPad Air", "tablet"), ("Dyson HS08", "haircare")):
+            with self.subTest(model=model):
+                query = catalog.ProductQuery(model=model, category=category)
+                item = CatalogItem(model, category, 50000, stock=1)
+                result = catalog.SearchResult(query, [catalog.Match(item, "exact")], "exact", 7)
+                with patch.object(catalog, "search", new=AsyncMock(return_value=result)):
+                    reply, _ = await basket.quote_total(
+                        None, 7, [[query]], catalog.import_colors(""), Decimal("16"), 15000,
+                        include_cash=True, transfer_terms="Переводом +3%.", trade_device="iPhone 14",
+                        remaining_item=True,
+                    )
+                self.assertTrue(reply.startswith(f"Остаётся {model} — "))
+                for amount in ("50 000", "58 000", "51 500", "35 000", "43 000", "36 500"):
+                    self.assertEqual(reply.count(f"{amount} ₽"), 1)
+                offered = quotes._SENT_PRICE.fullmatch(reply.splitlines()[0])
+                self.assertEqual(offered["title"], model)
+                self.assertEqual(offered["card"].strip(), "58 000")
 
     async def test_color_difference_checks_current_prices_and_matching_configuration(self):
         ctx = ChatContext(history=[

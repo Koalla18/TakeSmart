@@ -278,7 +278,7 @@ _RAM_AND_STORAGE = re.compile(
     r"(?=(?:\d+\s*(?:[гт]б|[gt]b)|128|256|512|1024|2048|4096)\b)", re.I,
 )
 _SENT_PRICE = re.compile(
-    r"^(?P<title>.+?)\s+—\s+(?P<retail>\d[\d\s]*)\s*₽(?:\s+без trade-in)?"
+    r"^(?:Остаётся )?(?P<title>.+?)\s+—\s+(?P<retail>\d[\d\s]*)\s*₽(?:\s+(?:без trade-in|наличными))?"
     r"(?:\s+\((?:картой — (?P<card>[\d\s]+)|переводом — (?P<transfer>[\d\s]+))₽\))?\.?\s*$"
 )
 _BUYER_VOICE = re.compile(
@@ -1495,7 +1495,8 @@ def _card_total(price: int, markup: Decimal) -> int:
     return int((Decimal(price) * (1 + markup / 100)).quantize(Decimal(1), rounding=ROUND_HALF_UP))
 
 
-def _line(match: Match, card_markup: Decimal | None = None, *, payment_method: str = "картой") -> str:
+def _line(match: Match, card_markup: Decimal | None = None, *, payment_method: str = "картой",
+          cash_label: str = "без trade-in") -> str:
     item = match.item
     name = item.name
     color = item.attributes.get("color")
@@ -1520,7 +1521,7 @@ def _line(match: Match, card_markup: Decimal | None = None, *, payment_method: s
             details.append(official)
     details.extend(item.attributes[key] for key in ("country", "sim") if item.attributes.get(key))
     title = ", ".join([name, *details])
-    line = f"{title} — {format_price(int(item.price))} ₽ без trade-in"
+    line = f"{title} — {format_price(int(item.price))} ₽ {cash_label}"
     if card_markup is not None:
         card_total = _card_total(int(item.price), card_markup)
         line += f" ({payment_method} — {format_price(card_total)} ₽)"

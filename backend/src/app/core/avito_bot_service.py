@@ -1080,6 +1080,7 @@ async def decide(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatContext, p
     ):
         import_id = await avito_catalog.active_import(session, cfg.price_list)
         groups = avito_basket.apply_removals(active, retail)
+        removed_item = len(groups) < len(active)
         target = avito_basket.named_balance_target(retail, groups, palette) if balance_requested else ""
         target_scope = None
         if target:
@@ -1120,7 +1121,8 @@ async def decide(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatContext, p
             summary, results = await avito_basket.quote_total(
                 session, import_id, scope, palette, cfg.card_markup_percent if methods or avito_quotes.asks_card(topic_text) else None,
                 credit, include_sum=total_requested, include_cash=avito_quotes.asks_cash(topic_text),
-                transfer_terms=transfer_terms, trade_device=device_label, methods=methods)
+                transfer_terms=transfer_terms, trade_device=device_label, methods=methods,
+                remaining_item=removed_item and scope == groups and not avito_basket.hypothetical_removal(retail))
             if (exchange or wants_trade_in and not total_requested) and (not credit or not results or
                     not all(r.status == "exact" for r in results)):
                 summary += "\n\n" + trade_terms()

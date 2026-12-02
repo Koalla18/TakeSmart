@@ -529,9 +529,10 @@ def previous_split_payment(groups: Groups, history: list[tuple[str, str]]) -> li
 async def quote_total(session, import_id: int | None, groups: Groups, palette: catalog.ImportColors,
                       card_markup: Decimal | None, credit: int | None, *, include_sum: bool = True,
                       include_cash: bool = False, transfer_terms: str = "", trade_device: str = "",
-                      methods: list[str] | None = None) -> tuple[str, list]:
+                      methods: list[str] | None = None, remaining_item: bool = False) -> tuple[str, list]:
     lines, results, missing = [], [], []
     amounts = []
+    single = len(groups) == 1
     transfer_markup = quotes.transfer_markup(transfer_terms)
     if methods is not None:
         unclear = [g[0].model or "товар" for g, m in zip(groups, methods, strict=True)
@@ -562,7 +563,11 @@ async def quote_total(session, import_id: int | None, groups: Groups, palette: c
             continue
         price = prices.pop()
         amounts.append(quotes._card_total(price, markup) if methods and markup is not None else price)
-        lines.append(quotes._line(matches[0], markup, payment_method=method))
+        if single and (include_sum or remaining_item):
+            line = quotes._line(matches[0], markup, payment_method=method, cash_label="наличными")
+            lines.append(("Остаётся " if remaining_item else "") + line + ".")
+        else:
+            lines.append(quotes._line(matches[0], markup, payment_method=method))
     if missing:
         return "\n\n".join([*lines, *missing]), results
     subtotals = {}
@@ -575,11 +580,16 @@ async def quote_total(session, import_id: int | None, groups: Groups, palette: c
     if not methods and transfer_markup is not None:
         subtotals["переводом"] = sum(quotes._card_total(p, transfer_markup) for p in amounts)
     for method, subtotal in subtotals.items():
-        if include_sum:
+        # The item line already quotes cash and, when requested, its card price.
+        if include_sum and (not single or method == "переводом"):
             lines.append(f"Итого {method} без обмена — {format_price(subtotal)} ₽.")
     if credit is not None:
-        device = f" за ваш {trade_device}" if trade_device else ""
-        lines.append(f"По трейд-ину{device} можем предварительно зачесть до {format_price(credit)} ₽.")
         differences = [f"{method} — от {format_price(max(0, subtotal - credit))} ₽" for method, subtotal in subtotals.items()]
-        lines.append("С учётом обмена доплата " + ", ".join(differences) + ". Точная сумма — после осмотра.")
+        if single and remaining_item and trade_device:
+            lines.append(f"При обмене вашего {trade_device} доплата " + ", ".join(differences)
+                         + ". Точную сумму подтвердим после осмотра.")
+        else:
+            device = f" за ваш {trade_device}" if trade_device else ""
+            lines.append(f"По трейд-ину{device} можем предварительно зачесть до {format_price(credit)} ₽.")
+            lines.append("С учётом обмена доплата " + ", ".join(differences) + ". Точная сумма — после осмотра.")
     return "\n".join(lines), results
