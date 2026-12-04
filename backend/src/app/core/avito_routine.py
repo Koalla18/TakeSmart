@@ -130,6 +130,14 @@ _MOSCOW_POLICY = re.compile(r"^(?:по москве|доставка по мос
 _SELF_PICKUP_POLICY = re.compile(r"^самовывоз\b", re.I)
 _ACTION_TEXT = re.compile(r"^(?:попроси|рассчитай|скажи|уточни|назови|пришли|передай|сообщи)\b", re.I)
 _ACKNOWLEDGEMENT = re.compile(r"(?:ну |ага )?(?:ок|оке[йи]|понял[аи]?|ясно|принято|понятно)")
+_PURCHASE_PAUSE = re.compile(
+    r"(?:(?:я|мы|мне|нам) )?(?:"
+    r"(?:(?:пока|еще|просто) ){0,3}(?:смотр(?:ю|им)|присматрива(?:юсь|емся)|выбира(?:ю|ем)|подума(?:ю|ем))|"
+    r"(?:(?:надо|нужно|хочу|хотим) )?(?:еще )?(?:с [а-я-]+ )?посовет(?:оваться|уюсь|уемся)(?: с [а-я-]+)?|"
+    r"(?:я |мы )?(?:напишу|напишем|вернусь|вернемся) (?:позже|потом)|"
+    r"пока (?:ничего )?не (?:бронируйте|откладывайте|оформляйте))"
+)
+_PAUSE_COURTESY = re.compile(r"спасибо(?: вам| большое| что (?:разобрались|объяснили|ответили))?|понял[аи]?|хорошо")
 
 
 def unverified_prize_reply(pending: str, history: list[tuple[str, str]]) -> str | None:
@@ -170,6 +178,16 @@ def social_reply(text: str) -> str | None:
     if _HELLO.fullmatch(normalized):
         return "Чем могу помочь с покупкой?"
     return None
+
+
+def pauses_purchase(text: str) -> bool:
+    """Recognize a pause only when there is no new request in the same turn."""
+    if "?" in text:
+        return False
+    text = re.sub(r"(\bспасибо(?: вам)?),\s*(?=что\s)", r"\1 ", text, flags=re.I)
+    clauses = [part for raw in re.split(r"[.!…,;\n]+|\s+[—–-]\s+|\s+и\s+", text)
+               if (part := normalize(raw)) and not _PAUSE_COURTESY.fullmatch(part)]
+    return bool(clauses) and all(_PURCHASE_PAUSE.fullmatch(part) for part in clauses)
 
 
 def asks_store_visit(text: str) -> bool:

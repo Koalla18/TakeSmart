@@ -81,6 +81,24 @@ class DialogueFlow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.source, "catalog")
         self.assertIn("73 250", result.messages[0].text)
 
+    async def test_conversational_fallback_acknowledges_a_purchase_pause(self):
+        rules = dict.fromkeys(("grounded", "complete", "actions_safe", "contextual"), True)
+        async def model(cfg, messages):
+            prompt = messages[0]["content"]
+            if prompt == avito_dialogue._WRITER:
+                return json.dumps({"reply": "По этому вопросу у меня пока нет подтверждённых данных."})
+            if prompt == avito_dialogue._VERIFIER:
+                return json.dumps({**rules, "contextual": False})
+            return json.dumps({"queries": [], "goals": ["Покупатель пока думает"]})
+        with patch.object(bot, "llm_call", new=model):
+            result = await preview(Preview(
+                item_title=LISTING, history=[{"author": "bot", "text": VISIBLE}],
+                text="Спасибо, что разобрались. Мне надо с мужем посоветоваться, я пока просто смотрю."))
+        self.assertEqual(result.action, "reply")
+        self.assertEqual(len(result.messages), 1)
+        self.assertIn("без спешки", result.messages[0].text)
+        self.assertIsNone(result.order)
+
     async def test_no_customer_writer_for_handoff(self):
         events, mock = self.provider(iter(()))
         with mock:

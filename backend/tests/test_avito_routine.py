@@ -12,8 +12,27 @@ from src.app.core.avito_quotes import (
 )
 from src.app.core.avito_routine import (
     asks_for_staff, asks_store_visit, booking_consent, booking_details_reply, clarification_for, requires_staff, shop_answers, social_reply,
-    timed_booking_prompt, unverified_prize_reply,
+    pauses_purchase, timed_booking_prompt, unverified_prize_reply,
 )
+
+
+@pytest.mark.parametrize("message", [
+    "Спасибо, что разобрались. Мне надо с мужем посоветоваться, я пока просто смотрю.",
+    "Я ещё посоветуюсь с женой и напишу позже.",
+    "Пока не оформляйте. Я подумаю.",
+])
+def test_recognizes_purchase_pause(message):
+    assert pauses_purchase(message)
+
+
+@pytest.mark.parametrize("message", [
+    "Я пока просто смотрю, а сколько картой?",
+    "Я подумаю, но пришлите адрес",
+    "Спасибо. Я ещё посоветуюсь с женой и уточните про кредит.",
+])
+def test_purchase_pause_does_not_hide_another_request(message):
+    assert not pauses_purchase(message)
+
 
 KNOWLEDGE = """ОПЛАТА
 Переводом — плюс 3% к цене.

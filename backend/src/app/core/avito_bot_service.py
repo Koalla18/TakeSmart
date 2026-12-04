@@ -51,7 +51,8 @@ from src.app.core.integration_secrets import open_sealed, seal
 from src.app.core.avito_routine import (
     booking_details_reply, booking_history, timed_booking_prompt, without_empty_questions,
     asks_for_staff, booking_consent, booking_question_reply, clarification_for, contains_payment_secret, customer_phones, customer_pickup_contacts,
-    asks_store_visit, declines_booking, incomplete_delivery_address_reply, is_acknowledgement, requires_staff, shop_answers, social_reply, unverified_prize_reply,
+    asks_store_visit, declines_booking, incomplete_delivery_address_reply, is_acknowledgement, pauses_purchase,
+    requires_staff, shop_answers, social_reply, unverified_prize_reply,
 )
 from src.app.core.logger import get_logger
 from src.app.core.push_service import send_order_push, send_push_to_all
@@ -1157,6 +1158,8 @@ async def _decide(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatContext, 
         return Decision("reply", "Хорошо, продолжим здесь.", "rule")
     if social := social_reply(pending_text):
         return Decision("reply", social, "rule")
+    if pauses_purchase(pending_text):
+        return Decision("reply", "Конечно, без спешки. Если появятся вопросы, я на связи.", "rule")
     if is_acknowledgement(pending_text) and not is_first_reply(ctx):
         return Decision("silent", reason="Покупатель подтвердил, что прочитал ответ")
     if is_closing_message(pending_text.splitlines()[-1] if pending_text else "") and len(pending_text.splitlines()) == 1:
