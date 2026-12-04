@@ -23,6 +23,26 @@ PRICE = f"{BLACK} — 82 990 ₽\n{DISK} 1 ТБ — 78 990 ₽\n{DIGITAL} 825 Г
 PALETTE = import_colors(PRICE)
 
 
+def test_quoted_sku_shared_by_requested_colors_does_not_hide_an_unavailable_finish():
+    from src.app.core.avito_quotes import format_quote
+
+    light = ProductQuery(model="Samsung Galaxy S26", attributes={"color": "sky blue"})
+    item = CatalogItem("Samsung Galaxy S26 Sky Blue", "smartphone", 60000, key="sky",
+                       attributes={"color": "sky blue"})
+    exact = SearchResult(light, [Match(item, "exact")], "exact")
+    dark = light.model_copy(update={"attributes": {"color": "blue"}})
+    change = {"color": {"requested": "blue", "found": "sky blue"}}
+    alternative = SearchResult(dark, [Match(item, "same_model", change)], "same_model")
+    for ordered in ([exact, alternative], [alternative, exact]):
+        text = format_quote(ordered)
+        assert text.count("60 000 ₽") == 1
+        assert "В цвете «синий»" in text and "Могу предложить цвет «небесно-голубой»." in text
+    missing = Match(CatalogItem("Samsung Galaxy S26", "smartphone", 59000), "same_model",
+                    {"color": {"requested": "blue", "found": None}})
+    text = format_quote([SearchResult(dark, [missing], "same_model")])
+    assert "Цвет этого варианта не указан" in text and "59 000 ₽" in text
+
+
 def mixed_context():
     return ChatContext(PIXEL, history=[
         ("bot", f"{BLACK} — 82 990 ₽ без trade-in\n{DISK} 1 ТБ — 78 990 ₽ без trade-in"),
@@ -191,7 +211,7 @@ def test_customer_naming_products_in_an_unrelated_listing_uses_those_price_rows(
         try:
             async with AsyncSessionFactory.begin() as db:
                 await bot.save_config(db, AvitoBotConfig(enabled=True, price_list="\n".join(rows),
-                                                        llm_provider="deepseek", llm_api_key="local-unit-test"))
+                                                        dialogue_engine="classic", llm_provider="deepseek", llm_api_key="local-unit-test"))
             for question, index in [
                 ("не, давай вообще Mac mini M4 на 16/512, за сколько выйдет?", 1),
                 ("а аймак M4 на 256 синий есть?", 2),

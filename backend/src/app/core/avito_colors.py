@@ -58,6 +58,21 @@ _LABELS = {_normalize(name): (name, label) for name, label in COLORS.values()}
 # Official keys are also accepted when the supplier used an abbreviation such as «A.IcyBlue».
 COLORS.update(_LABELS)
 
+# Common ways buyers pronounce the supplier's finish names. Keep these exact
+# aliases separate from nearby colours: Glacier is not an alias for Blue.
+_SPOKEN = {
+    "бургунди": "burgundy", "бургунды": "burgundy", "бордо": "burgundy",
+    "глейшер": "glacier", "глэйшер": "glacier", "глейсер": "glacier",
+    "обсидиан": "obsidian", "старлайт": "starlight", "миднайт": "midnight",
+    "скай блю": "sky blue", "айси блю": "icy blue", "дип блю": "deep blue",
+    "мист блю": "mist blue", "нейви": "navy", "фрост": "frost",
+    "спейс грей": "space gray", "спейс грэй": "space gray",
+    "спейс блэк": "space black", "спейс блек": "space black",
+    "джет блэк": "jet black", "сильвер": "silver", "силвер": "silver",
+    "блю": "blue", "блэк": "black", "вайт": "white", "голд": "gold",
+}
+COLORS.update({alias: _LABELS[key] for alias, key in _SPOKEN.items()})
+
 
 def _build_vocabulary() -> dict[str, set[str]]:
     vocabulary: dict[str, set[str]] = defaultdict(set)
@@ -94,6 +109,30 @@ def _build_vocabulary() -> dict[str, set[str]]:
 
 
 _VOCAB = _build_vocabulary()
+
+# Used only to order explicitly disclosed alternatives. They must never satisfy
+# an exact colour filter, an inventory check, or a reservation.
+_HUE_FAMILIES = (
+    ("синий", "голубой", "индиго", "ультрамарин"),
+    ("красный", "бордовый", "ягодный"),
+    ("зелёный", "мятный", "фисташковый", "оливковый"),
+    ("фиолетовый", "сиреневый", "лавандовый", "сливовый"),
+    ("чёрный", "тёмная ночь", "графит"),
+    ("серый", "серебристый", "графит"),
+    ("белый", "кремовый", "сияющая звезда", "серебристый"),
+    ("розовый", "нежно-розовый", "розовое золото"),
+    ("золотой", "песочный", "пустынный титан"),
+    ("оранжевый", "абрикосовый", "терракотовый"),
+    ("жёлтый", "цитрусовый"),
+)
+_RELATED = [set().union(*(_VOCAB[_normalize(hue)] for hue in family)) for family in _HUE_FAMILIES]
+
+
+def nearby_colors(exact: set[str]) -> set[str]:
+    """Related catalogue finishes; absence of a known family implies no preference."""
+    return set().union(*(family for family in _RELATED if not family.isdisjoint(exact))) - exact
+
+
 _LOCALIZED = {_normalize(part): part.strip() for _, label in _LABELS.values() for part in label.split(",")}
 # Build only inflected forms of words that actually occur in a color name.
 # This avoids matching «сервер» as «серый» or «краснодар» as «красный».

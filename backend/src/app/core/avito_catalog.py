@@ -9,7 +9,7 @@ from difflib import SequenceMatcher
 from functools import lru_cache
 from dataclasses import dataclass, field
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field, model_validator
@@ -21,7 +21,7 @@ from src.app.core.avito_bot_engine import (
     COLORS, CatalogItem, _aliases, _capacity, _CAPACITY, _line_country, _sim_label,
     family_name, normalize, parse_price_list_full,
 )
-from src.app.core.avito_colors import color_candidates, color_key, color_spans
+from src.app.core.avito_colors import color_candidates, color_key, color_spans, nearby_colors
 from src.app.database.models.avito_catalog import brands, categories, imports, models, variants
 from src.app.database.models.product import Product
 from src.app.database.models.product_variant import ProductVariant
@@ -151,11 +151,22 @@ def category_key(name: str) -> str:
     return _CATEGORY_ALIASES.get(key, key)
 
 
+_IPHONE_TRIM_FIRST = re.compile(
+    r"\b(айфон\w*|iphone)\s+(pro\s*max|про\s*макс|pro|про|mini|мини|plus|плюс)\s+"
+    r"(\d{2}(?:e|е)?)(?!\w)", re.I,
+)
+
+
+def canonical_phone_order(text: str) -> str:
+    """«Айфон про макс 18» and «iPhone 18 Pro Max» designate the same model."""
+    return _IPHONE_TRIM_FIRST.sub(r"\1 \3 \2", text)
+
+
 def model_key(value: str, brand: str = "") -> str:
     aliases = _aliases()
     value = re.sub(r"(?<=\d)\+(?=\s|$)", " plus", value)
     aliases = {**aliases, "ультра": "ultra", "ультру": "ultra", "галакси": "galaxy"}
-    key = " ".join(aliases.get(word, word) for word in normalize(value).split())
+    key = " ".join(aliases.get(word, word) for word in normalize(canonical_phone_order(value)).split())
     key = re.sub(r"(?<!\w)[сs]\s*(?=\d{2}\b)", "s", key)
     key = re.sub(r"\b(fold|flip|pixel)\s*(?=\d)", r"\1 ", key)
     if brand and key.startswith(brand + " "):
@@ -331,6 +342,15 @@ class SearchIntent(BaseModel):
     clarification: str | None = Field(None, max_length=280)
     booking_requested: bool = False
     price_requested: bool = False
+    catalog_only: bool = False
+    needs_explanation: bool = False
+    off_topic: bool = False
+    payment: Literal["cash", "card", "transfer"] | None = None
+    basket_total: bool = False
+    apply_trade_in: bool = False
+    remove_refs: list[Annotated[int, Field(strict=True, ge=1)]] = Field(default_factory=list, max_length=6)
+    policy_refs: list[Annotated[int, Field(strict=True, ge=1)]] = Field(default_factory=list, max_length=5)
+    goals: list[Annotated[str, Field(min_length=1, max_length=240)]] = Field(default_factory=list, max_length=8)
 
 
 _PRODUCT_CODE = re.compile(r"\b(?:[a-z]*\d+[a-z0-9]*|pro|max|ultra|plus|mini|air|fe|anc|wifi|cellular)\b")
@@ -393,7 +413,7 @@ def product_spellings(word: str) -> frozenset[str]:
 
 
 def product_words(text: str) -> str:
-    normalized = " ".join(_NAME_ALIASES.get(word, word) for word in normalize(text).split())
+    normalized = " ".join(_NAME_ALIASES.get(word, word) for word in normalize(canonical_phone_order(text)).split())
     normalized = re.sub(r"\bпл[еэ]й?ст(?:[еэ]й?)?ш[еэ]?н\b", "playstation", normalized)
     normalized = re.sub(r"\b(?:хл|икс\s*[эе]ль)\b", "xl", normalized)
     normalized = re.sub(r"\b(?:wi fi|вай фай)\b", "wifi", normalized)
@@ -412,8 +432,13 @@ def mentioned_brands(text: str) -> set[str]:
     return (words & _BRAND_WORDS) | {_PRODUCT_BRANDS[word] for word in words if word in _PRODUCT_BRANDS}
 
 
+def console_words(text: str) -> str:
+    # "Привод" denotes a disk drive only in a console context, not in every catalogue category.
+    return re.sub(r"\bпривод(ом|а)?\b", r"дисковод\1", product_words(text))
+
+
 def console_edition(text: str) -> set[str]:
-    words = product_words(text)
+    words = console_words(text)
     words = re.sub(r"\bне (?:с дисководом|с дисками|disk|disc|дисковая)\b", "digital", words)
     words = re.sub(r"\bне (?:без дисковода|digital)\b", "disk", words)
     qualifiers = set(re.findall(r"\b(?:slim|pro)\b", words))
@@ -438,7 +463,7 @@ _DRIVE_QUESTION_WORDS = frozenset((
 
 def console_drive_question(text: str) -> bool | None:
     """True — покупатель спрашивает о наличии привода, False — об отсутствии."""
-    words = product_words(text)
+    words = console_words(text)
     tokens = set(words.split())
     if re.search(r"\b(?:игры на дисках|на дисках игры) (?:пойдут|запустятся|работают)\b", words):
         return True
@@ -508,7 +533,7 @@ async def exact_variant_title(session: AsyncSession, import_id: int | None, titl
 def console_option(options: list[dict], pending: str) -> ProductQuery | None:
     if not options or not all(option.get("category") == "console" for option in options):
         return None
-    words = _CONSOLE_NAME.sub(" ", product_words(pending))
+    words = _CONSOLE_NAME.sub(" ", console_words(pending))
     if not _CONSOLE_CHOICE.fullmatch(" ".join(words.split())):
         return None
     requested = console_edition(pending)
@@ -522,7 +547,7 @@ def console_option(options: list[dict], pending: str) -> ProductQuery | None:
 
 
 def console_family_request(model: str, pending: str) -> str | None:
-    words = product_words(pending)
+    words = console_words(pending)
     named = _CONSOLE_NAME.search(words)
     choice = " ".join(_CONSOLE_NAME.sub(" ", words).split())
     if (named or _CONSOLE_NAME.search(product_words(model))) and _CONSOLE_CHOICE.fullmatch(choice):
@@ -564,8 +589,10 @@ async def models_in_text(session: AsyncSession, import_id: int | None, text: str
         # Both the family and every supplied chip or hardware code must match.
         words_without_size = product_words(_CAPACITY.sub(" ", text))
         requested = set(re.findall(r"\b[a-z]+\d+[a-z0-9]*\b", words_without_size))
-        if "ipad" in words.split():
-            requested.update(re.findall(r"\b(?:air|mini|pro|wifi|lte|cellular|1[0-6]|20\d{2})\b", words_without_size))
+        is_ipad = "ipad" in words.split()
+        if is_ipad:
+            requested.update(re.findall(r"\b(?:air|mini|pro|max|ultra|plus|wifi|lte|cellular|1[0-6]|20\d{2})\b",
+                                        words_without_size.replace("lte", "cellular")))
         watch = _WATCH_CASE.search(words_without_size)
         if watch:
             requested.update(watch[0].split())
@@ -573,6 +600,8 @@ async def models_in_text(session: AsyncSession, import_id: int | None, text: str
         if requested:
             for row in candidates:
                 name = product_words(row.name)
+                if is_ipad and row.category_key == "tablet":
+                    name = name.replace("lte", "cellular")
                 family = name.removeprefix(row.brand_key + " ").split()[0]
                 if family in words.split() and requested.issubset(name.split()):
                     choices[(row.brand_key, row.category_key, row.key)] = ProductQuery(
@@ -677,18 +706,30 @@ def _ipad_release(key: str) -> tuple[tuple[str, ...], str | None] | None:
     return hardware, years[0] if years else None
 
 
-async def _ipad_year_keys(session: AsyncSession, scope, key: str, model_id: int | None) -> tuple[str, ...]:
-    release = _ipad_release(key)
+def _hardware_release(key: str) -> tuple[tuple[str, ...], str | None] | None:
+    if key.startswith("ipad "):
+        return _ipad_release(key)
+    if key.startswith("macbook "):
+        tokens = key.split()
+        years = [token for token in tokens if _IPAD_YEAR.fullmatch(token)]
+        hardware = tuple(token for token in tokens if token not in years)
+        if len(years) <= 1 and re.fullmatch(r"macbook (?:air|pro) 1[3-6] m[1-9]\d*(?: (?:pro|max))?", " ".join(hardware)):
+            return hardware, years[0] if years else None
+    return None
+
+
+async def _hardware_year_keys(session: AsyncSession, scope, key: str, model_id: int | None) -> tuple[str, ...]:
+    release = _hardware_release(key)
     if not release:
         return (key,)
     hardware, year = release
     rows = (await session.execute(scope.with_only_columns(variants.c.model_id, models.c.key)
-                                  .where(models.c.key.like("ipad %")).distinct())).all()
+                                  .where(models.c.key.startswith(key.split()[0] + " ")).distinct())).all()
     if model_id and not any(row.model_id == model_id and row.key == key for row in rows):
         return (key,)
     candidates = {}
     for row in rows:
-        candidate = _ipad_release(row.key)
+        candidate = _hardware_release(row.key)
         if candidate and candidate[0] == hardware:
             candidates[row.key] = candidate[1]
     known_years = {value for value in [year, *candidates.values()] if value}
@@ -726,7 +767,7 @@ async def search(session: AsyncSession, import_id: int | None, query: ProductQue
     if category:
         scope = scope.where(models.c.category_key == category)
     same_model = not key
-    year_keys = await _ipad_year_keys(session, scope, key, query.model_id) if key.startswith("ipad ") else (key,)
+    year_keys = await _hardware_year_keys(session, scope, key, query.model_id)
     if len(year_keys) > 1:
         scope = scope.where(models.c.key.in_(year_keys))
         same_model = True
@@ -803,10 +844,18 @@ async def search(session: AsyncSession, import_id: int | None, query: ProductQue
         priority.append(case((conditions["storage_gb"], 0), else_=1))
     if conditions:
         priority.append(scoring)
+    if "color" in conditions and "sim" in conditions:
+        # On a tie, a neighbouring finish is usable; an incompatible SIM may not be.
+        priority.append(case((conditions["sim"], 0), else_=1))
     for k in ("storage_gb", "ram_gb"):
         if isinstance(wanted.get(k), int):
             value = variants.c.attributes[k].astext
             priority.append(case((value.op("~")(r"^[0-9]{1,8}$"), func.abs(value.cast(Integer) - wanted[k]))).nulls_last())
+    if allowed_colors and "color" not in query.required:
+        related = {label for shade in nearby_colors(allowed_colors) for label in _stored_color_labels(shade)}
+        if related:
+            color_field = variants.c.attributes["color"].astext
+            priority.append(case((conditions["color"], 0), (color_field.in_(sorted(related)), 1), else_=2))
     price_order = [variants.c.price, variants.c.key]
     spread = []
     if spread_storage and "storage_gb" not in wanted:

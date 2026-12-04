@@ -77,7 +77,7 @@ def test_prices_for_two_different_products_do_not_ask_the_buyer_to_pick_one():
         item = CatalogItem(model, category, price)
         results.append(SearchResult(ProductQuery(model=model, category=category), [Match(item, "exact")], "exact"))
     prices = "iPhone 17 — 75 990 ₽\nAirPods Pro 3 — 17 990 ₽"
-    reply = present_exact_quote(results, prices, variant_choice=False, ask=True)
+    reply = present_exact_quote(results, prices, ask=True)
     assert prices in reply and "по каждому товару" in reply and "?" not in reply
 
 
@@ -160,6 +160,50 @@ def test_four_digit_offer_is_compared_to_the_actual_accessory_price():
     assert values == [99990]
 
 
+def test_tag_question_confirms_a_price_but_not_an_order_number():
+    from src.app.core.avito_quotes import _amount_to_check
+
+    for text in ("Итого 101 990, да?", "101 990 — окончательно?", "101.990 это финал?"):
+        assert _amount_to_check(text), text
+    for text in ("Мой номер заказа 123456, да?", "Код 98765, правильно?", "Доставка 1 990, да?"):
+        assert not _amount_to_check(text), text
+
+
+def test_terminal_confirmation_after_staff_reply_uses_the_selected_color_and_dotted_price():
+    from decimal import Decimal
+
+    from src.app.core.avito_bot_engine import CatalogItem
+    from src.app.core.avito_catalog import Match, SearchResult
+    from src.app.core.avito_quotes import _buyer_amounts, confirm_price
+
+    ctx = ChatContext("iPhone 18 Pro Max 256 ГБ eSIM", history=[
+        ("client", "iPhone 18 Pro Max 256 ГБ eSIM"), ("client", "А бургунди в наличии?"),
+        ("staff", "Да, данный цвет в наличии"),
+    ])
+    for amount, correct in (("136.868", False), ("140.348", True)):
+        phrase = f"{amount} это стоимость с учетом оплаты через терминал без trade-in, верно?"
+        quote = price_request(ctx, phrase)
+        assert quote.confirmation and quote.payment == "card"
+        query, = quote.queries
+        assert query.attributes == {"color": "burgundy", "storage_gb": 256, "sim": "esim_only"}
+        item = CatalogItem("iPhone 18 Pro Max Burgundy", "smartphone", 120990)
+        result = SearchResult(query, [Match(item, "exact")], "exact")
+        reply = confirm_price(ctx, phrase, [result], "прайс", trade_in_listing=True, card_markup=Decimal(16))
+        assert reply.startswith("Да," if correct else "Нет,")
+        assert reply.count("140 348 ₽") == 1 and "картой" in reply
+    for phrase in ("QR-кодом в магазине", "через терминал", "через SberPay", "СберПэй"):
+        assert asks_card(phrase), phrase
+    original = ("Какая будет стоимость телефона при оплате через терминал (Сбер пэй или по qr с терминала)? "
+                "Интересует бургунди 256гб есим")
+    multi = price_request(ChatContext(item_title="iPhone 18 Pro Max, 256 ГБ, eSIM"), original)
+    assert multi.payment == "card" and len(multi.queries) == 1
+    assert multi.queries[0].attributes == {"storage_gb": 256, "sim": "esim_only", "color": "burgundy"}
+    assert not asks_card("Наличными, не через терминал")
+    assert not asks_card("в какой терминал аэропорта?")
+    assert [v for _, v in _buyer_amounts("На объявлении 119.990")] == [119990]
+    assert not _buyer_amounts("03.12.2026 и накопитель 1.024 ТБ")
+
+
 def test_card_price_for_a_previously_chosen_mac_after_pickup_question():
     mini = {"brand": "Apple", "model": "Mac mini M4", "category": "computer",
             "attributes": {"ram_gb": 16, "storage_gb": 512}, "reference": "conversation"}
@@ -177,6 +221,9 @@ def test_card_price_for_a_previously_chosen_mac_after_pickup_question():
 
 
 def test_current_financing_policy_applies_to_legacy_offers_and_monthly_followups():
+    from src.app.core.avito_quotes import current_payment_knowledge
+    knowledge = current_payment_knowledge("Картой +16%. Кредит — плюс 15% к стоимости. Переводом +3%.")
+    assert knowledge == "Картой +16%. Кредит и рассрочка недоступны. Переводом +3%."
     from src.app.core.avito_quotes import check_financing_claims, financing_reply, monthly_payment_followup
 
     assert financing_reply("можно кредит и рассрочку?") == "Кредит и рассрочка недоступны."

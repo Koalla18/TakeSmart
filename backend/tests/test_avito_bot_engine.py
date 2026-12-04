@@ -318,7 +318,8 @@ def test_human_mode_split_and_typing():
 def test_prompt_human_mode():
     ctx = ChatContext("iPhone", None, "Алексей", [("client", "Цена?")])
     on = build_system_prompt(PromptConfig("Дарья", "", "", "торг", "Здравствуйте!", True, False), [], ctx, [], NOW)
-    assert "двумя короткими сообщениями" in on and "Без эмодзи" in on and "Алексей" in on and "сейчас гляну" in on
+    assert "двумя короткими сообщениями" in on and "Без эмодзи" in on and "Алексей" in on
+    assert "Если уже знаешь ответ, сразу дай его" in on
     assert "Одно сообщение" not in on
     off = build_system_prompt(PromptConfig("Дарья", "", "", "торг", "", False, True), [], ctx, [], NOW)
     assert "Одно сообщение" in off and "двумя короткими" not in off and "Эмодзи — изредка" in off
@@ -986,6 +987,7 @@ def test_is_closing_message():
     from src.app.core.avito_bot_engine import is_closing_message, bot_farewelled
     assert is_closing_message("спасибо")
     assert is_closing_message("Спасибо, подумаю до завтра")
+    assert is_closing_message("спс, подумаю")
     assert is_closing_message("и вам")
     assert is_closing_message("не актуально, спасибо")
     assert not is_closing_message("спасибо, а доставка есть?")     # благодарность + новый вопрос
@@ -994,6 +996,9 @@ def test_is_closing_message():
     assert not is_closing_message("пока хочу синий")
     assert not is_closing_message("отлично, беру второй")
     assert not is_closing_message("спасибо, ищу другой")
+    assert not is_closing_message("Спасибо, но вы опять перепутали")
+    assert not is_closing_message("Отлично, а маме такой подойдёт")
+    assert not is_closing_message("Пока только смотрю, переживаю за батарею")
     ctx = ChatContext(None, None, None, [("bot", "Рада помочь! Хорошего вечера и отличного настроения!")])
     assert bot_farewelled(ctx)
     ctx = ChatContext(None, None, None, [("bot", "Бордовый есть — 131 990 ₽")])
@@ -1239,7 +1244,7 @@ def test_test_chat_uses_outgoing_plan_and_preserves_history():
     from src.app.schemas.avito_bot import TestIn
 
     router = importlib.import_module("src.app.api.routers.avito_bot")
-    cfg = _decide_cfg(first_message="Здравствуйте! Розничная цена {price}")
+    cfg = _decide_cfg(first_message="Здравствуйте! Розничная цена {price}", llm_provider="none")
     title = "iPhone 17 Pro Max 256 Burgundy"
     db = MagicMock()
     db.__aenter__.return_value.commit = AsyncMock()

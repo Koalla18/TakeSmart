@@ -118,3 +118,52 @@ def test_digital_storage_and_rejected_model_are_reflected_in_console_selection()
     request = price_request(ctx, "хочу без дисковода на 825 гигов. Сколько?")
     assert set(request.catalog_words.lower().split()) == {"playstation", "5", "digital", "825", "гб"}
     assert price_request(ctx, "а если хочу с дисками — именно slim, не pro").catalog_words == "PlayStation 5 disk slim"
+
+
+@pytest.mark.parametrize(("turn", "requested", "strict"), [
+    ("Синий есть на 256? Если синего нет, какой самый близкий?", "синий", False),
+    ("Какой есть похожий на синий на 256?", "синий", False),
+    ("Только синий на 256. Если такого нет, другой не предлагайте.", "синий", True),
+    ("А если всё-таки строго синий на 256?", "синий", True),
+    ("чёрный не хочу, нужен бургунди", "burgundy", False),
+    ("Бургунди для этого айфона на 256 есть?", "burgundy", False),
+])
+def test_shopper_selects_a_finish_in_the_current_listing(turn, requested, strict):
+    request = price_request(ChatContext("iPhone 18 Pro Max 256 ГБ Black"), turn)
+    query, = request.queries
+    assert (query.model, query.attributes["storage_gb"]) == ("iPhone 18 Pro Max", 256)
+    assert query.attributes["color"] == requested
+    assert ("color" in query.required) is strict
+    if "не хочу" in turn:
+        assert "черный" in query.excluded_colors
+
+
+def test_named_brand_changes_finish_on_the_discussed_device():
+    current = offer("Samsung", "smartphone", "Galaxy S26 Ultra", ram_gb=12, storage_gb=256, color="sky blue")
+    ctx = ChatContext("iPhone 18 Pro Max 512 ГБ", quoted_subject=current)
+    query, = price_request(ctx, "А чёрный самсунг с такой же памятью?").queries
+    assert query.model == "Galaxy S26 Ultra"
+    assert query.attributes == {"color": "черный", "ram_gb": 12, "storage_gb": 256}
+
+
+def test_acknowledged_variant_updates_an_older_basket_without_attributes():
+    from src.app.core.avito_quotes import confirmed_variant_after_quote
+
+    device = {"brand": "Apple", "model": "iPhone 18 Pro Max", "category": "smartphone"}
+    legacy = {**device, "basket": [[device]]}
+    updated = confirmed_variant_after_quote(legacy, [
+        ("client", "iPhone 18 Pro Max 256 ГБ цвет бургунди eSIM"), ("bot", "Да, данный цвет в наличии"),
+    ])
+    assert updated["attributes"]["color"] == "burgundy"
+    assert updated["basket"][0][0]["attributes"] == updated["attributes"]
+
+
+def test_edition_only_reference_prefers_last_discussed_generation():
+    context = ChatContext(item_title="Samsung Galaxy S26 Ultra 12/256",
+                          quoted_subject=offer("Samsung", "smartphone", "Galaxy S25 Ultra", storage_gb=128),
+                          history=[("client", "Я про S25 Ultra"), ("bot", "Посмотрим на 128 ГБ.")])
+    quote = price_request(context, "А ультра на 256 у вас почём?")
+    query, = quote.queries
+    assert query.model == "Galaxy S25 Ultra"
+    assert query.attributes["storage_gb"] == 256
+    assert not refers_to_listing_family("А просто Pro на 256?", listing_query("iPhone 18 Pro Max 256"))

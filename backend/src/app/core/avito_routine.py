@@ -488,6 +488,11 @@ def _purchase_before_shipping(part: str) -> str:
     return before if mentions_product(before) or refers_to_listing(before) else ""
 
 
+_INSPECTION = re.compile(r"\b(?:провер(?:ить|ка|ку|ять)|осмотр(?:еть|а)?|посмотреть|включить)\b", re.I)
+_BEFORE_PAYMENT = re.compile(r"\b(?:до (?:оплаты|покупки)|перед (?:оплатой|покупкой))\b", re.I)
+_INSPECTED_PART = re.compile(r"\b(экран|диспле|камер|клавиатур|аккумулятор|упаковк)\w*", re.I)
+
+
 def shop_answers(pending: str, knowledge: str, history: list[tuple[str, str]]) -> ShopAnswers:
     """Answer independent service questions from the current shop policy."""
     sections = _policy_sections(knowledge)
@@ -515,6 +520,17 @@ def shop_answers(pending: str, knowledge: str, history: list[tuple[str, str]]) -
     for part in parts:
         part = part.strip()
         if not part:
+            continue
+        if _INSPECTION.search(part) and _BEFORE_PAYMENT.search(part) and not _NON_DELIVERY_PRICE.search(part):
+            component = _INSPECTED_PART.search(part)
+            policies = (s for lines in sections.values() for s in _statements(lines)
+                        if _INSPECTION.search(s) and _BEFORE_PAYMENT.search(s))
+            fact = next((s for s in policies if not (parts_in_policy := _INSPECTED_PART.findall(s.lower())) or
+                         (component and component[1].lower() in parts_in_policy)), "")
+            answers.append(re.sub(r"^покупатель может\b", "Да, вы можете", fact, flags=re.I) if fact else
+                           "В условиях магазина не указано, какую проверку можно провести до оплаты.")
+            continue
+        if answers and _BEFORE_PAYMENT.search(answers[-1]) and normalize(part) in {"так можно", "можно", "это можно"}:
             continue
         if re.fullmatch(r"(?:а |и )?(?:(?:дайте|напишите|подскажите|можно|какой у вас) )?"
                         r"(?:номер(?: телефона)?|телефон) (?:магазина|для связи)(?: подскажете| есть)?",

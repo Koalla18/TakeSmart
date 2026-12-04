@@ -34,6 +34,7 @@ DEFAULT_HANDOFF = "торг и скидки сверх условий, возв�
 PRICE_LIMIT = 400_000          # символов: полный прайс на пару тысяч позиций
 
 ListingScope = Literal["all", "selected"]
+DialogueEngine = Literal["agent", "classic"]
 
 LlmProvider = Literal["none", "yandex", "deepseek", "qwen", "timeweb", "openai_compatible"]
 
@@ -41,6 +42,7 @@ LlmProvider = Literal["none", "yandex", "deepseek", "qwen", "timeweb", "openai_c
 class AvitoBotConfig(BaseModel):
     """Хранится целиком в site_settings.avito_bot_config. Секреты наружу не отдаются."""
     enabled: bool = False
+    dialogue_engine: DialogueEngine = "agent"
     mode: Literal["draft", "auto"] = "draft"
     persona_name: str = Field("Дарья", max_length=40)
     greeting: str = Field(DEFAULT_GREETING, max_length=300, description="Приветствие в первом ответе диалога; {name} — имя менеджера")
@@ -105,6 +107,7 @@ SECRET_FIELDS = ("llm_api_key", "avito_client_secret")
 
 class AvitoBotConfigOut(BaseModel):
     enabled: bool
+    dialogue_engine: DialogueEngine = "agent"
     mode: str
     persona_name: str
     greeting: str
@@ -158,6 +161,7 @@ class AvitoBotConfigOut(BaseModel):
 class AvitoBotConfigIn(BaseModel):
     """Частичное обновление. Пустая строка в секретном поле — «не менять»; null — стереть."""
     enabled: bool | None = None
+    dialogue_engine: DialogueEngine | None = None
     mode: Literal["draft", "auto"] | None = None
     persona_name: str | None = Field(None, max_length=40)
     greeting: str | None = Field(None, max_length=300)

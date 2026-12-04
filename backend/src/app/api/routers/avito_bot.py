@@ -24,7 +24,7 @@ from sqlalchemy import delete, func, or_, select
 from src.app.api.admin.endpoints import get_current_admin
 from src.app.core import avito_bot_service as bot
 from src.app.core import avito_basket, avito_bot_analytics, avito_catalog, avito_client, avito_price_update, llm_client
-from src.app.core.avito_bot_engine import ChatContext, render_template
+from src.app.core.avito_bot_engine import render_template
 from src.app.core.logger import get_logger
 from src.app.database.models.admin import Admin
 from src.app.database.models.avito_bot import (
@@ -662,6 +662,28 @@ async def test_listings() -> list[str]:
     return out
 
 
+def _test_turn_metadata(metadata: dict | None) -> dict | None:
+    if metadata is None:
+        return None
+    facts = {}
+    if "dialogue_basis" in metadata:
+        basis = metadata["dialogue_basis"]
+        if not isinstance(basis, str) or not basis.strip() or len(basis) > 8000:
+            raise ValueError("Некорректный текст проверенного ответа")
+        facts["dialogue_basis"] = basis
+    if not (metadata.keys() - facts.keys()):
+        return facts
+    subject = avito_catalog.ProductQuery.model_validate(metadata).model_dump()
+    options = metadata.get("options", [])
+    if not isinstance(options, list) or len(options) > 24:
+        raise ValueError("Некорректные предложения")
+    if options:
+        subject["options"] = [avito_catalog.ProductQuery.model_validate(option).model_dump() for option in options]
+    if "basket" in metadata:
+        subject["basket"] = avito_basket.dump_groups(avito_basket.validate_groups(metadata["basket"]))
+    return {**subject, **facts}
+
+
 @router.post("/test", response_model=DecisionOut, dependencies=ADMIN,
              summary="Тест диалога без сохранения: выбор товара и отдельный сценарий trade-in")
 async def test_chat(body: TestIn) -> DecisionOut:
@@ -672,27 +694,15 @@ async def test_chat(body: TestIn) -> DecisionOut:
             reason="Диалог передан менеджеру", order_status=order_status,
         )
 
-    history = [(turn.author, turn.text) for turn in body.history if turn.text.strip()] + [("client", body.text)]
-    subject = None
-    for turn in reversed(body.history):
-        if turn.author == "staff":
-            break
-        if turn.author == "bot" and turn.quoted_subject is not None:
-            try:
-                subject = avito_catalog.ProductQuery.model_validate(turn.quoted_subject).model_dump() if turn.quoted_subject else {}
-                options = turn.quoted_subject.get("options", [])
-                if not isinstance(options, list) or len(options) > 24:
-                    raise ValueError("Некорректные предложения")
-                if options:
-                    subject["options"] = [avito_catalog.ProductQuery.model_validate(option).model_dump() for option in options]
-                if "basket" in turn.quoted_subject:
-                    subject["basket"] = avito_basket.dump_groups(avito_basket.validate_groups(turn.quoted_subject["basket"]))
-            except ValueError as exc:
-                raise HTTPException(status_code=422, detail="Некорректный контекст товара") from exc
-            break
-    ctx = ChatContext(body.item_title, body.item_price, None, history, subject)
+    try:
+        turns = [(turn.author, turn.text, _test_turn_metadata(turn.quoted_subject) if turn.author == "bot" else None)
+                 for turn in body.history if turn.text.strip()]
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Некорректный контекст диалога") from exc
+    turns.append(("client", body.text, None))
+    ctx = bot.restore_chat_context(body.item_title, body.item_price, None, turns)
     pending: list[str] = []
-    for author, message in history:
+    for author, message, _ in turns:
         if author == "client":
             pending.append(message)
         else:

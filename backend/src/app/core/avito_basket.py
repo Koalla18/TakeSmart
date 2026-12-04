@@ -15,7 +15,7 @@ _BOTH = re.compile(r"\b(?:оба|обе|обоих|обеих|двоих|дво�
 _AMOUNT = re.compile(r"\b(?:сколько|скок\w*|поч[её]м|цен\w*|стоимост\w*|сумм\w*|итог\w*|выйдет|выходит|спишут|получится|обойд\w*|допла\w*|посчита\w*|отда\w*|ден[еь]г\w*|платить|налом|картой)\b", re.I)
 _DECLINE_TRADE = re.compile(r"\b(?:без (?:(?:его|её|их) зач[её]та|моего (?:телефона|айфона)|сдачи|обмена|зач[её]та|трейд[ -]?ин\w*|trade[ -]?in)|не сдаю|сдавать не буду)\b", re.I)
 _ADD = re.compile(r"\b(?:к (?:нему|ней|ним)|добав\w*|плюс|(?:и|а|хочу|беру) ещ[её]|заодно|вдобавок|в придачу)\b", re.I)
-_DROP_ITEM = re.compile(r"\b(?:убери(?:те)?|убер[её]м|убира(?:ем|й(?:те)?)|вычерк\w*)\b", re.I)
+_DROP_ITEM = re.compile(r"\b(?:убери(?:те)?|убер[её]м|убира(?:ем|й(?:те)?)|выч[её]рк\w*)\b", re.I)
 _REMOVE = re.compile(rf"(?:{_DROP_ITEM.pattern})|\b(?:передумал\w*|погорячился|не (?:нуж\w*|надо|беру|брать|буду брать|буду покупать)|(?:брать|покупать) не буду|без|вместо)\b")
 _ONLY = re.compile(r"\b(?:оставь\w*|только|один лишь)\b")
 _NOUN = {
@@ -97,7 +97,7 @@ def asks_balance_due(text: str) -> bool:
                  r"(?:к|в) (?:заказ|корзин)\w*)\b", words):
         return False
     return bool(re.search(
-        r"\b(?:сколько|скок[ао]?|какую сумму) (?:(?:же|мне|нам|тогда|еще|сверху|"
+        r"\b(?:сколько|скок[ао]?|какую сумму) (?:(?:же|минимум|мне|нам|тогда|еще|сверху|"
         r"нужно|надо|останется|остается|придется|будет|денег|теперь) )*"
         r"(?:добавить|доложить|докинуть|накинуть|доплат\w*|доплач\w*)\b|"
         r"\b(?:доплата|доплатить) (?:тогда )?сколько\b", words))
@@ -557,7 +557,7 @@ async def quote_total(session, import_id: int | None, groups: Groups, palette: c
         if len(prices) != 1 or result.status != 'exact' or len(matches) == 32:
             if matches:
                 missing.append(quotes.present_exact_quote([result], quotes.format_quote([result], markup, payment_method=method),
-                                                          variant_choice=False, ask=True))
+                                                          ask=True))
             else:
                 missing.append(quotes.format_quote([result], markup, payment_method=method))
             continue
