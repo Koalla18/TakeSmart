@@ -42,6 +42,16 @@ def test_contact_does_not_resume_an_interrupted_pickup(interruption):
     assert pickup_booking("89990000001", history) is None
 
 
+@pytest.mark.parametrize("offer", ["Забронировать его за вами?", "Отложить этот вариант?", "Могу забронировать его для вас."])
+def test_pickup_accepts_short_reservation_offers_from_the_dialogue_writer(offer):
+    visit = "да хочу - через 3 минуты подъеду"
+    history = [("bot", f"Цена 177 990 ₽. {offer}")]
+    assert pickup_booking(visit, history) == (visit, "", None)
+    history.extend([("client", visit), ("bot", "Уточните, пожалуйста, ваши ФИО и номер телефона для брони"),
+                    ("client", "Релизов Проверкин Тестович"), ("bot", "Напишите номер телефона для брони.")])
+    assert pickup_booking("+7 000 000 00 00", history) == (visit, "Релизов Проверкин Тестович", "+70000000000")
+
+
 @pytest.mark.parametrize("text", [
     "Где можно сам телефон посмотреть до оплаты?", "Когда вы закроетесь сегодня?",
     "а в магазине где вас искать с приставкой, павильон какой?", "куда подъезжать? я не в курсе адреса",

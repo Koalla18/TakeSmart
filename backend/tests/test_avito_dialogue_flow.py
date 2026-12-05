@@ -49,7 +49,7 @@ class DialogueFlow(unittest.IsolatedAsyncioTestCase):
                   "attributes": {"ram_gb": 24, "storage_gb": 512, "color": "Black"}}
         selection = {**chosen, "basket": [[chosen]], "dialogue_basis": quote}
         initial = [{"author": "client", "text": "24"}, {"author": "bot", "quoted_subject": selection,
-                   "text": "Этот вариант за 177 990 ₽. Хотите забронировать этот вариант?"}]
+                   "text": "Этот вариант за 177 990 ₽. Забронировать его за вами?"}]
         history = list(initial)
         options = dict(item_title=LISTING)
 
