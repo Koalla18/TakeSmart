@@ -2,12 +2,15 @@
 import json
 import os
 import unittest
-from unittest.mock import patch, Mock
+from unittest.mock import AsyncMock, patch, Mock
+from uuid import uuid4
 
 from src.app.api.routers.avito_bot import test_chat as preview
 from src.app.core import avito_bot_service as bot, avito_dialogue, llm_client
 from src.app.core.avito_bot_engine import ChatContext
-from src.app.database.models.avito_bot import AvitoBotExample, AvitoBotRule, AvitoChat
+from src.app.database.models.avito_bot import AvitoBotExample, AvitoBotRule, AvitoChat, AvitoMessage
+from src.app.database.models.order import Order
+from src.app.database.models.product import Product
 from src.app.database.session import AsyncSessionFactory, engine
 from src.app.schemas.avito_bot import AvitoBotConfig, TestIn as Preview
 
@@ -27,6 +30,77 @@ class DialogueFlow(unittest.IsolatedAsyncioTestCase):
 
     async def asyncTearDown(self):
         await engine.dispose()
+
+    async def test_pickup_after_short_confirmation_preserves_selected_macbook_and_saves_order(self):
+        mac = "MacBook Pro 14 M5 24/512 ГБ, Black"
+        other = "MacBook Pro 14 M5 16/512 ГБ, Black"
+        quote = f"{mac} — 177 990 ₽ без trade-in"
+        cfg = AvitoBotConfig(enabled=True, orders_enabled=True, price_list=f"{mac} — 177 990 ₽\n{other} — 171 990 ₽",
+                             llm_provider="deepseek", llm_api_key="local-test", human_mode=False)
+        async with AsyncSessionFactory.begin() as db:
+            await bot.save_config(db, cfg)
+            cards = [Product(name=model, slug=str(uuid4()), brand="Apple", price=1, stock_quantity=1)
+                     for model in (mac, other)]
+            db.add_all(cards)
+            await db.flush()
+            card_id = cards[0].id
+        # The writer's invitation is present in spoken history, but absent from factual price evidence.
+        chosen = {"brand": "Apple", "category": "computer", "model": "MacBook Pro 14 M5",
+                  "attributes": {"ram_gb": 24, "storage_gb": 512, "color": "Black"}}
+        selection = {**chosen, "basket": [[chosen]], "dialogue_basis": quote}
+        initial = [{"author": "client", "text": "24"}, {"author": "bot", "quoted_subject": selection,
+                   "text": "Этот вариант за 177 990 ₽. Хотите забронировать этот вариант?"}]
+        history = list(initial)
+        options = dict(item_title=LISTING)
+
+        async def turn(text):
+            result = await preview(Preview(**options, history=history, text=text))
+            history.extend([{"author": "client", "text": text},
+                            *({"author": "bot", **m.model_dump()} for m in result.messages)])
+            return result, "\n".join(m.text for m in result.messages)
+
+        llm = AsyncMock(side_effect=AssertionError("pickup with verified selection must not call the model"))
+        with patch.object(bot, "llm_call", llm), patch.object(bot, "search_products", AsyncMock(return_value=cards)):
+            result, answer = await turn("да хочу - через 3 минуты подъеду")
+            self.assertIn("имя и фамилию", answer)
+            self.assertIn("номер телефона", answer)
+            self.assertIsNone(result.order)
+            result, answer = await turn("иванов максим иванович")
+            self.assertIn("номер телефона", answer)
+            self.assertNotIn("имя и фамилию", answer)
+            self.assertIsNone(result.order)
+
+            # Also resume a thread that already contains the older wording from the reported conversation.
+            history[-1]["text"] = "Уточнить номер телефона для брони"
+            result, answer = await turn("89990000001")
+            self.assertEqual(result.order_status, "pending", answer)
+            self.assertIn("Заявка оформлена", answer)
+            self.assertNotIn("171 990", answer)
+            self.assertEqual(result.order["product_id"], str(card_id))
+            self.assertEqual(result.order["phone"], "+79990000001")
+            self.assertEqual(result.order["name"], "Иванов Максим Иванович")
+            self.assertEqual(result.order["price"], 177990)
+            llm.assert_not_awaited()
+
+        async with AsyncSessionFactory.begin() as db:
+            chat = AvitoChat(avito_chat_id=f"pickup-{uuid4()}", item_title=LISTING, is_simulated=True)
+            db.add(chat)
+            await db.flush()
+            outgoing = AvitoMessage(chat_id=chat.id, author="bot", status="scheduled", text=answer, order_payload=result.order)
+            db.add(outgoing)
+            await db.flush()
+            chat_id, message_id = chat.id, outgoing.id
+            self.assertIsNone(chat.order_id)
+        with patch.object(bot, "send_order_push", new=AsyncMock()):
+            await bot.deliver_due_message(message_id)
+        async with AsyncSessionFactory() as db:
+            chat = await db.get(AvitoChat, chat_id)
+            outgoing = await db.get(AvitoMessage, message_id)
+            self.assertEqual(outgoing.status, "sent")
+            record = await db.get(Order, chat.order_id)
+            await db.refresh(record, attribute_names=["items"])
+            self.assertEqual(record.items[0].product_id, card_id)
+            self.assertEqual(record.total_amount, 177990)
 
     def provider(self, replies, *, verdict=True):
         events = []

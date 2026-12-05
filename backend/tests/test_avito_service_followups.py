@@ -2,7 +2,7 @@ import pytest
 
 from src.app.core.avito_bot_service import store_visit_reply
 from src.app.core.avito_routine import (
-    booking_consent, booking_question_reply, requires_staff, shop_answers, unverified_prize_reply,
+    booking_consent, booking_question_reply, pickup_booking, requires_staff, shop_answers, unverified_prize_reply,
 )
 from src.app.schemas.avito_bot import AvitoBotConfig
 
@@ -31,6 +31,15 @@ def test_booking_requirements_question_does_not_advance_booking(text):
     reply = booking_question_reply(text, None, False)
     assert reply and "имя" in reply and "телефон" in reply
     assert booking_question_reply(text + " А цена какая?", None, False) is None
+
+
+@pytest.mark.parametrize("interruption", ["нет, только посмотрю", "вместо мака хочу iPad", "передумал", "А синий сколько?"])
+def test_contact_does_not_resume_an_interrupted_pickup(interruption):
+    history = [("bot", "Хотите забронировать этот вариант?"),
+               ("client", "да хочу - через 3 минуты подъеду"),
+               ("bot", "Для брони напишите имя и телефон."), ("client", interruption),
+               ("bot", "Уточнить номер телефона для брони")]
+    assert pickup_booking("89990000001", history) is None
 
 
 @pytest.mark.parametrize("text", [

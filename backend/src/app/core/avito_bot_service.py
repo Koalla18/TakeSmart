@@ -53,7 +53,7 @@ from src.app.core.integration_secrets import open_sealed, seal
 from src.app.core.avito_routine import (
     booking_details_reply, booking_history, timed_booking_prompt, without_empty_questions,
     asks_for_staff, booking_consent, booking_question_reply, clarification_for, contains_payment_secret, customer_phones, customer_pickup_contacts,
-    asks_store_visit, declines_booking, incomplete_delivery_address_reply, is_acknowledgement, pauses_purchase,
+    asks_store_visit, declines_booking, incomplete_delivery_address_reply, is_acknowledgement, pauses_purchase, pickup_booking,
     requires_staff, shop_answers, social_reply, unverified_prize_reply,
 )
 from src.app.core.logger import get_logger
@@ -651,6 +651,51 @@ async def basket_reply(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatCont
     pickup_label = "обоих товаров" if len(results) > 1 else "выбранного товара"
     return Decision("reply", f"Самовывоз для {pickup_label}.\n\n{price_text}", "catalog",
                     search=trace, price_reply=True, order=order)
+
+
+async def _pickup_booking_reply(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatContext, pending: str,
+                                item_id: int | None, order_info: tuple[str, str] | None) -> Decision | None:
+    if not cfg.orders_enabled:
+        return None
+    history = ctx.spoken_history if ctx.spoken_history is not None else ctx.history
+    booking = pickup_booking(pending, history)
+    if not booking:
+        return None
+    palette = avito_catalog.import_colors(cfg.price_list)
+    groups = avito_basket.selections(ctx, palette)
+    if len(groups) != 1 or len(groups[0]) != 1:
+        return None
+    if order_info and order_info[1] in CANCELABLE:
+        return Decision("reply", "Заявка уже оформлена. Ждём вас в магазине.", "rule")
+    visit, name, phone = booking
+    if avito_quotes.reserve_on_day_of_pickup(visit, cfg.knowledge):
+        return Decision("reply", "Бронь оформляем в день покупки. Напишите, пожалуйста, в день визита.", "rule")
+    if avito_quotes.booking_needs_trade_quote(pending, ctx.history):
+        return Decision("reply", "Итоговую сумму с обменом подтвердим перед оформлением.", "rule")
+    missing = [label for label, value in (("имя и фамилию", name), ("номер телефона", phone)) if not value]
+    if missing:
+        return Decision("reply", f"Для брони напишите, пожалуйста, {' и '.join(missing)}.", "rule")
+
+    query = groups[0][0]
+    import_id = await avito_catalog.active_import(session, cfg.price_list)
+    result = await avito_catalog.search(session, import_id, query, limit=2, allow_other_models=False, palette=palette)
+    exact = [match for match in result.matches if match.relation == "exact"]
+    if len(exact) != 1:
+        return Decision("handoff", f"Контакты получил. Для брони нужно проверить выбранную комплектацию {query.model}.",
+                        "rule", reason="Точная комплектация для самовывоза больше не подтверждается прайсом")
+    requested = CatalogContext(avito_catalog.SearchIntent(queries=[], booking_requested=True), [result])
+    products, prices = await bookable_products(session, cfg, item_id, requested)
+    if len(products) != 1:
+        return Decision("handoff", "Контакты получил. Передам выбранную комплектацию сотруднику для оформления.",
+                        "rule", reason="Нет однозначной карточки для брони выбранной комплектации")
+    card = products[0]
+    price = prices[card.id]
+    if (previous := avito_quotes.recent_retail_prices(ctx.history)) and price not in previous:
+        return Decision("reply", f"Сейчас этот вариант стоит {format_price(price)} ₽ без trade-in. Подходит вам эта цена?", "rule")
+    order = {"product_id": str(card.id), "product_name": card.name, "price": price,
+             "price_source": "avito_price_list", "method": "pickup", "address": cfg.pickup_address,
+             "name": name, "phone": phone, "email": "", "comment": f"Покупатель: {visit}"}
+    return Decision("reply", f"Самовывоз · {card.name}.\nНаш адрес — {cfg.pickup_address.rstrip('.')}.", "rule", order=order)
 
 
 async def _planned_queries(session: AsyncSession, import_id: int | None, plan: avito_catalog.SearchIntent,
@@ -2155,12 +2200,15 @@ async def plan_chat_reply(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatC
                           order_info: tuple[str, str] | None = None,
                           greet: bool | None = None) -> tuple[Decision, list[PlannedReply]]:
     greet = is_first_reply(ctx) if greet is None else greet
-    plan = await _understand_turn(cfg, ctx, pending)
-    # A failed or invalid plan should not trigger another round of calls to a failing provider.
-    business_cfg = (cfg.model_copy(update={"llm_provider": "none"})
-                    if not plan and cfg.dialogue_engine == "agent" and llm_settings(cfg).ready else cfg)
-    decision = await decide(session, business_cfg, ctx, pending, rule_hits, item_id=item_id,
-                            order_info=order_info, greet=greet, **({"planned": plan} if plan else {}))
+    decision = await _pickup_booking_reply(session, cfg, ctx, pending, item_id, order_info)
+    plan = None
+    if decision is None:
+        plan = await _understand_turn(cfg, ctx, pending)
+        # A failed or invalid plan should not trigger another round of calls to a failing provider.
+        business_cfg = (cfg.model_copy(update={"llm_provider": "none"})
+                        if not plan and cfg.dialogue_engine == "agent" and llm_settings(cfg).ready else cfg)
+        decision = await decide(session, business_cfg, ctx, pending, rule_hits, item_id=item_id,
+                                order_info=order_info, greet=greet, **({"planned": plan} if plan else {}))
     await _check_clarification(session, cfg, ctx, pending, decision)
     if decision.price_reply and decision.quoted_subject is None:
         decision.quoted_subject = avito_quotes.quoted_subject(decision.search)
