@@ -1488,13 +1488,22 @@ def _macbook_configuration(ctx: ChatContext, purchase: str, palette: ImportColor
             return prior.model_copy(update={"model": f"MacBook {base[1].title()} {base[2]} {chip}", "model_id": None})
         return None
     wording = _CONVERSATIONAL_LEAD.sub("", purchase.strip(" \n.,?!"))
-    match = re.match(r"(?:(macbook|макбук|мак)\s+)?(air|эйр|эир|pro|про)\s+(1[3-6])"
-                     r"(?:\s*(?:дюйм\w*|inch|[″\"]))?(?:\s+([mм][1-9]\d*(?: (?:pro|max))?))?(?=\s|$)",
-                     wording, re.I)
+    wording = re.sub(r"^(?:(?:да|я|мне|хочу|купить|нужен|ищу|интересует)\s+)+", "", wording, flags=re.I)
+    match = re.match(r"(?:(macbook|макбук|мак)\s+)?(air|эйр|эир|pro|про)\b"
+                     r"(?:\s+(1[3-6])(?:\s*(?:дюйм\w*|inch|[″\"]))?(?=\s|$))?", wording, re.I)
     if not match:
         return None
-    family, screen, chip = product_words(match[2]), match[3], match[4]
     tail = wording[match.end():].strip()
+    chip_pattern = re.compile(r"\b(?:(?:на|с|процессор\w*|чип\w*)\s+)?"
+                              r"([mм][1-9]\d*(?:\s+(?:pro|про|max|макс))?)\b"
+                              r"(?:\s+(?:процессор\w*|чип\w*))?", re.I)
+    chips = list(chip_pattern.finditer(tail))
+    if len(chips) > 1 or not (match[3] or chips):
+        return None
+    chip = product_words(chips[0][1]).upper() if chips else None
+    if chip:
+        tail = chip_pattern.sub(" ", tail).strip()
+    tail = re.sub(r"(?:[, ]+(?:а )?)?(?:сколько стоит|поч[её]м|по ч[её]м)$", "", tail, flags=re.I).strip(" ,")
     extra, sizes, colors = _options(tail, "Apple", palette)
     if tail and not _short_variant_choice(tail, sizes, colors, palette):
         return None
@@ -1513,9 +1522,8 @@ def _macbook_configuration(ctx: ChatContext, purchase: str, palette: ImportColor
         return None
     if sizes:
         extra = _with_capacity(extra, *sizes[0])
-    name = f"MacBook {family.title()} {screen}"
-    if chip:
-        name += f" {chip.lower().replace('м', 'm').upper()}"
+    family = product_words(match[2]).title()
+    name = " ".join(part for part in ("MacBook", family, match[3], chip) if part)
     return ProductQuery(brand="Apple", category="computer", model=name, attributes=extra)
 
 

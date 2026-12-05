@@ -825,8 +825,11 @@ async def search(session: AsyncSession, import_id: int | None, query: ProductQue
     if category:
         scope = scope.where(models.c.category_key == category)
     same_model = not key
-    macbook_family = (brand == "apple" and category == "computer" and
-                      re.fullmatch(r"macbook (?:air|pro) 1[3-6]", key) is not None)
+    macbook_size = (brand == "apple" and category == "computer" and
+                    re.fullmatch(r"macbook (?:air|pro) 1[3-6]", key) is not None)
+    macbook_chip = (re.fullmatch(r"macbook (air|pro) (m[1-9]\d*)(?: (pro|max))?", key)
+                    if brand == "apple" and category == "computer" else None)
+    macbook_family = bool(macbook_size or macbook_chip)
     year_keys = await _hardware_year_keys(session, scope, key, query.model_id)
     if len(year_keys) > 1:
         scope = scope.where(models.c.key.in_(year_keys))
@@ -842,8 +845,13 @@ async def search(session: AsyncSession, import_id: int | None, query: ProductQue
             # До исправления разбора «только eSIM» оставляло «только» в ключе модели.
             keys += tuple(f"{candidate} только" for candidate in keys)
         identity_filter = models.c.key.in_(keys)
-        if macbook_family:
+        if macbook_size:
             identity_filter |= models.c.key.startswith(key + " ", autoescape=True)
+        if macbook_chip:
+            family, generation, edition = macbook_chip.groups()
+            # A missing screen size widens the lookup. The stated chip remains fixed.
+            suffix = f" {edition}(?: |$)" if edition else r"(?:$| (?!pro(?: |$)|max(?: |$)))"
+            identity_filter |= models.c.key.op("~")(rf"^macbook {family} 1[3-6] {generation}{suffix}")
         if not brand:
             # Structured imports can introduce a brand unknown to the free-text title parser.
             identity_filter |= func.concat(models.c.brand_key, " ", models.c.key).in_(keys)
@@ -924,8 +932,10 @@ async def search(session: AsyncSession, import_id: int | None, query: ProductQue
         spread.append(variants.c.attributes["storage_gb"].astext)
     if len(allowed_colors) > 1:
         spread.append(variants.c.attributes["color"].astext)
-    if macbook_family:
+    if macbook_size:
         spread.append(func.substring(models.c.key, r"\mm[1-9][0-9]*\M"))
+    elif macbook_chip:
+        spread.append(func.substring(models.c.key, r"^macbook (?:air|pro) (1[3-6]) "))
     if spread:
         priority.append(func.row_number().over(partition_by=spread, order_by=[*priority, *price_order]))
     rows = (await session.execute(scope.order_by(*priority, *price_order).limit(limit))).all()

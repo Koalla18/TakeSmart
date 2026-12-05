@@ -146,6 +146,52 @@ class DialogueFlow(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("140 990", follow.messages[0].text)
             self.assertIsNone(follow.order)
 
+    async def test_macbook_pro_chip_and_storage_are_enough_after_a_model_question(self):
+        price = "\n".join((
+            ROW,
+            "MacBook Pro 14 M5 16/512 Black — 171 990 ₽",
+            "MacBook Pro 14 M5 24/512 Black — 177 990 ₽",
+            "MacBook Pro 14 M5 16/1 ТБ Silver — 179 990 ₽",
+            "MacBook Pro 14 M5 Pro 24/512 Black — 225 990 ₽",
+            "MacBook Pro 16 M4 16/512 Silver — 200 990 ₽",
+            "MacBook Air 15 M5 16/512 Sky Blue — 124 990 ₽",
+        ))
+        async with AsyncSessionFactory.begin() as db:
+            await bot.save_config(db, AvitoBotConfig(price_list=price, llm_provider="deepseek", llm_api_key="local-test"))
+
+        async def model(cfg, messages):
+            if messages[0]["content"] in {avito_dialogue._WRITER, avito_dialogue._VERIFIER}:
+                raise llm_client.LlmError("exercise the catalog answer")
+            return json.dumps({"goals": ["Подобрать MacBook Pro M5 512 ГБ"], "topics": ["catalog"],
+                               "queries": [{"model": "MacBook Pro M5", "attributes": {"storage_gb": 512}}]})
+
+        history = [{"author": "client", "text": "привет"}, {"author": "bot", "text": "Чем могу помочь с покупкой?"},
+                   {"author": "client", "text": "хочу мк"},
+                   {"author": "bot", "text": "Вы имеете в виду MacBook? Какая модель интересует?"},
+                   {"author": "client", "text": "да хочу мак"},
+                   {"author": "bot", "text": "Какой именно MacBook вас интересует — модель и объём памяти?"}]
+        with patch.object(bot, "llm_call", new=model):
+            for pending in ("хочу про на 512 м5", "мак про м5 на 512 гб", "макбук про на м5 процессоре 512 гб"):
+                with self.subTest(pending=pending):
+                    result = await preview(Preview(item_title=LISTING, history=history, text=pending))
+                    answer = "\n".join(m.text for m in result.messages)
+                    self.assertIn("171 990", answer)
+                    self.assertIn("177 990", answer)
+                    for wrong_price in ("73 250", "179 990", "225 990", "200 990", "124 990"):
+                        self.assertNotIn(wrong_price, answer)
+                    self.assertNotIn("название модели", answer)
+                    self.assertIsNone(result.order)
+                    history.extend([{"author": "client", "text": pending},
+                                    *({"author": "bot", **m.model_dump()} for m in result.messages)])
+            absent = await preview(Preview(item_title=LISTING, history=history, text="макбук про м6 на 512"))
+            answer = "\n".join(m.text for m in absent.messages)
+            self.assertIn("MacBook Pro M6", answer)
+            self.assertNotIn("171 990", answer)
+            no_variant = await preview(Preview(item_title=LISTING, text="макбук про м5 на 256 гб"))
+            answer = "\n".join(m.text for m in no_variant.messages)
+            self.assertIn("171 990", answer)
+            self.assertIn("512 ГБ вместо 256 ГБ", answer)
+
     async def test_short_model_answers_the_sellers_question_without_a_model_lookup_plan(self):
         async with AsyncSessionFactory.begin() as db:
             await bot.save_config(db, AvitoBotConfig(
