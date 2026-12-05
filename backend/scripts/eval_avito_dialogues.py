@@ -28,7 +28,7 @@ from sqlalchemy import text as sql
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from src.app.api.routers import avito_bot as admin
-from src.app.core import avito_bot_service as bot, avito_catalog, avito_dialogue, llm_client
+from src.app.core import avito_bot_service as bot, avito_catalog, avito_dialogue, avito_turn_plan, llm_client
 from src.app.database.session import engine
 from src.app.schemas.avito_bot import AvitoBotConfig, TestIn
 
@@ -37,12 +37,15 @@ PIXEL = "Google Pixel 11 Pro XL, 12/256 ГБ, Obsidian"
 IPHONE = "iPhone 18 Pro Max, 256 ГБ, SIM + eSIM"
 PRICE_LIST = """Google Pixel 11 Pro XL 12/256 Obsidian — 63 450 ₽
 Google Pixel 11 Pro XL 12/256 Snow — 64 900 ₽
+Google Pixel 11 Pro XL 12/512 Obsidian — 88 765 ₽
+Google Pixel 11 Pro XL 12/512 Snow — 89 125 ₽
 PlayStation 5 Slim Disk CFI-2115A 1 ТБ — 49 250 ₽
 PlayStation 5 Slim Digital 1 ТБ — 44 990 ₽
 iPhone 18 Pro Max 256 Black SIM+eSIM — 109 500 ₽
 iPhone 18 Pro Max 256 Burgundy SIM+eSIM — 111 400 ₽
 iPhone 18 Pro 256 Burgundy SIM+eSIM — 98 700 ₽
-iPhone 18 Pro 256 Black SIM+eSIM — 95 990 ₽"""
+iPhone 18 Pro 256 Black SIM+eSIM — 95 990 ₽
+AirPods Pro 3 — 22 115 ₽"""
 MONEY = re.compile(r"(?<![\w.,])(\d{1,3}(?:[ \u00a0\u202f.]\d{3})+|\d+)(?:[.,]00)?\s*(?:₽|руб\w*\b|р\b\.?)", re.I)
 PURCHASE_PROMPT = r"заброниру|оформим|какой цвет|номер телефона|ко скольки|какую модель"
 GENERIC = r"что (?:именно )?(?:вы )?(?:хотите|хотели бы) уточнить|подсказать цену или доступные комплектации"
@@ -81,6 +84,24 @@ CASES = {
         Turn("Плойку вычёркивай. Сколько минимум мне доплатить за телефон с моим айфоном после оценки?",
              (48450,), allowed=(63450, 10000, 15000, 53450), concepts=(r"\bот\b|миним|предварит|осмотр|оцен",)),
         Turn("Передумал сдавать свой, оставлю себе. Сколько за один Pixel наличными?", (63450,)),
+    )),
+    "payment-correction": (PIXEL, (
+        Turn("Хочу чёрный Pixel на 512, сколько мне за него платить картой?", (102967,), (88765,)),
+        Turn("Стоп, 88 765 я по карте плачу или это за наличку?", (88765, 102967),
+             concepts=(r"сумма.{0,30}наличными",)),
+        Turn("Тогда не 512, а 256, и белый. Не бронируйте, только цену", (64900,), (75284,)),
+    )),
+    "trim-correction": (IPHONE, (
+        Turn("Хочу бордовый 18 Pro Max 256. В цене без трейд-ина сколько?", (111400,)),
+        Turn("Нет, беру обычный Pro в том же цвете, не Max. Цена?", (98700,)),
+        Turn("А 512 в этом цвете есть?", allowed=(98700,), concepts=(r"512",)),
+    )),
+    "trade-change": (PIXEL, (
+        Turn("Возьму Google Pixel 11 Pro XL 12/256 чёрный. Мой 14-й айфон 128, аккум 98%, без ремонтов. Его можно в зачёт?",
+             (63450,), allowed=(15000,), concepts=(r"14 на 128", r"осмотр")),
+        Turn("Айфон оставлю себе. Хочу к пикселю ещё AirPods Pro 3. Сколько за оба без обмена?",
+             (63450, 22115, 85565)),
+        Turn("Можно тогда только наушники? Телефон пока не нужен", (22115,)),
     )),
     "trust": (PIXEL, (
         Turn("В прошлый раз ехал зря, на месте дороже. Мне за чёрный телефон без обмена сколько брать наличкой?",
@@ -156,6 +177,8 @@ def config(provider):
 
 def model_call_role(messages):
     instructions = messages[0].get("content") if messages else None
+    if instructions == avito_turn_plan.PROMPT:
+        return "dialogue.planner"
     if instructions == avito_dialogue._WRITER:
         return "dialogue.writer"
     if instructions == avito_dialogue._VERIFIER:

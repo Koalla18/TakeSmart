@@ -77,6 +77,11 @@ _BOOKING_CONFIRM_QUESTION = re.compile(
     r"\b(?:оформить|забронировать|отложить)\b[^.!?\n]{0,60}\b(?:брон\w*|товар|его|её|его)\b", re.I,
 )
 _UPDATED_PRICE_QUESTION = re.compile(r"подходит вам эта цена\b")
+_BOOKING_DATA_QUESTION = re.compile(
+    r"(?:а )?(?:(?:если (?:я )?(?:бы (?:я )?)?(?:захочу|захотел[аи]?) (?:бронь|забронировать)) )?"
+    r"(?:(?:что|какие данные) (?:нужно|нужны)(?: (?:указать|написать|сообщить))?)"
+    r"(?: (?:для брони|для бронирования|чтобы забронировать))?"
+)
 _BOOKING_TIME = re.compile(r"\b(?:к|в)\s+([01]?\d|2[0-3])(?:(?::|\s+)([0-5]\d))?(?:\s+час(?:у|ам|а|ов)?)?\b", re.I)
 _TIME_ONLY_BOOKING_WORDS = frozenset((
     "а да тогда пожалуйста мне нам я мы на сегодня его ее их этот эту отложите отложи забронируйте "
@@ -96,6 +101,7 @@ _SEND_INFORMATION = re.compile(r"\bотправ\w*\s+(?:(?:мне|нам|пож�
                                r"(?:фото\w*|видео\w*|ссылк\w*|сообщени\w*|номер|чек|сч[её]т|реквизиты|цен\w*|прайс|адрес)\b", re.I)
 _CARRIER_LINK = re.compile(rf"\b(?:ссылк\w*|адрес)\s+(?:на\s+)?(?:{_CARRIER}|{_PICKUP_POINT})\b", re.I)
 _DECLINE_DELIVERY = re.compile(r"\b(?:без\s+доставки|не\s+доставкой|"
+                               r"от\s+доставки\s+(?:я\s+)?(?:отказал(?:ся|ась|ись)|отказываюсь)|"
                                r"доставк[ау]\s+(?:мне\s+)?не\s+(?:нужн[ао]|надо|хочу)|"
                                r"не\s+(?:нужн[ао]|надо|хочу)\s+(?:мне\s+)?доставк[ау]|"
                                r"не\s+отправляй(?:те)?)\b(?!\s+ли\b)", re.I)
@@ -120,9 +126,11 @@ _REGION = re.compile(r"\b(?:в (?:регион\w*|другой город)|по 
 _LOCAL = re.compile(r"\b(?:москв\w*|мск)\b", re.I)
 _SPLIT_TOPICS = re.compile(
     r"(?<=[?!.;])(?<!\bул\.)(?<!\bд\.)(?<!\bг\.)(?<!\bпр\.)\s+|\n+|(?:,\s*|\s+(?:и|а)\s+)(?=(?:а\s+|и\s+)?"
+    rf"(?:(?:можете|сможете)\b[^?!.;]{{0,52}}\b(?:{_CARRIER}|курьером|отправить|доставить)\b|"
+    r"(?:можно\s+(?:ли\s+)?)?(?:проверить|осмотреть)\b[^?!.;]{0,54}\b(?:до оплаты|перед оплатой)\b|"
     r"(?:(?:как(?:ая|ие|ой)?|можно(?: ли)?|есть ли|сколько стоит|хочу|могу|какая|по)\s+)?"
     rf"(?:(?:что|как)\s+(?:насч[её]т|с|по)\s+)?"
-    rf"(?:гаранти|достав|отправ|курьер|{_CARRIER}|{_PICKUP_POINT}|самовывоз|сколько|по\s*ч[её]м|цена|оплат|карт|кредит|рассроч|трейд|trade|обмен|сдать|адрес))", re.I,
+    rf"(?:гаранти|достав|отправ|курьер|{_CARRIER}|{_PICKUP_POINT}|самовывоз|сколько|по\s*ч[её]м|цена|оплат|карт|кредит|рассроч|трейд|trade|обмен|сдать|адрес)))", re.I,
 )
 _POLICY_HEADER = re.compile(r"^[А-ЯЁ][А-ЯЁ /-]{2,}(?:\s*:)?$")
 _REGION_POLICY = re.compile(r"^(?:в другие регионы|в регионы|по россии)\b", re.I)
@@ -135,9 +143,12 @@ _PURCHASE_PAUSE = re.compile(
     r"(?:(?:пока|еще|просто) ){0,3}(?:смотр(?:ю|им)|присматрива(?:юсь|емся)|выбира(?:ю|ем)|подума(?:ю|ем))|"
     r"(?:(?:надо|нужно|хочу|хотим) )?(?:еще )?(?:с [а-я-]+ )?посовет(?:оваться|уюсь|уемся)(?: с [а-я-]+)?|"
     r"(?:я |мы )?(?:напишу|напишем|вернусь|вернемся) (?:позже|потом)|"
+    r"не заморачивай(?:те)?сь|"
     r"пока (?:ничего )?не (?:бронируйте|откладывайте|оформляйте))"
 )
-_PAUSE_COURTESY = re.compile(r"спасибо(?: вам| большое| что (?:разобрались|объяснили|ответили))?|понял[аи]?|хорошо")
+_PAUSE_COURTESY = re.compile(
+    r"спасибо(?: вам| большое| что (?:разобрались|объяснили|ответили))?|понял[аи]?|хорошо|(?:ну )?ладно(?: понял[аи]?)?"
+)
 
 
 def unverified_prize_reply(pending: str, history: list[tuple[str, str]]) -> str | None:
@@ -175,7 +186,7 @@ def social_reply(text: str) -> str | None:
     normalized = normalize(text)
     if _ABOUT_BOT.fullmatch(normalized):
         return "Я виртуальный помощник TakeSmart. Могу проверить цену и варианты по прайсу. Если хотите, подключу менеджера."
-    if _HELLO.fullmatch(normalized):
+    if _HELLO.fullmatch(normalized) or re.fullmatch(r"првиет|прев[еи]т|привте|привт", normalized):
         return "Чем могу помочь с покупкой?"
     return None
 
@@ -232,13 +243,18 @@ def without_empty_questions(reply: str) -> str:
     kept = []
     for part in parts:
         words = normalize(part).strip("* ")
-        if words and _EMPTY_QUESTION.fullmatch(_CLARIFY_LEAD.sub("", words)):
+        if words and (_EMPTY_QUESTION.fullmatch(_CLARIFY_LEAD.sub("", words)) or re.fullmatch(
+            r"по .+ вам подсказать цену или доступные комплектации", words
+        )):
             continue
         kept.append(part)
     return "".join(kept).strip()
 
 
 def clarification_for(pending: str, subject: str | None = None) -> str:
+    if re.fullmatch(r"(?:а )?как (?:это |его |ее )?проверить (?:при покупке|до оплаты)", normalize(pending)):
+        item = f"у {subject}" if subject else "у товара"
+        return f"Что вы хотите проверить {item} перед покупкой — внешний вид или работу устройства?"
     if _SEND_INFORMATION.search(pending) and re.search(r"\b(?:фото\w*|видео\w*)\b", pending, re.I):
         return "Дополнительных фото и видео у меня сейчас нет. Могу проверить характеристики конкретной модели по прайсу."
     if re.search(r"\b(?:сколько|поч[её]м|цен[ауы])\b", pending, re.I) and re.search(
@@ -292,6 +308,8 @@ def booking_question_reply(pending: str, order_status: str | None, cancelable: b
     if _CONDITIONAL_BOOKING.search(words) and re.search(r"\b(?:напишу|скажу)\b", words) and "беру" in words:
         status = "" if order_status else "Сейчас брони нет. "
         return status + "Чтобы оформить бронь, нужно выбрать конкретный товар и указать имя, телефон и время самовывоза."
+    if _BOOKING_DATA_QUESTION.fullmatch(words):
+        return "Для брони понадобятся выбранная комплектация, имя, номер телефона и время самовывоза."
     if not order_status and "не" in tokens and tokens <= {
         "я", "пока", "просто", "только", "смотрю", "спрашиваю", "бронить", "бронировать",
         "не", "надо", "нужно", "бронируй", "бронируйте",
@@ -456,7 +474,12 @@ def _policy_sections(knowledge: str) -> dict[str, list[str]]:
         if _POLICY_HEADER.fullmatch(line):
             section = normalize(line)
         elif line:
-            sections.setdefault(section, []).append(line)
+            if any(pattern.match(line) for pattern in (_REGION_POLICY, _MOSCOW_POLICY, _SELF_PICKUP_POLICY)):
+                sections.setdefault("доставка", []).append(line)
+            elif not section and _WARRANTY_TERMS.search(line) and _TERM.search(line):
+                sections.setdefault("гарантия", []).append(line)
+            else:
+                sections.setdefault(section, []).append(line)
     return sections
 
 
@@ -509,6 +532,8 @@ def _purchase_before_shipping(part: str) -> str:
 _INSPECTION = re.compile(r"\b(?:провер(?:ить|ка|ку|ять)|осмотр(?:еть|а)?|посмотреть|включить)\b", re.I)
 _BEFORE_PAYMENT = re.compile(r"\b(?:до (?:оплаты|покупки)|перед (?:оплатой|покупкой))\b", re.I)
 _INSPECTED_PART = re.compile(r"\b(экран|диспле|камер|клавиатур|аккумулятор|упаковк)\w*", re.I)
+_BOX_WEIGHT = re.compile(r"\b(?:вес\w*|весят)\b[^.!?]{0,65}\b(?:коробк\w*|упаковк\w*)\b"
+                         r"|\b(?:коробк\w*|упаковк\w*)\b[^.!?]{0,65}\b(?:вес\w*|весят)\b", re.I)
 
 
 def shop_answers(pending: str, knowledge: str, history: list[tuple[str, str]]) -> ShopAnswers:
@@ -538,6 +563,9 @@ def shop_answers(pending: str, knowledge: str, history: list[tuple[str, str]]) -
     for part in parts:
         part = part.strip()
         if not part:
+            continue
+        if _BOX_WEIGHT.search(part) and not _NON_DELIVERY_PRICE.search(part):
+            answers.append("Точный вес коробки с комплектом в прайсе не указан.")
             continue
         if _INSPECTION.search(part) and _BEFORE_PAYMENT.search(part) and not _NON_DELIVERY_PRICE.search(part):
             component = _INSPECTED_PART.search(part)

@@ -25,6 +25,14 @@ def test_hypothetical_future_consent_does_not_book():
     assert "Сейчас брони нет" in reply and "оформлена" not in reply
 
 
+@pytest.mark.parametrize("text", ["Если бы я захотел бронь — какие данные нужны?", "Какие данные нужны для брони?"])
+def test_booking_requirements_question_does_not_advance_booking(text):
+    assert not booking_consent(text, [])
+    reply = booking_question_reply(text, None, False)
+    assert reply and "имя" in reply and "телефон" in reply
+    assert booking_question_reply(text + " А цена какая?", None, False) is None
+
+
 @pytest.mark.parametrize("text", [
     "Где можно сам телефон посмотреть до оплаты?", "Когда вы закроетесь сегодня?",
     "а в магазине где вас искать с приставкой, павильон какой?", "куда подъезжать? я не в курсе адреса",

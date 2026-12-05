@@ -7,7 +7,7 @@ from unittest.mock import patch, Mock
 from src.app.api.routers.avito_bot import test_chat as preview
 from src.app.core import avito_bot_service as bot, avito_dialogue, llm_client
 from src.app.core.avito_bot_engine import ChatContext
-from src.app.database.models.avito_bot import AvitoBotExample, AvitoChat
+from src.app.database.models.avito_bot import AvitoBotExample, AvitoBotRule, AvitoChat
 from src.app.database.session import AsyncSessionFactory, engine
 from src.app.schemas.avito_bot import AvitoBotConfig, TestIn as Preview
 
@@ -106,6 +106,71 @@ class DialogueFlow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.action, "handoff")
         self.assertEqual([e[0] for e in events], ["plan"])
 
+    async def test_macbook_shorthand_after_request_for_configuration(self):
+        price = "\n".join((
+            ROW,
+            "MacBook Air 15 M4 16/512 Starlight — 140 990 ₽",
+            "MacBook Air 15 M5 16/512 Sky Blue — 124 990 ₽",
+            "MacBook Air 15 M5 16/256 Silver — 104 990 ₽",
+            "MacBook Air 13 M5 16/512 Silver — 105 990 ₽",
+            "MacBook Pro 14 M5 16/512 Silver — 177 990 ₽",
+        ))
+        async with AsyncSessionFactory.begin() as db:
+            await bot.save_config(db, AvitoBotConfig(price_list=price, off_topic_silent=True,
+                                                     llm_provider="deepseek", llm_api_key="local-test"))
+        async def model(cfg, messages):
+            prompt = messages[0]["content"]
+            if prompt in {avito_dialogue._WRITER, avito_dialogue._VERIFIER}:
+                raise llm_client.LlmError("exercise safe reply without model wording")
+            return json.dumps({"queries": [], "goals": ["Интересуется покупкой"], "off_topic": True})
+
+        with patch.object(bot, "llm_call", new=model):
+            hello = await preview(Preview(item_title=LISTING, text="првиет"))
+            self.assertEqual(hello.action, "reply")
+            self.assertIn("Здравствуйте", hello.messages[0].text)
+            history = [{"author": "client", "text": "я хочу заказать мак"},
+                       {"author": "bot", "text": "Какой именно MacBook нужен — модель, диагональ экрана и память?"}]
+            context = dict(item_title=LISTING, history=history)
+            result = await preview(Preview(**context, text="эир 15 на 512 гб"))
+            answer = result.messages[0].text
+            for cost in ("140 990", "124 990"):
+                self.assertIn(cost, answer)
+            for cost in ("104 990", "105 990", "177 990", "73 250"):
+                self.assertNotIn(cost, answer)
+            self.assertIn("M4 или M5", answer)
+            self.assertIsNone(result.order)
+            next_history = [*history, {"author": "client", "text": "эир 15 на 512 гб"},
+                            *({"author": "bot", **m.model_dump()} for m in result.messages)]
+            follow = await preview(Preview(item_title=LISTING, history=next_history, text="а м5?"))
+            self.assertIn("124 990", follow.messages[0].text)
+            self.assertNotIn("140 990", follow.messages[0].text)
+            self.assertIsNone(follow.order)
+
+    async def test_short_model_answers_the_sellers_question_without_a_model_lookup_plan(self):
+        async with AsyncSessionFactory.begin() as db:
+            await bot.save_config(db, AvitoBotConfig(
+                price_list=ROW + "\nDyson V15 Detect — 51 990 ₽\nDyson V12 Detect Slim — 41 990 ₽",
+                llm_provider="deepseek", llm_api_key="local-test"))
+        history = [{"author": "client", "text": "Хочу пылесос"},
+                   {"author": "bot", "text": "Подскажите, пожалуйста, какую модель вы хотите?"}]
+        with patch.object(bot, "llm_call", side_effect=llm_client.LlmError("test outage")) as model:
+            result = await preview(Preview(item_title=LISTING, history=history, text="дайсон v15 detect"))
+        model.assert_awaited_once()
+        self.assertIn("51 990", result.messages[0].text)
+        self.assertNotIn("41 990", result.messages[0].text)
+        self.assertIsNone(result.order)
+
+    async def test_invalid_writer_without_facts_does_not_send_a_generic_customer_reply(self):
+        async def model(cfg, messages):
+            if messages[0]["content"] == avito_dialogue._WRITER:
+                return "invalid reply"
+            return json.dumps({"queries": [], "goals": ["Покупатель возвращается к предложению"]})
+        with patch.object(bot, "llm_call", new=model):
+            result = await preview(Preview(item_title=LISTING, text="Тот вариант вчера всё же иначе показали"))
+        self.assertEqual(result.action, "silent")
+        self.assertEqual(result.messages, [])
+        self.assertIn("уточнение не определено", result.reason)
+
     async def test_new_merchant_policy_can_answer_an_unseen_question(self):
         policy = "В примерочной можно настроить часы вместе с сотрудником за 12 минут."
         async with AsyncSessionFactory.begin() as db:
@@ -119,13 +184,35 @@ class DialogueFlow(unittest.IsolatedAsyncioTestCase):
                 return json.dumps({"reply": expected})
             if instructions == avito_dialogue._VERIFIER:
                 return json.dumps(dict.fromkeys(("grounded", "complete", "actions_safe", "contextual"), True))
-            self.assertNotIn("57 000", instructions)
-            import re
-            index = re.search(r'"(\d+)": "' + re.escape(policy), instructions).group(1)
+            evidence = json.loads(messages[-1]["content"])
+            self.assertNotIn("57 000", json.dumps(evidence, ensure_ascii=False))
+            index = next(key for key, fact in evidence["store_facts"].items() if fact == policy)
             return json.dumps({"queries": [], "policy_refs": [int(index)], "goals": ["Уточнить помощь с настройкой"]})
         with patch.object(bot, "llm_call", new=model):
             result = await preview(Preview(text="Если я застряну с настройкой часов, кто-нибудь покажет куда нажать и как долго это?"))
         self.assertIn(expected, result.messages[0].text)
+
+    async def test_a_verbatim_rule_cannot_swallow_another_question(self):
+        async with AsyncSessionFactory.begin() as db:
+            await bot.save_config(db, AvitoBotConfig(
+                knowledge="В магазине можно проверить экран до оплаты.\nНа новые смартфоны гарантия 12 месяцев.",
+                llm_provider="deepseek", llm_api_key="local-test"))
+            rule = AvitoBotRule(keywords=["гарантия"], verbatim=True, answer="Гарантия по талону.", sort=-100)
+            db.add(rule)
+        async def model(cfg, messages):
+            if messages[0]["content"] == avito_dialogue._WRITER:
+                data = json.loads(messages[-1]["content"])
+                self.assertIn("проверить экран до оплаты", data["basis"])
+                self.assertIn("12 месяцев", data["basis"])
+                raise llm_client.LlmError("writer unavailable")
+            return json.dumps({"queries": [], "topics": ["pickup", "warranty"],
+                               "goals": ["Проверить экран", "Узнать срок гарантии"]})
+        with patch.object(bot, "llm_call", new=model):
+            result = await preview(Preview(item_title=LISTING,
+                                           text="Проверить экран до оплаты можно лично? И гарантия на новый какая?"))
+        self.assertIn("проверить экран до оплаты", result.messages[0].text)
+        self.assertIn("12 месяцев", result.messages[0].text)
+        self.assertIsNone(result.rule_id)
 
     async def test_planner_cannot_swap_an_explicit_purchase_for_another_real_sku(self):
         async with AsyncSessionFactory.begin() as db:

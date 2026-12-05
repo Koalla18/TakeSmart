@@ -101,6 +101,18 @@ def test_rejected_or_postponed_item_is_not_another_purchase():
     assert len(purchase_clauses("хочу этот телефон и ещё PlayStation")) == 2
 
 
+@pytest.mark.parametrize(("question", "model", "capacity"), [
+    ("Сколько за обычный 18 про бордовый 256 и за свитч 2 256, каждый отдельно?", "iPhone 18 Pro", 256),
+    ("Почём 17 про макс на 512 и PlayStation 5 с дисководом?", "iPhone 17 Pro Max", 512),
+])
+def test_split_separate_products_before_resolving_short_phone_model(question, model, capacity):
+    first, second = purchase_clauses(question)
+    query, = price_request(ChatContext("iPhone 18 Pro Max 256 ГБ SIM + eSIM"), first, product_options=True).queries
+    assert query.model == model and query.attributes["storage_gb"] == capacity
+    assert "sim" not in query.attributes
+    assert any(console in product_words(second) for console in ("switch", "playstation"))
+
+
 def test_family_reference_never_silently_reuses_another_brand_or_version():
     assert not refers_to_listing_family("А почём этот мак за наличные?", ProductQuery(brand="Lenovo", category="computer", model="ThinkPad"))
     assert not refers_to_listing_family("а этот пиксель 42 Ultra почём?", ProductQuery.model_validate(PIXEL))

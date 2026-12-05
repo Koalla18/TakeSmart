@@ -73,6 +73,8 @@ def offer_reference(ctx: ChatContext, text: str, palette: catalog.ImportColors) 
 
 def wants_total(text: str) -> bool:
     words = normalize(text)
+    # A pair of SIMs describes one device. Leave unrelated «за оба» intact.
+    words = re.sub(r"\b(?:физически\w* (?:обе|две)|(?:обе|две) физически\w*|обе сим\w*)\b", " ", words)
     # A standalone final question can follow another instruction, e.g. removing one item.
     final_question = any(re.fullmatch(
         r"(?:(?:а|и|ну|тогда) )*(?:сколько (?:тогда )?(?:в итоге|по итогу|итого)|(?:в итоге|итого) сколько)"
@@ -407,10 +409,11 @@ def change_parts(text: str) -> list[str]:
 
 def wants_item_changes(text: str, selected: Groups | None = None) -> bool:
     kept = apply_removals(selected, text) if selected and _REMOVE.search(normalize(text)) else selected
-    return bool((kept != selected and (_DROP_ITEM.search(text) or re.search(r"\bне (?:беру|буду брать)\b", text, re.I)
+    return bool((kept != selected and (_DROP_ITEM.search(text) or re.search(r"\bне (?:беру|буду брать|нуж\w*)\b", text, re.I)
                                        or any(_mentions(text, g) for g in kept)))
                 or re.search(r"\b(?:добавь|заменим на|погорячился|только .{1,35} оставь|"
-                          r"только .{1,35} беру|без (?:(?:самой|самого|этих) )?(?:телефона|приставки|наушников|ноутбука)|"
+                          r"только (?:(?!\bне\b)[^,.!?;\n]){1,35} беру|"
+                          r"без (?:(?:самой|самого|этих) )?(?:телефона|приставки|наушников|ноутбука)|"
                           r"об[ае] цен\w*|поч[её]м кажд\w*|по ч[её]м кажд\w*|сколько за кажд\w*)\b", text, re.I))
 
 
