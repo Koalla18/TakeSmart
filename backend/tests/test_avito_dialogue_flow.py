@@ -33,6 +33,87 @@ class DialogueFlow(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         await engine.dispose()
 
+    async def test_model_switch_keeps_console_exchange_and_delivery_through_final_quote(self):
+        price = ("Google Pixel 11 Pro XL 12/256 ГБ Obsidian — 82 990 ₽\n"
+                 "Samsung Galaxy S26 12/256 ГБ Black 2 SIM — 74 990 ₽\n"
+                 "PlayStation 5 Slim Disk CFI-2115A 1 ТБ — 78 990 ₽")
+        knowledge = "ДОСТАВКА\nВ другие регионы — только СДЭК по полной оплате."
+        async with AsyncSessionFactory.begin() as db:
+            await bot.save_config(db, AvitoBotConfig(price_list=price, knowledge=knowledge, llm_provider="none",
+                                                     human_mode=False, trade_in_prices="iPhone 14 — до 15 000 ₽"))
+        history = []
+
+        async def say(text):
+            result = await preview(Preview(item_title=LISTING, history=history, text=text))
+            history.extend([{"author": "client", "text": text},
+                            *({"author": "bot", **message.model_dump()} for message in result.messages)])
+            self.assertEqual(result.action, "reply", result.reason)
+            self.assertIsNone(result.order)
+            return "\n".join(message.text for message in result.messages)
+
+        first = await say("Хочу чёрный Google Pixel 11 Pro XL 12/256 и плойку с дисководом. "
+                          "Мой айфон 14 возьмёте в зачёт? Отправите оба СДЭКом в Казань?")
+        for expected in ("82 990 ₽", "78 990 ₽", "iPhone 14", "СДЭК", "пункт выдачи"):
+            self.assertIn(expected, first)
+
+        changed = await say("Вместо Pixel хочу Samsung Galaxy S26 12/256 чёрный, две сим. "
+                            "Плойку оставьте. У моего айфона 128 гигов, аккум 99%, стекло родное.")
+        for expected in ("74 990 ₽", "iPhone 14", "15 000 ₽"):
+            self.assertIn(expected, changed)
+        self.assertNotIn("82 990 ₽", changed)
+
+        total = await say("Сколько в итоге за оба с моим айфоном?")
+        for expected in ("Galaxy S26", "PlayStation 5", "153 980 ₽", "138 980 ₽", "iPhone 14"):
+            self.assertIn(expected, total)
+        self.assertIn("Стоимость доставки в него не входит", total)
+        self.assertNotIn("82 990 ₽", total)
+
+        shipping = await say("А сколько отдельно за доставку?")
+        self.assertIn("СДЭК", shipping)
+        self.assertIn("пункт выдачи", shipping)
+        self.assertNotIn("в какой город", shipping)
+        self.assertNotIn("74 990 ₽", shipping)
+
+        address = await say("ПВЗ на ул. Тестовой, д. 14")
+        self.assertIn("адрес для доставки получил", address)
+        bare_total = await say("Свой айфон оставлю себе, сколько теперь за оба без обмена?")
+        self.assertIn("153 980 ₽", bare_total)
+        self.assertNotIn("138 980 ₽", bare_total)
+        self.assertNotIn("точную оценку", bare_total.lower())
+
+        shipping_again = await say("А доставка до этого пункта сколько выйдет?")
+        self.assertNotIn("какой пункт выдачи", shipping_again)
+        self.assertIn("тариф", shipping_again.lower())
+
+    async def test_delivery_question_preserves_selected_variant_after_shipping_is_cancelled(self):
+        price = ("iPhone 18 Pro Max 256 ГБ Burgundy eSIM — 120 990 ₽\n"
+                 "iPhone 18 Pro Max 512 ГБ Burgundy eSIM — 140 990 ₽\n"
+                 "iPhone 18 Pro Max 512 ГБ Burgundy SIM + eSIM — 153 990 ₽")
+        knowledge = "ДОСТАВКА\nВ другие регионы — только СДЭК по полной оплате."
+        async with AsyncSessionFactory.begin() as db:
+            await bot.save_config(db, AvitoBotConfig(price_list=price, knowledge=knowledge, llm_provider="none",
+                                                     human_mode=False))
+        history = []
+
+        async def say(text):
+            result = await preview(Preview(item_title=LISTING, history=history, text=text))
+            history.extend([{"author": "client", "text": text},
+                            *({"author": "bot", **message.model_dump()} for message in result.messages)])
+            self.assertEqual(result.action, "reply", result.reason)
+            return "\n".join(message.text for message in result.messages)
+
+        self.assertIn("120 990 ₽", await say("Хочу 18 про макс бургунди 256 только есим"))
+        followup = await say("А на 512 с физ. картой? И в Самару сможете отправить?")
+        for expected in ("153 990 ₽", "SIM + eSIM", "СДЭК", "пункт выдачи"):
+            self.assertIn(expected, followup)
+        self.assertNotIn("140 990 ₽", followup)
+        self.assertNotIn("картой —", followup)
+
+        pickup = await say("Доставка не нужна, сам заберу. Сколько в итоге наличными?")
+        self.assertIn("153 990 ₽", pickup)
+        self.assertNotIn("Стоимость доставки", pickup)
+        self.assertNotIn("пункт выдачи", pickup)
+
     async def test_compound_turns_apply_each_item_change_before_calculating_payment(self):
         price = ("iPhone 18 Pro Max 256 ГБ Burgundy eSIM — 120 990 ₽\n"
                  "iPhone 18 Pro Max 256 ГБ Burgundy SIM + eSIM — 130 990 ₽\n"

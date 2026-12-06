@@ -39,6 +39,17 @@ def test_colloquial_payment_questions_keep_the_quoted_variant():
         assert quote.payment == (None if "наликом" in phrase else "card")
 
 
+def test_physical_card_in_phone_configuration_is_sim_and_can_coexist_with_card_payment():
+    ctx = ChatContext("iPhone 17 Pro 256 ГБ, eSIM", None, None, [])
+    question = "Почём iPhone 17 Pro 256 Silver с физ. картой? Будет работать в России?"
+    quote = price_request(ctx, question)
+    assert quote and quote.payment is None
+    assert quote.queries[0].attributes["sim"] == "has_physical"
+    assert not asks_card(question)
+    assert asks_card(question + " А картой сколько выйдет?")
+    assert asks_card("Можно оплатить физической банковской картой?")
+
+
 def test_cash_or_card_question_about_previous_category():
     ctx = ChatContext("Pixel 11 Pro XL", None, None, [],
                       {"model": "AirPods Pro 3", "brand": "Apple", "category": "headphones",

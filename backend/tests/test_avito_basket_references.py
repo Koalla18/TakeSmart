@@ -63,6 +63,16 @@ def test_removal_operates_on_selection_only_when_explicit():
         assert basket.apply_removals(groups, text) == groups
 
 
+def test_hypothetical_model_replacement_keeps_both_confirmed_positions():
+    groups = [[PIXEL], [DISK]]
+    for message in ("А если вместо Pixel возьму Samsung Galaxy S26, сколько выйдет?",
+                    "Если Pixel заменим на Samsung Galaxy S26, какая будет цена?"):
+        assert basket.purchase_replacement(message) is None
+        assert basket.advance(groups, message, []) == groups
+    assert basket.purchase_replacement("Замени Pixel на Samsung Galaxy S26") == ("Pixel", "Samsung Galaxy S26")
+    assert basket.purchase_replacement("Вместо чёрного хочу синий", PALETTE) is None
+
+
 @pytest.mark.parametrize(("edition", "expected"), [("Digital", "Нет"), ("Disk", "Да")])
 @pytest.mark.parametrize("question", [
     "А в эту версию диск с игрой можно вставить?", "Можно на ней играть с диска?",

@@ -27,6 +27,11 @@ _NOUN = {
     'headphones': r'наушник\w*', 'haircare': r'стайлер\w*|фен\w*', 'accessory': r'аксессуар\w*',
 }
 _EXPLICIT_SWITCH = re.compile(r"\b(?:вместо|замен\w*|переключ\w*|лучше возьму)\b")
+_REPLACE_ITEM = re.compile(
+    r"\b(?:вместо\s+(?P<before>[^.!?;,\n]+?)\s*,?\s+(?:я\s+)?(?:хочу|беру|возьму|давайте)"
+    r"|замени(?:ть|м|те)?\s+(?P<after>[^.!?;,\n]+?)\s+на"
+    r"|(?P<named>[^.!?;,\n]+?)\s+замени(?:ть|м|те)?\s+на)\s+(?P<new>[^.!?;\n]+)", re.I,
+)
 _ORDINAL = re.compile(r"\b(перв|втор|трет|четверт)(?:ый|ой|ая|ое|ую|ого|ому|ий|ья|ье|ью|ьего|ьему)\b")
 _ORDINAL_STEMS = ("перв", "втор", "трет", "четверт")
 _REFERENCE_FILLER = quotes._PAYMENT_QUERY_WORDS | {
@@ -376,7 +381,13 @@ def quoted_groups(trace: list[dict], pending: str) -> Groups:
 
 
 def hypothetical_removal(pending: str) -> bool:
-    return bool(re.search(r"\bесли\b", pending, re.I) and _DROP_ITEM.search(pending))
+    if re.search(r"\bесли\b", pending, re.I) and _DROP_ITEM.search(pending):
+        return True
+    match = _REPLACE_ITEM.search(pending)
+    if not match:
+        return False
+    lead = re.split(r"[.!?;\n]", pending[:match.start("new")])[-1]
+    return bool(re.search(r"\b(?:если|можно ли|не (?:хочу|буду|надо|нужно|замени\w*)|подумаю)\b", lead, re.I))
 
 
 def advance(groups: Groups, pending: str, offered: Groups) -> Groups:
@@ -622,6 +633,37 @@ def adjust_query(base: ProductQuery, text: str, palette: catalog.ImportColors) -
     return base.model_copy(update={"attributes": {**base.attributes, **changes}})
 
 
+def purchase_replacement(text: str, palette: catalog.ImportColors | None = None) -> tuple[str, str] | None:
+    if not (match := _REPLACE_ITEM.search(text)) or hypothetical_removal(text):
+        return None
+    new = match["new"].strip()
+    _, sizes, colors = quotes._options(new, None, palette)
+    if quotes._short_variant_choice(new, sizes, colors, palette):
+        return None
+    return (match["before"] or match["after"] or match["named"]).strip(), new
+
+
+async def replace_position(session, revision: int | None, active: Groups, old: str, new: str,
+                           palette: catalog.ImportColors) -> Groups | None:
+    """Resolve both ends before changing one purchase position."""
+    named = await catalog.models_in_text(session, revision, old)
+    positions = [i for i, group in enumerate(active) if any(
+        _key(query) == _key(option) for query in named for option in group)]
+    if not positions:
+        positions = [i for i, group in enumerate(active) if _mentions(old, group)]
+    if len(positions) != 1:
+        return None
+    candidates = await catalog.models_in_text(session, revision, new)
+    if len(candidates) != 1:
+        return None
+    groups = list(active)
+    index, = positions
+    replacement = candidates[0]
+    previous = next((option for option in active[index] if _key(option) == _key(replacement)), None)
+    groups[index] = [adjust_query(previous or replacement, new, palette)]
+    return groups
+
+
 async def turn_groups(session, import_id, ctx: ChatContext, text: str, active: Groups,
                       palette: catalog.ImportColors) -> Groups:
     """Resolve each purchase clause separately; use the listing only for a matching reference."""
@@ -631,10 +673,6 @@ async def turn_groups(session, import_id, ctx: ChatContext, text: str, active: G
     if listing and not any(_key(q) == _key(listing) for g in remaining for q in g):
         references.append([listing])
     mentioned: Groups = []
-    replaced = re.search(r"\b(.+?)\s+замени(?:ть|м|те)? на (.+)", text, re.I)
-    if replaced:
-        remaining = [g for g in remaining if not _mentions(replaced[1], g)]
-        text = replaced[2]
     for part in change_parts(text):
         if _REMOVE.search(normalize(part)) and not _DECLINE_TRADE.search(part):
             continue
@@ -668,8 +706,6 @@ async def turn_groups(session, import_id, ctx: ChatContext, text: str, active: G
             mentioned.append(queries)
     if not mentioned:
         return remaining
-    if replaced:
-        return advance(remaining, "добавь", mentioned)
     if len(mentioned) > 1 and re.search(r"\bили\b", text, re.I):
         return [[q for group in mentioned for q in group][:24]]
     if len(mentioned) > 1:

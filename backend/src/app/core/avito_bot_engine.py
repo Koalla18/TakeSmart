@@ -613,26 +613,41 @@ class PiiMasker:
 
 # ── Примеры сотрудников ──────────────────────────────────────────────────────
 
+_PRICE_PREAMBLE = re.compile(
+    r"\b(?:цена в объявлении является максимальной суммой доплаты|"
+    r"розничная стоимость без участия в программе)\b"
+)
+_CONTEXTLESS_ANSWERS = {"да", "нет", "ок", "хорошо", "понял", "поняла", "верно", "спасибо"}
+
+
 def _words(text: str) -> set[str]:
     return {w for w in normalize(text).split() if len(w) >= 3}
 
 
 def pick_examples(question: str, examples: Sequence[tuple[str, str]], limit: int = 4,
                   min_score: float = 0.2) -> list[tuple[str, str]]:
-    """Похожие по словам вопросы (коэффициент Жаккара) — самые близкие первыми."""
+    """Подобрать разные примеры стиля по сходству вопросов."""
     q = _words(question)
     if not q:
         return []
     scored = []
     for ex_q, ex_a in examples:
+        answer = normalize(ex_a)
+        # Старый общий шаблон подменяет собой ответы про гарантию, доставку и SIM.
+        # Одиночное «да» теряет смысл без предыдущей реплики продавца.
+        if not answer or answer in _CONTEXTLESS_ANSWERS or _PRICE_PREAMBLE.search(answer):
+            continue
         w = _words(ex_q)
         if not w:
             continue
         score = len(q & w) / len(q | w)
         if score >= min_score:
-            scored.append((score, ex_q, ex_a))
+            scored.append((score, ex_q, ex_a, answer))
     scored.sort(key=lambda x: -x[0])
-    return [(q_, a_) for _, q_, a_ in scored[:limit]]
+    distinct = {}
+    for _, ex_q, ex_a, answer in scored:
+        distinct.setdefault(answer, (ex_q, ex_a))
+    return list(distinct.values())[:limit]
 
 
 # ── Напоминания ──────────────────────────────────────────────────────────────

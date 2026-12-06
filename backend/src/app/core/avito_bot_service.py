@@ -53,7 +53,8 @@ from src.app.core.integration_secrets import open_sealed, seal
 from src.app.core.avito_purchase import PickupDraft, PurchaseState, stored_purchase
 from src.app.core.avito_routine import (
     booking_details_reply, booking_history, timed_booking_prompt, without_empty_questions,
-    asks_for_staff, booking_consent, booking_question_reply, clarification_for, contains_payment_secret, customer_phones, customer_pickup_contacts,
+    asks_for_staff, booking_consent, booking_question_reply, clarification_for, contains_payment_secret,
+    customer_phones, customer_pickup_contacts, delivery_in_context,
     asks_store_visit, declines_booking, incomplete_delivery_address_reply, is_acknowledgement, pauses_purchase, pickup_booking,
     pickup_contact_turn, pickup_method_details,
     requires_staff, shop_answers, social_reply, unverified_prize_reply,
@@ -1424,12 +1425,18 @@ async def _decide(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatContext, 
         if bot_farewelled(ctx):
             return Decision("silent", reason="Покупатель ответил на прощание — молчим")
         return Decision("reply", f"Спасибо, что написали. Желаю {farewell_wish(now)}!", "rule")
-    if address_reply := incomplete_delivery_address_reply(pending_text, ctx.history):
+    past = ctx.history
+    tail = len(past)
+    while tail and past[tail - 1][0] == "client":
+        tail -= 1
+    if tail < len(past) and "\n".join(text for _, text in past[tail:]) == pending_text:
+        past = past[:tail]
+    if address_reply := incomplete_delivery_address_reply(pending_text, past):
         return Decision("reply", address_reply, "rule")
     if _VISIT.fullmatch(normalize(pending_text)):
         return Decision("reply", "Хорошо, будем ждать.", "rule")
     visit_text, search_text = store_visit_reply(cfg, pending_text)
-    services = shop_answers(search_text, cfg.knowledge, ctx.history)
+    services = shop_answers(search_text, cfg.knowledge, past)
     search_text = avito_quotes.chosen_color_after_correction(services.remaining, avito_catalog.import_colors(cfg.price_list))
     service_text = "\n\n".join(filter(None, (visit_text, " ".join(services.facts))))
     subject_name = (ctx.quoted_subject or {}).get("model") or ctx.item_title
@@ -1446,12 +1453,6 @@ async def _decide(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatContext, 
 
     if not search_text and (service_text or services.question):
         return Decision("reply", "\n\n".join(filter(None, (service_text, services.question))), "rule")
-    past = ctx.history
-    tail = len(past)
-    while tail and past[tail - 1][0] == "client":
-        tail -= 1
-    if tail < len(past) and "\n".join(text for _, text in past[tail:]) == pending_text:
-        past = past[:tail]
     if _DECLINED_DISCOUNT.search(search_text):
         search_text = _DECLINED_DISCOUNT.sub(" ", search_text).strip(" .,!?—-") or "Какая розничная цена?"
     if question := avito_exchange_context.direction_question(search_text):
@@ -1552,10 +1553,11 @@ async def _decide(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatContext, 
         return Decision("reply", comparison, "catalog", search=trace, price_reply=bool(results),
                         quoted_subject={**avito_quotes.quoted_subject(trace), "basket": avito_basket.dump_groups(active)}
                         if results else None)
-    purchase_change = avito_basket.wants_item_changes(retail, active)
+    replacement = avito_basket.purchase_replacement(retail, palette) if active else None
+    purchase_change = bool(replacement) or avito_basket.wants_item_changes(retail, active)
     offers = [q for group in active for q in group]
     removed = []
-    if planned and planned.remove_refs and not avito_basket.hypothetical_removal(retail):
+    if planned and planned.remove_refs and not (replacement or avito_basket.hypothetical_removal(retail)):
         if all(1 <= i <= len(offers) for i in planned.remove_refs):
             # A model can suggest a reference. The buyer's explicit change must independently authorize it.
             retained = avito_basket.apply_removals(active, retail)
@@ -1564,14 +1566,23 @@ async def _decide(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatContext, 
         r"\b(?:оформите|забронируйте|отложите)\b", normalize(pending_text)
     ):
         import_id = await avito_catalog.active_import(session, cfg.price_list)
-        groups = avito_basket.apply_removals(active, retail)
+        if replacement:
+            groups = await avito_basket.replace_position(session, import_id, active, *replacement, palette)
+            if groups is None:
+                reply = "Подскажите, пожалуйста, какую позицию заменить и на какую модель?"
+                return Decision("reply", "\n\n".join(filter(None, (
+                    reply, trade_terms() if wants_trade_in else None, service_text, services.question,
+                ))), "rule", quoted_subject={"basket": avito_basket.dump_groups(active)})
+        else:
+            groups = avito_basket.apply_removals(active, retail)
         if removed:
             groups = [g for g in groups if not any(q in removed for q in g)]
             if not groups:
                 return Decision("reply", "В подборке больше ничего не осталось.", "rule",
                                 quoted_subject={"basket": []})
         removed_item = len(groups) < len(active)
-        target = avito_basket.named_balance_target(retail, groups, palette) if balance_requested and not (removed and len(groups) == 1) else ""
+        target = (avito_basket.named_balance_target(retail, groups, palette)
+                  if balance_requested and not (replacement or removed and len(groups) == 1) else "")
         target_scope = None
         if target:
             target = re.split(r"\s+при\s+(?:\w+\s+)?оценке\b", target, maxsplit=1, flags=re.I)[0]
@@ -1584,7 +1595,7 @@ async def _decide(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatContext, 
                     reply = f"Цену на «{target}» по прайсу подтвердить не могу, поэтому доплату за эту модель пока не назову."
                     return Decision("reply", reply, "catalog")
                 groups = avito_basket.advance(active, target, [[r.query for r in selected.results]])
-        elif not removed and (purchase_change or avito_quotes.purchase_clauses(retail) or not groups or (
+        elif not (removed or replacement) and (purchase_change or avito_quotes.purchase_clauses(retail) or not groups or (
             total_requested and re.search(r"\b(?:slim|disk|digital|pro|на \d+|замени\w*)\b", retail, re.I)
         )):
             groups = await avito_basket.turn_groups(session, import_id, ctx, retail, active, palette)
@@ -1592,14 +1603,15 @@ async def _decide(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatContext, 
             if total_requested and avito_basket.needs_second_item(retail, groups):
                 return Decision("reply", f"Вижу {groups[0][0].model}. Какой второй товар включить в сумму?", "rule")
             scope = target_scope or (avito_basket.total_scope(retail, groups, palette) if total_requested else groups)
-            if balance_requested and len(scope) == 1:
+            if balance_requested and len(scope) == 1 and not replacement:
                 revised = [avito_basket.adjust_query(q, retail, palette) for q in scope[0]]
                 groups = [revised if g == scope[0] else g for g in groups]
                 scope = [revised]
             if not scope:
                 names = " или ".join(g[0].model for g in groups if g[0].model)
                 return Decision("reply", f"Для какого товара посчитать доплату — {names}?", "rule")
-            credit = (trade_assessment.limit_rub if exchange and trade_device and trade_assessment.condition_known
+            credit = (trade_assessment.limit_rub if (total_requested or not replacement) and exchange
+                      and trade_device and trade_assessment.condition_known
                       and trade_device.attributes.get("storage_gb") else None)
             device_label = f"{trade_device.model} на {trade_device.attributes['storage_gb']} ГБ" if credit else ""
             methods = avito_basket.split_payment(scope, retail)
@@ -1616,21 +1628,21 @@ async def _decide(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatContext, 
             if (exchange or wants_trade_in and not total_requested) and (not credit or not results or
                     not all(r.status == "exact" for r in results)):
                 summary += "\n\n" + trade_terms()
-            if (total_requested and not avito_quotes.pickup_plan(pending_text, past) and
-                    any(avito_quotes.requests_delivery(t) for who, t in [*past[-12:], ("client", pending_text)] if who == "client")):
+            if (total_requested and not avito_quotes.pickup_plan(pending_text, past)
+                    and delivery_in_context(pending_text, past)):
                 summary += "\n\nЭто расчёт за товары. Стоимость доставки в него не входит."
             trace = avito_quotes.quote_trace(results, True)
             retained = active if avito_basket.hypothetical_removal(retail) else groups
             return Decision("handoff" if exchange and trade_needs_inspection else "reply",
                             "\n\n".join(filter(None, (summary, card_terms if asks_card_fee else None,
-                                                     service_text, finance, transfer))), "catalog",
+                                                     service_text, services.question, finance, transfer))), "catalog",
                             reason="Нужна оценка сдаваемого устройства" if exchange and trade_needs_inspection else None,
                             search=trace, price_reply=bool(results),
                             quoted_subject={**avito_quotes.quoted_subject(trace), "basket": avito_basket.dump_groups(retained)})
     if (avito_quotes.trade_in_only(topic_text) or trade_callback or (trade and not retail)) and not (finance or transfer or asks_card):
         return Decision("handoff" if trade_needs_inspection else "reply",
                         "\n\n".join(filter(None, (trade_terms() if wants_trade_in else "Хорошо, продолжим без трейд-ина.",
-                                                   service_text, services.question if not wants_trade_in else None))), "rule",
+                                                   service_text, services.question))), "rule",
                         reason="Нужна оценка сдаваемого устройства" if trade_needs_inspection else None)
     basket = None
     if not avito_quotes.purchase_clauses(search_text) or booking_consent(search_text, ctx.history):
@@ -1666,7 +1678,7 @@ async def _decide(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatContext, 
             transfer,
             trade_terms() if wants_trade_in else None,
             service_text,
-            services.question if not wants_trade_in else None,
+            services.question,
             "По переводу и реквизитам поможет менеджер." if transfer_details else None,
         ))), "rule", reason=staff_reason)
     trade_only = trade_device is not None and (not trade or not retail)
@@ -1806,7 +1818,7 @@ async def _decide(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatContext, 
         price_text += f"\n\n{trade_terms()}"
     if quote and price_text and quote.followup and not wants_trade_in:
         price_text += f"\n\n{quote.followup}"
-    service_question = services.question if not wants_trade_in and not requested.intent.booking_requested else None
+    service_question = services.question if not requested.intent.booking_requested else None
     if price_text and (service_text or service_question):
         price_text = "\n\n".join(filter(None, (price_text, service_text, service_question)))
     if quote and price_text and transfer and (transfer_rate is None or "переводом —" not in price_text) and transfer not in price_text:

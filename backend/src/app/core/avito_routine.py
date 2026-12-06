@@ -647,6 +647,18 @@ def _delivery_requested(text: str) -> bool:
     return bool(_DELIVERY_REQUEST.search(_DECLINE_CARRIER.sub("", _DECLINE_DELIVERY.sub("", text))))
 
 
+def delivery_in_context(pending: str, history: list[tuple[str, str]]) -> bool:
+    """Use the buyer's latest delivery choice when explaining which charges a quote includes."""
+    turns = [text for author, text in history if author == "client"]
+    for turn in reversed([*turns, pending]):
+        for part in reversed(_SPLIT_TOPICS.split(turn)):
+            if _delivery_requested(part):
+                return True
+            if _DECLINE_DELIVERY.search(part) or _PICKUP_IN_PERSON.fullmatch(normalize(part)):
+                return False
+    return False
+
+
 def _delivery_area(text: str) -> str | None:
     text = _NEGATED_CITY.sub("", text)
     if re.search(r"\bиз\s+[а-яё-]+", text, re.I):
@@ -661,6 +673,28 @@ def _delivery_area(text: str) -> str | None:
     if _LOCAL.search(text):
         return "moscow"
     return None
+
+
+def _has_delivery_address(text: str) -> bool:
+    return bool(_ADDRESS_FRAGMENT.search(text) and _ADDRESS_NUMBER.search(text))
+
+
+def _delivery_address_context(history: list[tuple[str, str]]) -> tuple[bool, bool]:
+    asked, given = False, False
+    for author, message in history:
+        if author != "client":
+            if _DELIVERY.search(message) and _ADDRESS_REQUEST.search(message):
+                asked = not given
+            continue
+        shipping = _delivery_requested(message)
+        if (_DECLINE_DELIVERY.search(message) or _ADDRESS_CORRECTION.search(message)
+                or (shipping and _delivery_area(message))):
+            asked, given = False, False
+        if (asked or shipping) and _has_delivery_address(message) and not (
+            _OTHER_REQUEST.search(message) or mentions_product(message) or "?" in message
+        ):
+            asked, given = False, True
+    return asked, given
 
 
 def _purchase_before_shipping(part: str) -> str:
@@ -696,11 +730,11 @@ def shop_answers(pending: str, knowledge: str, history: list[tuple[str, str]]) -
     parts = _SPLIT_TOPICS.split(pending)
     last_answer = next((message for who, message in reversed(history) if who != "client"), "")
     asked_city = bool(re.search(r"в какой город|какой город доставки", last_answer, re.I))
-    asked_address = bool(_DELIVERY.search(last_answer) and _ADDRESS_REQUEST.search(last_answer))
+    asked_address, address_given = _delivery_address_context(history)
     current_area = _delivery_area(pending)
     delivery_in_turn = _delivery_requested(pending)
     # A buyer can send the destination and the shipping question in separate messages.
-    area = current_area or next((region for who, message in reversed(history[-10:]) if who == "client"
+    area = current_area or next((region for who, message in reversed(history) if who == "client"
                                  and (region := _delivery_area(message))), None)
     answers: list[str] = []
     remaining: list[str] = []
@@ -762,10 +796,11 @@ def shop_answers(pending: str, knowledge: str, history: list[tuple[str, str]]) -
         shipping = _delivery_requested(part) or (city_only and asked_city)
         if city_only and not shipping and delivery_in_turn:
             continue
-        if asked_address and _ADDRESS_FRAGMENT.search(part) and _ADDRESS_NUMBER.search(part) and not (
+        if asked_address and _has_delivery_address(part) and not (
             _OTHER_REQUEST.search(part) or mentions_product(part) or refers_to_listing(part) or "?" in part
         ):
             answers.append("Спасибо, адрес для доставки получил.")
+            asked_address, address_given = False, True
             continue
         if _STAFF_CASE.search(part) and shipping:
             remaining.append(part)
@@ -822,9 +857,12 @@ def shop_answers(pending: str, knowledge: str, history: list[tuple[str, str]]) -
                 r"\b(?:вместе|одн\w*\s+посылк\w*)\b", part, re.I
             ):
                 answers.append("Можно ли отправить оба товара одной посылкой, уточним по комплектациям и пункту выдачи.")
-            if not (_ADDRESS_FRAGMENT.search(part) and _ADDRESS_NUMBER.search(part)):
+            if not (_has_delivery_address(part) or address_given and not _delivery_area(part)):
                 next_question = ("Подскажите, пожалуйста, какой пункт выдачи СДЭК вам удобен?"
                                  if out_of_town else "Подскажите, пожалуйста, адрес доставки.")
+            elif (out_of_town and _DELIVERY_PRICE.search(shipping_question)
+                  and not re.search(r"\d\s*(?:₽|рубл\w*)", policy, re.I)):
+                answers.append("Точную стоимость доставки можно назвать после проверки тарифа СДЭК для выбранного пункта выдачи.")
         elif not destination or destination == "choice":
             next_question = "Подскажите, пожалуйста, в какой город нужна доставка?"
             if purchase:

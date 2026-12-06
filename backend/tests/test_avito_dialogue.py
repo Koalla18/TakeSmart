@@ -106,6 +106,23 @@ def test_single_revision_answers_the_question_in_the_requested_tone():
     assert json.loads(call.await_args_list[2].args[0][1]["content"])["revision"]["failed"] == ["complete"]
 
 
+def test_revision_covers_delivery_and_exchange_without_confirming_an_unavailable_color():
+    basis = ("Мятная версия по прайсу не подтверждается. Графитовая версия — 81 000 ₽. "
+             "В другие регионы отправляем СДЭКом. Точную оценку телефона подтвердим после осмотра.")
+    first = "Да, графитовый стоит 81 000 ₽."
+    revised = ("Мятную версию пока не могу подтвердить. Есть графитовая за 81 000 ₽. "
+               "В ваш город отправляем СДЭКом. Точную оценку вашего телефона подтвердим после осмотра.")
+    call = AsyncMock(side_effect=[encoded({"reply": first}),
+                                  encoded({**APPROVED, "complete": False, "contextual": False,
+                                           "repair": "missed_question"}),
+                                  encoded({"reply": revised}), encoded(APPROVED)])
+    assert run(call, pending="Мятный по такой же цене есть? До Казани отправите и что насчёт моего старого?",
+               basis=basis, history=[("client", "Хочу сдать старый телефон в зачёт.")]) == revised
+    review = json.loads(call.await_args_list[3].args[0][1]["content"])
+    assert review["basis"] == basis
+    assert review["reply"] == revised
+
+
 def test_factual_revision_is_checked_again_without_reusing_the_false_claim():
     wrong = "За чёрный картой выйдет 140 348 ₽."
     corrected = "За бордовый картой выйдет 140 348 ₽. До этого я перепутал цвет."

@@ -221,6 +221,24 @@ def test_pick_examples():
     assert pick_examples("привет", ex) == []
 
 
+def test_pick_examples_excludes_price_preamble_and_contextless_replies():
+    from src.app.core.avito_bot_engine import pick_examples
+
+    question = "Где и когда можно забрать?"
+    useful = ("Где можно забрать?", "Если хотите забрать в магазине, подскажу, как нас найти.")
+    alternative = ("Где забирать?", "Вам удобнее самовывоз или доставка?")
+    examples = [
+        (question, "Цена в объявлении является максимальной суммой доплаты в рамках trade-in. 78 990 ₽."),
+        (question, "Розничная стоимость без участия в программе — 79 990 ₽."),
+        (question, "Да."),
+        useful,
+        ("Где можно забрать сегодня?", useful[1].lower()),
+        alternative,
+    ]
+
+    assert pick_examples(question, examples, limit=2) == [useful, alternative]
+
+
 def test_parse_order():
     v = parse_llm_answer('{"reply": "Забронировала!", "handoff": false, "order": {"item": 1, "method": "pickup"}}')
     assert v.order == {"item": 1, "method": "pickup"}
