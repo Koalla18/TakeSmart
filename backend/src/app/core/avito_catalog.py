@@ -403,11 +403,11 @@ for _alias, _forms in {
 _CONSOLE_ACCESSORY = re.compile(r"\b(?:portal|vr2|horizon|дисковод|dual\s*sense|геймпад)\b")
 _CONSOLE_CODE = re.compile(r"\bcfi\s*(\d{4}[a-z])\b")
 _CONSOLE_NAME = re.compile(r"\bplaystation(?:\s*5\b|(?!\s*\d)\b)")
-_CONSOLE_DISK = re.compile(r"\b(?:disk|disc|дисковая|с\s+(?:дисководом|дисками))\b")
+_CONSOLE_DISK = re.compile(r"\b(?:disk|disc|дисковая|с\s+(?:дисководом|дисками|диском))\b")
 _CONSOLE_DIGITAL = re.compile(r"\b(?:digital|без\s+дисковода)\b")
 _CONSOLE_CHOICE = re.compile(
     r"(?:(?:а|мне|можно|хочу|нужна|интересует|лучше|возьму|наоборот|тогда)\s+)*"
-    r"(?:pro|slim|digital|дисковая|с дисководом|без дисковода|slim digital|slim disk)"
+    r"(?:pro|slim|digital|дисковая|с дисководом|с диском|без дисковода|slim digital|slim disk)"
 )
 _PRODUCT_BRANDS = {
     "iphone": "apple", "ipad": "apple", "macbook": "apple", "mac": "apple", "imac": "apple", "airpods": "apple",
@@ -471,7 +471,7 @@ def console_words(text: str) -> str:
 
 def console_edition(text: str) -> set[str]:
     words = console_words(text)
-    words = re.sub(r"\bне (?:с дисководом|с дисками|disk|disc|дисковая)\b", "digital", words)
+    words = re.sub(r"\bне (?:с дисководом|с дисками|с диском|disk|disc|дисковая)\b", "digital", words)
     words = re.sub(r"\bне (?:без дисковода|digital)\b", "disk", words)
     qualifiers = set(re.findall(r"\b(?:slim|pro)\b", words))
     if _CONSOLE_DIGITAL.search(words):
@@ -930,6 +930,8 @@ async def search(session: AsyncSession, import_id: int | None, query: ProductQue
     spread = []
     if spread_storage and "storage_gb" not in wanted:
         spread.append(variants.c.attributes["storage_gb"].astext)
+    if spread_storage and "color" in wanted and "sim" not in wanted and category == "smartphone":
+        spread.append(variants.c.attributes["sim"].astext)
     if len(allowed_colors) > 1:
         spread.append(variants.c.attributes["color"].astext)
     if macbook_size:

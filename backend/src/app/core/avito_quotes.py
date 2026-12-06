@@ -66,7 +66,7 @@ _TRADE_SEPARATOR = re.compile(
     r",?\s+но\s+(?=(?:я\s+)?(?:покупаю|куплю|беру|хочу купить)\b)|"
     r"(?:,\s*|\s+(?:и|а)\s+)(?=(?:(?:а|и|можно|могу|ли|я|вам|вы|не|буду|хочу|"
     r"хотел[аи]?\s+бы|потом|затем|еще|ещё|есть|подскажите|скажите|пожалуйста)\s+)*"
-    r"(?:сдать|сдавать|сдаю|сдам|примете|принимаете|возьм[её]те|обмен|трейд[\s-]*ин\w*|trade[\s-]*in|"
+    r"(?:сдать|сдавать|сдаю|сдам|со\s+сдачей|примете|принимаете|возьм[её]те|обмен|трейд[\s-]*ин\w*|trade[\s-]*in|"
     r"сколько\s+(?:дадите|за мой)|цен[ауые]|поч[её]м|сколько\s+стоит|гаранти\w*|достав\w*|"
     r"купить|оплат\w*|по карте|картой|наличными|налом|наликом|кредит)\b|"
     r"(?:а\s+|и\s+)?(?:(?:свой|мой|мою|свою)\s+)?(?:айфон\w*|iphone|самсунг\w*|samsung|телефон\w*)\b"
@@ -78,12 +78,12 @@ _TRADE_SEPARATOR = re.compile(
 _TRADE_TOPIC_START = re.compile(
     r"^(?:(?:нет|тогда|лучше|а|и|если|вс[её][ -](?:же|таки)|решу|можно|могу|ли|я|вам|вы|хочу|хотел[аи]?\s+бы|еще|ещё|есть|подскажите|скажите|пожалуйста)\W+)*"
     r"(?:в\s+(?=(?:trade|трейд)))?"
-    r"(?:сдать|сдам|сдаю|примете|принимаете|возьм[её]те|выкуп\w*|обмен\w*|трейд[\s-]*ин\w*|trade[\s-]*in|"
+    r"(?:сдать|сдам|сдаю|со\s+сдачей|примете|принимаете|возьм[её]те|выкуп\w*|обмен\w*|трейд[\s-]*ин\w*|trade[\s-]*in|"
     r"сколько\s+(?:дадите|за мо[йеё]))\b", re.I,
 )
 _DEPENDENT_PRODUCT = re.compile(r"\b(?:чехол\w*|стекл\w*|кабел\w*|адаптер\w*|зарядк\w*|ремонт\w*|замен\w*)\b", re.IGNORECASE)
 _COMPARISON = re.compile(r"\b(?:сравн\w*|кажд\w*|только не|кроме|или|не\s+ч[её]рн\w*)\b", re.IGNORECASE)
-_BARE_TRADE_IN = re.compile(r"\b(?:trade[\s-]*in|трейд[\s-]*ин\w*|сдать|сдам|сдаю)\b", re.IGNORECASE)
+_BARE_TRADE_IN = re.compile(r"\b(?:trade[\s-]*in|трейд[\s-]*ин\w*|сдать|сдам|сдаю|со\s+сдачей)\b", re.IGNORECASE)
 _EXCHANGE_CREDIT = re.compile(r"\bв\s+зач[её]т\b", re.I)
 _TRADE_CONTEXT = re.compile(
     r"\b(?:trade[\s-]*in|трейд[\s-]*ин\w*|в\s+зач[её]т|сда(?:ть|ю|ете|ёте|ваем\w*)|сдам|не\s+(?:можем\s+)?прин(?:ять|имаем))\b",
@@ -141,7 +141,8 @@ _KEEP_ITEM = re.compile(
 )
 _PRODUCT_CATEGORY = re.compile(r"\b(?:планшет\w*|смартфон\w*|ноутбук\w*|наушник\w*|пылесос\w*|приставк\w*)\b", re.IGNORECASE)
 _PHYSICAL_SIM = re.compile(r"\b(?:(?:физическ|обычн)\w*\s+(?:sim|сим(?:ку|ка)?)(?:[- ]карт\w*)?|"
-                           r"симк\w*\s+(?:физическ|обычн)\w*|с\s+(?:симкой|сим[- ]?картой))\b", re.I)
+                           r"симк\w*\s+(?:физическ|обычн)\w*|с\s+(?:sim|сим|симкой|сим[- ]?картой)|"
+                           r"(?:sim|сим)(?=\s+(?:есть|бывает|имеется)\b))\b", re.I)
 _BOTH_SIM = re.compile(rf"(?:{_PHYSICAL_SIM.pattern})\s*(?:и|\+|плюс)\s*{_ESIM_WORD}\b|"
                        rf"\b{_ESIM_WORD}\s*(?:и|\+|плюс)\s*(?:{_PHYSICAL_SIM.pattern})", re.I)
 _ORDINAL_OPTION = re.compile(
@@ -163,7 +164,7 @@ _VARIANT_FILLER = re.compile(
     r"\b(?:а|и|да не|да|мне|вам|у|вас|нужен|нужна|нужно|нужны|надо|хочу|хотел|хотела|"
     r"бы|можно|есть|имеется|бывает|в наличии|в|на|цвет|цвете|цвета|вариант|памяти|только|пожалуйста|подскажите|"
     r"наверное|наверно|пожалуй|лучше|думаю|взять|давайте|скорее всего|все таки|тогда|обратно|"
-    r"ой|тот же|такой же|та же|но|тоже|что показать|что посмотреть|главное|именно)\b"
+    r"ой|тот же|такой же|та же|но|тоже|что показать|что посмотреть|главное|именно|супер|давай|че|верси[яюией]+)\b"
 )
 _AVAILABILITY_TURN = re.compile(
     r"(?:(?:а|подскажите|пожалуйста) )*"
@@ -425,6 +426,7 @@ class QuoteRequest:
     followup: str | None = None
     contextual_product: bool = False
     catalog_words: str | None = None
+    introduction: str | None = None
 
 
 def asks_fixed_trade_value(text: str) -> bool:
@@ -510,7 +512,7 @@ def retail_part(pending: str, history: list[tuple[str, str]] | None = None) -> s
     correction = re.search(r"\bне\s+([^,.?!;\n]{1,80}),?\s+а\s+(.+)", purchase, re.I)
     if correction and mentions_product(correction[1]) and mentions_product(correction[2]):
         purchase = purchase[:correction.start()] + correction[2]
-    return purchase
+    return re.sub(r"\bхачу\b", "хочу", purchase, flags=re.I)
 
 
 def refers_to_listing(pending: str) -> bool:
@@ -713,7 +715,7 @@ def _family_offers(ctx: ChatContext, pending: str, palette: ImportColors | None,
 
 _SEPARATE_DRIVE = re.compile(r"\b(?:дисковод (?:отдельно|отдельный|почем|сколько стоит)|"
                              r"(?:сам|отдельный|отдельно|купить|нужен|почем|сколько стоит) дисковод)\b")
-_WANTS_DRIVE = re.compile(r"\b(?:с (?:дисками|дисководом)|без дисковода|не (?:digital|disk|disc))\b")
+_WANTS_DRIVE = re.compile(r"\b(?:с (?:дисками|диском|дисководом)|без дисковода|не (?:digital|disk|disc))\b")
 
 
 def _console_request(ctx: ChatContext, pending: str, listing: ProductQuery | None,
@@ -826,7 +828,9 @@ def cash_budget(purchase: str) -> int | None:
 
 
 def asks_for_product_options(pending: str) -> bool:
-    return bool((_PRODUCT_INTEREST.search(pending) or _SHORT_PRODUCT_ASK.fullmatch(product_words(pending)))
+    personal_choice = (re.search(r"^\s*(?:а\s+)?мне\s+(?:вообще\s+)?", pending, re.I)
+                       and mentions_product(pending) and has_model_identifier(pending))
+    return bool((_PRODUCT_INTEREST.search(pending) or personal_choice or _SHORT_PRODUCT_ASK.fullmatch(product_words(pending)))
                 and not _NOT_SHOPPING.search(pending)
                 and not _BOOKING_REQUEST.search(pending) and can_resolve_from_words(pending))
 
@@ -941,9 +945,46 @@ def _changed_model(subject: ProductQuery, text: str, palette: ImportColors | Non
     else:
         return None
     remainder = words[:choice.start()] + " " + words[choice.end():]
-    if set(remainder.split()) <= _REFERENCE_FILLER | {"что", "ватт", "в", "какую", "скоко", "размер", "размере"}:
+    if set(remainder.split()) <= _REFERENCE_FILLER | {"что", "ватт", "в", "какую", "скоко", "размер", "размере",
+                                                      "ага", "да", "дешманский"}:
         return target
     return None
+
+
+_ANC = r"(?:anc|шумодав\w*|(?:активн\w+ )?шумоподавлени\w*)"
+_ANC_QUESTION = re.compile(rf"(?:(?:а|и) )?(?:они|эти|эта версия|эта модель) (?:идут )?с {_ANC}")
+_ANC_PROMPT = re.compile(rf"\b(?:нуж\w*|хотите|интересует|подойдет)\b[^.!?\n]{{0,60}}\bс {_ANC}\s*\?")
+
+
+def _airpods_anc_choice(ctx: ChatContext, purchase: str, palette: ImportColors | None) -> QuoteRequest | None:
+    words = product_words(purchase)
+    if named := re.search(rf"\bairpods (\d+) (?:верси\w+ )?с {_ANC}\b", words):
+        if not _NOT_SHOPPING.search(purchase):
+            payment = "transfer" if _TRANSFER.search(purchase) else "card" if asks_card(purchase) else None
+            query = ProductQuery(brand="Apple", category="headphones", model=f"AirPods {named[1]} ANC")
+            return QuoteRequest([query], payment, variant_choice=True, contextual_product=True)
+    asks_about_current = bool(_ANC_QUESTION.fullmatch(words))
+    confirms_anc = bool(re.fullmatch(rf"(?:да|ага|нужна|нужно|хочу)(?: (?:мне )?с {_ANC}| (?:нужна|хочу|именно))?", words))
+    if not (asks_about_current or confirms_anc):
+        return None
+    subject, discussed = conversation_subject(ctx, palette)
+    subject = subject if discussed else listing_query(ctx.item_title, palette)
+    if not subject or subject.category != "headphones":
+        return None
+    current = re.fullmatch(r"airpods (\d+)( anc)?", product_words(subject.model or ""))
+    if not current:
+        return None
+    if confirms_anc:
+        history = ctx.spoken_history if ctx.spoken_history is not None else ctx.history
+        previous = next((text for who, text in reversed(history) if who in {"bot", "staff"}), "")
+        if not _ANC_PROMPT.search(previous.lower().replace("ё", "е")):
+            return None
+    target = subject if current[2] else subject.model_copy(update={"model": f"AirPods {current[1]} ANC", "model_id": None})
+    lead = None
+    if asks_about_current:
+        lead = ("Да, у этой версии есть активное шумоподавление." if current[2]
+                else f"У обычных AirPods {current[1]} активного шумоподавления нет. Оно есть у версии ANC.")
+    return QuoteRequest([target], variant_choice=True, contextual_product=True, introduction=lead)
 
 
 def _named_phone(text: str, *, iphone_context: bool = False) -> tuple[ProductQuery | None, str]:
@@ -953,8 +994,10 @@ def _named_phone(text: str, *, iphone_context: bool = False) -> tuple[ProductQue
     patterns = [(_IPHONE, "Apple"), (_SAMSUNG, "Samsung")]
     matches = [(match, brand) for pattern, brand in patterns
                for match in pattern.finditer(text)]
-    if not matches and iphone_context and not _OTHER_PRODUCT.search(text):
-        matches = [(match, "Apple") for match in _SHORT_IPHONE.finditer(text)]
+    if not matches and not _OTHER_PRODUCT.search(text):
+        matches = [(match, "Apple") for match in _SHORT_IPHONE.finditer(text)
+                   if iphone_context or (11 <= int(match["version"]) <= 19
+                                         and product_words(match["trim"]) in {"pro max", "promax"})]
     if len(matches) != 1:
         return None, text
     match, brand = matches[0]
@@ -1660,6 +1703,13 @@ def _keep_other_dimensions(ctx: ChatContext, purchase: str, palette: ImportColor
 def price_request(ctx: ChatContext, pending: str, import_colors: ImportColors | None = None, *,
                   product_options: bool = False) -> QuoteRequest | None:
     purchase = retail_part(pending)
+    purchase = re.sub(r"^\s*не,\s+(?=(?:давай|тогда|лучше)\b)", "", purchase, flags=re.I)
+    if re.match(r"^\s*или\s+", purchase, re.I):
+        colors = import_colors.mentions(purchase) if import_colors else color_mentions(purchase)
+        if len(colors) == 1:
+            purchase = re.sub(r"^\s*или\s+", "", purchase, flags=re.I)
+    if anc_choice := _airpods_anc_choice(ctx, purchase, import_colors):
+        return anc_choice
     if family_choice := _mac_family_choice(ctx, purchase, import_colors):
         return family_choice
     configured = (_macbook_configuration(ctx, purchase, import_colors)
@@ -1838,6 +1888,7 @@ def price_request(ctx: ChatContext, pending: str, import_colors: ImportColors | 
     color_menu = bool(_COLOR_TURN.fullmatch(short_turn) or any_color or excluded)
     variant_choice = bool(not named and not requires_interpretation and (
         keep_item or color_menu or resize or changed_model or _AVAILABILITY_TURN.fullmatch(short_turn)
+        or ("ram_gb" in extra and source and source.category == "computer" and len(short_turn.split()) <= 5)
         or ("sim" in extra and _PHYSICAL_SIM.search(purchase) and
             all(word in {"не", "а", "только", "мне", "нужна"} for word in normalize(_PHYSICAL_SIM.sub("", purchase)).split()))
         or _short_variant_choice(purchase, capacities, colors, import_colors)
@@ -1869,13 +1920,14 @@ def price_request(ctx: ChatContext, pending: str, import_colors: ImportColors | 
                             confirmation=confirmation)
     attrs = dict(source.attributes)
     if (previous and source is previous and listing and listing.attributes.get("sim")
+            and len({option.get("attributes", {}).get("sim") for option in options or []} - {None}) < 2
             and model_key(source.model or "", product_words(source.brand or "")) ==
                 model_key(listing.model or "", product_words(listing.brand or ""))):
         attrs.setdefault("sim", listing.attributes["sim"])
     if color_menu:
         attrs.pop("color", None)
     if named:
-        reference = subject if discussed else listing
+        reference = subject if discussed else anchored_listing
         if reference and model_key(reference.model or "", reference.brand or "") == model_key(named.model or "", named.brand or ""):
             attrs.update({k: v for k, v in reference.attributes.items() if k in ("sim", "region")})
     elif (not discussed and colors and not capacities and not variant_choice and not anchored_listing
@@ -1958,6 +2010,15 @@ def _shown_matches(result: SearchResult) -> list[Match]:
     candidates = exact or result.matches
     if not exact:
         return [match for match in candidates if match.relation == "same_model"][:1]
+    attributes = result.query.attributes
+    sim_types = {m.item.attributes.get("sim") for m in exact} - {None}
+    if "color" in attributes and "sim" not in attributes and len(sim_types) > 1:
+        by_configuration = {}
+        for match in exact:
+            attrs = match.item.attributes
+            key = attrs.get("storage"), attrs.get("sim"), attrs.get("color")
+            by_configuration.setdefault(key, match)
+        return list(by_configuration.values())[:6]
     storage = {m.item.attributes.get("storage") for m in exact}
     if "storage_gb" not in result.query.attributes and len(storage) > 1:
         first_by_variant = {}

@@ -17,6 +17,7 @@ _DECLINE_TRADE = re.compile(r"\b(?:без (?:(?:его|её|их) зач[её]т
 _ADD = re.compile(r"\b(?:к (?:нему|ней|ним)|добав\w*|плюс|(?:и|а|хочу|беру) ещ[её]|заодно|вдобавок|в придачу)\b", re.I)
 _DROP_ITEM = re.compile(r"\b(?:убери(?:те)?|убер[её]м|убира(?:ем|й(?:те)?)|выч[её]рк\w*)\b", re.I)
 _REMOVE = re.compile(rf"(?:{_DROP_ITEM.pattern})|\b(?:передумал\w*|погорячился|не (?:нуж\w*|надо|беру|брать|буду брать|буду покупать)|(?:брать|покупать) не буду|без|вместо)\b")
+_PRICE_AFTER_REMOVAL = re.compile(r"\b(?:(?:тогда|теперь)\s+)?(?:сколько|скок[ао]?|по\s*ч[её]м)\b")
 _ONLY = re.compile(r"\b(?:оставь\w*|только|один лишь)\b")
 _NOUN = {
     'smartphone': r'телефон\w*|смартфон\w*', 'console': r'плойк\w*|приставк\w*|консол\w*',
@@ -302,8 +303,11 @@ def apply_removals(groups: Groups, text: str) -> Groups:
         words = normalize(clause)
         if _DECLINE_TRADE.search(words):
             words = _DECLINE_TRADE.sub(" ", words)
-        if not (_ONLY.search(words) or _REMOVE.search(words)):
+        removal = _REMOVE.search(words)
+        if not (_ONLY.search(words) or removal):
             continue
+        if removal and (price_question := _PRICE_AFTER_REMOVAL.search(words, removal.end())):
+            words = words[:price_question.start()].strip()
         named = [g for g in kept if _mentions(words, g)]
         if not named and _DROP_ITEM.search(words) and (pos := _ordinal_index(words)) is not None:
             remainder = _DROP_ITEM.sub("", _ORDINAL.sub("", words))

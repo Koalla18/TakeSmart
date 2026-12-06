@@ -52,6 +52,23 @@ def test_pickup_accepts_short_reservation_offers_from_the_dialogue_writer(offer)
     assert pickup_booking("+7 000 000 00 00", history) == (visit, "Релизов Проверкин Тестович", "+70000000000")
 
 
+@pytest.mark.parametrize("visit", ["да давай не приеду через 30 минут в магазин",
+                                  "да давай приеду через 30 минут в магазин, но не бронируй",
+                                  "да давай если я приеду через 30 минут в магазин"])
+def test_pickup_colloquial_consent_rejects_cancellation_and_hypotheticals(visit):
+    history = [("bot", "Оформить бронь на этот вариант?"), ("client", visit),
+               ("bot", "Для брони напишите ФИО и телефон.")]
+    assert pickup_booking("Проверкина Алла Тестовна +7 000 000-00-00", history) is None
+
+
+def test_pickup_accepts_destination_before_arrival_and_one_message_with_contacts():
+    offer = [("bot", "Оформить бронь на этот вариант?")]
+    separate = "давай, к вам подъеду через 20 минут"
+    assert pickup_booking(separate, offer) == (separate, "", None)
+    combined = "да давай через 10 мин заберу, Проверкина Алла Тестовна +7 000 000-00-00"
+    assert pickup_booking(combined, offer) == ("через 10 мин заберу", "Проверкина Алла Тестовна", "+70000000000")
+
+
 def test_pickup_with_contacts_requires_prior_purchase_consent():
     method = ("bot", "Как удобнее: забрать в магазине или привезти курьером по Москве?")
     contact = "заберу через 3 минуты - Тестов Максим Сергеевич +7 000 000-00-00"

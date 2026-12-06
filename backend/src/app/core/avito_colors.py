@@ -61,7 +61,7 @@ COLORS.update(_LABELS)
 # Common ways buyers pronounce the supplier's finish names. Keep these exact
 # aliases separate from nearby colours: Glacier is not an alias for Blue.
 _SPOKEN = {
-    "бургунди": "burgundy", "бургунды": "burgundy", "бордо": "burgundy",
+    "бургунди": "burgundy", "бургунды": "burgundy", "бордо": "burgundy", "бургу": "burgundy",
     "глейшер": "glacier", "глэйшер": "glacier", "глейсер": "glacier",
     "обсидиан": "obsidian", "старлайт": "starlight", "миднайт": "midnight",
     "скай блю": "sky blue", "айси блю": "icy blue", "дип блю": "deep blue",

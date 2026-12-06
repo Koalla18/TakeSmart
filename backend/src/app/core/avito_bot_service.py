@@ -663,11 +663,18 @@ async def _pickup_booking_reply(session: AsyncSession, cfg: AvitoBotConfig, ctx:
         return None
     palette = avito_catalog.import_colors(cfg.price_list)
     groups = avito_basket.selections(ctx, palette)
-    if len(groups) != 1 or len(groups[0]) != 1:
-        return None
     if order_info and order_info[1] in CANCELABLE:
         return Decision("reply", "Заявка уже оформлена. Ждём вас в магазине.", "rule")
     visit, name, phone = booking
+    if not groups:
+        subject, discussed = avito_quotes.conversation_subject(ctx, palette)
+        if discussed and subject and subject.model:
+            groups = [[subject]]
+    if len(groups) != 1 or len(groups[0]) != 1:
+        if name and phone and len(groups) <= 1:
+            return Decision("handoff", "Спасибо, данные получил. Передам их сотруднику, чтобы он подтвердил комплектацию и оформил бронь.",
+                            "rule", reason="В диалоге не определилась одна комплектация для самовывоза")
+        return None
     if avito_quotes.reserve_on_day_of_pickup(visit, cfg.knowledge):
         return Decision("reply", "Бронь оформляем в день покупки. Напишите, пожалуйста, в день визита.", "rule")
     if avito_quotes.booking_needs_trade_quote(pending, ctx.history):
@@ -1630,6 +1637,8 @@ async def _decide(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatContext, 
         match.get("shown") for row in search_data for match in row["matches"]
     )):
         price_text += f"\n\n{card_terms}"
+    if quote and quote.introduction and price_text and not quote.clarification:
+        price_text = f"{quote.introduction}\n\n{price_text}"
     if quote and price_text and avito_quotes.bargaining(search_text):
         price_text = "Скидку заранее обещать не могу.\n\n" + price_text
     if quote and price_text and finance:
@@ -2244,8 +2253,11 @@ async def plan_chat_reply(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatC
                 decision.quoted_subject = dict(ctx.quoted_subject or {})
             decision.quoted_subject["basket"] = avito_basket.dump_groups(selected)
     exact_script = decision.source == "rule" and decision.rule and decision.rule.verbatim
+    sim_comparison = any(len({match["attributes"].get("sim") for match in row["matches"]
+                              if match.get("shown") and match["attributes"].get("sim")}) > 1
+                         for row in decision.search)
     if (plan and decision.action == "reply" and not (decision.order or decision.cancel_order or order_info
-                                                    or exact_script or plan.booking_requested)):
+                                                    or exact_script or plan.booking_requested or sim_comparison)):
         await _write_customer_reply(session, cfg, ctx, pending, decision, plan)
     if decision.order and not _BOOKING_CONFIRMED.search(normalize(decision.text or "")):
         decision.text = "\n\n".join(part for part in (decision.text, "Заявка оформлена.") if part)

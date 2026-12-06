@@ -91,7 +91,9 @@ _PICKUP_ARRIVAL = re.compile(
     r"(?:подъеду|приеду|подойду|зайду|заберу|самовывоз)"
     r"(?:\s+(?:через\s+\d{1,3}\s+(?:мин\w*|час\w*)|сегодня|завтра|послезавтра|к\s+\d{1,2}(?:[: ]\d{2})?))?\b", re.I,
 )
-_PICKUP_YES = re.compile(r"да(?: (?:я )?хочу)?|давайте|конечно|подтверждаю|оформляйте")
+_PICKUP_YES = re.compile(r"да(?: (?:я )?хочу| дава(?:й|йте))?|дава(?:й|йте)|конечно|подтверждаю|оформляйте")
+_PICKUP_DESTINATION = r"(?:в\s+(?:[мб]агазин|павильон)|к\s+вам|сам[аи]?)"
+_PICKUP_LOCATION = re.compile(rf"\s+{_PICKUP_DESTINATION}\b", re.I)
 _FULFILMENT_QUESTION = re.compile(
     r"\b(?:забрать|самовывоз)\b[^.!?\n]{0,100}\b(?:достав\w*|привез\w*|курьер\w*)\b[^.!?\n]*\?|"
     r"\b(?:достав\w*|привез\w*|курьер\w*)\b[^.!?\n]{0,100}\b(?:забрать|самовывоз)\b[^.!?\n]*\?", re.I,
@@ -408,12 +410,20 @@ def _pickup_choice(text: str, previous: list[tuple[str, str]]) -> tuple[str, str
     if not previous or previous[-1][0] == "client" or "?" in text or _NO_RESERVE.search(normalize(text)):
         return None
     arrival = _PICKUP_ARRIVAL.search(text)
-    if not arrival or declines_booking(text):
+    if (not arrival or declines_booking(text) or _CONDITIONAL_BOOKING.search(normalize(text))
+            or re.search(r"\bне\s*$", text[:arrival.start()], re.I)):
         return None
-    remainder = (text[:arrival.start()] + " " + text[arrival.end():]).strip(" ,.-—–\n")
+    location = _PICKUP_LOCATION.match(text, arrival.end())
+    end = location.end() if location else arrival.end()
+    prefix = re.sub(rf"\b{_PICKUP_DESTINATION}[\s,]*$", "", text[:arrival.start()], flags=re.I)
+    suffix = text[end:].strip(" ,.-—–\n")
+    remainder = (prefix + " " + suffix).strip(" ,.-—–\n")
     latest = previous[-1][1]
-    if _PICKUP_OFFER.search(latest) and _PICKUP_YES.fullmatch(normalize(remainder)):
-        return text, "", None
+    if _PICKUP_OFFER.search(latest):
+        if _PICKUP_YES.fullmatch(normalize(remainder)):
+            return text, "", None
+        if _PICKUP_YES.fullmatch(normalize(prefix)) and (contacts := _pickup_contacts(suffix)):
+            return arrival[0], *contacts
     if _FULFILMENT_QUESTION.search(latest) and any(
         _agrees_to_book(normalize(message)) for author, message in previous[-2:-1] if author == "client"
     ):

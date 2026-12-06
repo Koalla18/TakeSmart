@@ -20,9 +20,11 @@ def test_quote_of_one_item_does_not_clear_other_selection():
     assert basket.apply_removals(active, "только на цену посмотрю, приставку не убирай") == groups
     assert basket.apply_removals(active, "без самой приставки вернуть пиксель") == [[PIXEL]]
     assert basket.apply_removals(active, "плойку в итоге не беру а телефон за сколько") == [[PIXEL]]
+    assert basket.apply_removals(active, "а плойку не беру тогда скок за пиксель?") == [[PIXEL]]
     assert basket.apply_removals(active, "плойка без дисковода?") == groups
     assert basket.apply_removals(active, "телефон без обмена") == groups
     assert basket.apply_removals(active, "только картой за Pixel") == groups
+    assert basket.apply_removals(active, "Только за телефон по карте сколько?") == groups
     palette = catalog.import_colors("")
     assert basket.total_scope("итог за пиксель", groups, palette) == [[PIXEL]]
     assert basket.total_scope("цена за оба", groups, palette) == groups
