@@ -698,6 +698,26 @@ async def _pickup_booking_reply(session: AsyncSession, cfg: AvitoBotConfig, ctx:
     return Decision("reply", f"Самовывоз · {card.name}.\nНаш адрес — {cfg.pickup_address.rstrip('.')}.", "rule", order=order)
 
 
+async def _accept_alternative_reply(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatContext,
+                                    pending: str) -> Decision | None:
+    accepted = avito_basket.accepted_alternative(ctx, pending)
+    if not accepted:
+        return None
+    query, offered_price = accepted
+    import_id = await avito_catalog.active_import(session, cfg.price_list)
+    result = await avito_catalog.search(session, import_id, query, limit=2, allow_other_models=False,
+                                        palette=avito_catalog.import_colors(cfg.price_list))
+    exact = [match for match in result.matches if match.relation == "exact"]
+    if len(exact) != 1:
+        return Decision("reply", "Не могу подтвердить выбранную комплектацию по актуальному прайсу. "
+                        "Подобрать другой вариант?", "rule")
+    price = int(exact[0].item.price)
+    followup = (f"Сейчас этот вариант стоит {format_price(price)} ₽ без trade-in. Подходит вам эта цена?"
+                if price != offered_price else "Как вам удобнее получить товар — забрать в магазине или оформить доставку?")
+    reply = f"{avito_quotes.format_quote([result])}\n\n{followup}"
+    return Decision("reply", reply, "catalog", search=avito_quotes.quote_trace([result], True), price_reply=True)
+
+
 async def _planned_queries(session: AsyncSession, import_id: int | None, plan: avito_catalog.SearchIntent,
                            ctx: ChatContext, purchase: str, palette: avito_catalog.ImportColors) -> list[avito_catalog.ProductQuery]:
     """Resolve model-selected subjects against purchase words or a real conversation/listing reference."""
@@ -2201,6 +2221,8 @@ async def plan_chat_reply(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatC
                           greet: bool | None = None) -> tuple[Decision, list[PlannedReply]]:
     greet = is_first_reply(ctx) if greet is None else greet
     decision = await _pickup_booking_reply(session, cfg, ctx, pending, item_id, order_info)
+    if decision is None and not order_info:
+        decision = await _accept_alternative_reply(session, cfg, ctx, pending)
     plan = None
     if decision is None:
         plan = await _understand_turn(cfg, ctx, pending)

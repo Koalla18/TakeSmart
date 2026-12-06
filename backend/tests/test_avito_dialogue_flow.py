@@ -31,6 +31,68 @@ class DialogueFlow(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         await engine.dispose()
 
+    async def test_short_mac_choice_then_acceptance_of_alternative_and_pickup_in_one_turn(self):
+        alternative = "MacBook Pro 14 M5 Pro 24/1 ТБ, Black"
+        price = (f"{alternative} — 225 990 ₽\nMacBook Pro 14 M5 16/512 Black — 171 990 ₽\n"
+                 "MacBook Air 15 M5 16/512 Sky Blue — 124 990 ₽")
+        cfg = AvitoBotConfig(enabled=True, price_list=price, orders_enabled=True, llm_provider="none", human_mode=False)
+        async with AsyncSessionFactory.begin() as db:
+            await bot.save_config(db, cfg)
+            card = Product(name=alternative, slug=str(uuid4()), brand="Apple", price=1, stock_quantity=1)
+            db.add(card)
+            await db.flush()
+
+        history = []
+
+        async def turn(text):
+            result = await preview(Preview(item_title=LISTING, history=history, text=text))
+            history.extend([{"author": "client", "text": text},
+                            *({"author": "bot", **m.model_dump()} for m in result.messages)])
+            return result, "\n".join(m.text for m in result.messages)
+
+        _, answer = await turn("мак на м5 512 гб")
+        self.assertIn("M5 с накопителем 512 ГБ", answer)
+        self.assertIn("MacBook Air, MacBook Pro", answer)
+        _, answer = await turn("че такое?")
+        self.assertIn("Какой Mac вам нужен", answer)
+        _, answer = await turn("про")
+        self.assertIn("171 990", answer)
+        self.assertNotIn("124 990", answer)
+        _, answer = await turn("мак про 14 м5 про 512")
+        self.assertIn("225 990", answer)
+        self.assertIn("1024 ГБ вместо 512 ГБ", answer)
+        result, answer = await turn("да беру")
+        self.assertIn("225 990", answer)
+        self.assertIn("забрать в магазине", answer)
+        self.assertEqual(result.messages[0].quoted_subject["attributes"]["storage_gb"], 1024)
+        self.assertIsNone(result.order)
+
+        with patch.object(bot, "search_products", AsyncMock(return_value=[card])):
+            result, answer = await turn("заберу через 3 минуты - Тестов Максим Сергеевич +7 000 000-00-00")
+        self.assertEqual(result.order_status, "pending", answer)
+        self.assertEqual(result.order["product_id"], str(card.id))
+        self.assertEqual(result.order["price"], 225990)
+        self.assertEqual(result.order["comment"], "Покупатель: заберу через 3 минуты")
+        self.assertIn("Заявка оформлена", answer)
+
+        async with AsyncSessionFactory.begin() as db:
+            chat = AvitoChat(avito_chat_id=f"pickup-alt-{uuid4()}", item_title=LISTING, is_simulated=True)
+            db.add(chat)
+            await db.flush()
+            message = AvitoMessage(chat_id=chat.id, author="bot", status="scheduled", text=answer, order_payload=result.order)
+            db.add(message)
+            await db.flush()
+            chat_id, message_id = chat.id, message.id
+        with patch.object(bot, "send_order_push", new=AsyncMock()):
+            await bot.deliver_due_message(message_id)
+        async with AsyncSessionFactory() as db:
+            self.assertEqual((await db.get(AvitoMessage, message_id)).status, "sent")
+            chat = await db.get(AvitoChat, chat_id)
+            order = await db.get(Order, chat.order_id)
+            await db.refresh(order, attribute_names=["items"])
+            self.assertEqual(order.items[0].product_id, card.id)
+            self.assertEqual(order.total_amount, 225990)
+
     async def test_pickup_after_short_confirmation_preserves_selected_macbook_and_saves_order(self):
         mac = "MacBook Pro 14 M5 24/512 ГБ, Black"
         other = "MacBook Pro 14 M5 16/512 ГБ, Black"

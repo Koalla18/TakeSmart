@@ -71,6 +71,25 @@ def offer_reference(ctx: ChatContext, text: str, palette: catalog.ImportColors) 
     return None
 
 
+def accepted_alternative(ctx: ChatContext, text: str) -> tuple[ProductQuery, int] | None:
+    """Resolve consent to the single substitute the buyer was just offered."""
+    if not re.fullmatch(r"(?:да )?(?:беру|возьму|подходит|подойдет|устраивает|давайте)", normalize(text)):
+        return None
+    subject = ctx.quoted_subject or {}
+    options = subject.get("options") or []
+    if not subject.get("model") or len(options) != 1:
+        return None
+    option = ProductQuery.model_validate(options[0])
+    requested = subject.get("attributes", {})
+    if not any(key in option.attributes and option.attributes[key] != value for key, value in requested.items()):
+        return None
+    previous = next((message for who, message in reversed(ctx.history) if who != "client"), "")
+    rows = [row for line in previous.splitlines() if (row := quotes._SENT_PRICE.fullmatch(line))]
+    if len(rows) == 1:
+        return option, int("".join(rows[0]["retail"].split()))
+    return None
+
+
 def wants_total(text: str) -> bool:
     words = normalize(text)
     # A pair of SIMs describes one device. Leave unrelated «за оба» intact.

@@ -1527,6 +1527,41 @@ def _macbook_configuration(ctx: ChatContext, purchase: str, palette: ImportColor
     return ProductQuery(brand="Apple", category="computer", model=name, attributes=extra)
 
 
+def _mac_family_choice(ctx: ChatContext, purchase: str, palette: ImportColors | None) -> QuoteRequest | None:
+    def partial_request(text: str) -> ProductQuery | None:
+        match = re.fullmatch(r"(?:(?:да|а|я|хочу|нужен|нужна|ищу)\s+)*(?:мак|макбук|mac|macbook)\s+(.+)",
+                             text.strip(" \t?!.,"), re.I)
+        if match:
+            # Parse only the shared chip and storage. The product line still needs the buyer's choice.
+            query = _macbook_configuration(ChatContext(), f"MacBook Pro {match[1]}", palette)
+            if query and query.attributes.get("storage_gb") and re.fullmatch(r"MacBook Pro M\d+", query.model or ""):
+                return query
+        return None
+
+    question = "Какой Mac вам нужен — MacBook Air, MacBook Pro или настольный Mac?"
+    if partial := partial_request(purchase):
+        chip = partial.model.split()[-1]
+        capacity = int(partial.attributes["storage_gb"])
+        size = f"{capacity // 1024} ТБ" if capacity % 1024 == 0 else f"{capacity} ГБ"
+        return QuoteRequest([], clarification=f"Понял, нужен Mac на {chip} с накопителем {size}. {question}")
+    response = re.fullmatch(r"(?:да )?(air|эйр|эир|pro|про)|(?:че|что) такое|что случилось", normalize(purchase))
+    if not response:
+        return None
+    history = ctx.spoken_history if ctx.spoken_history is not None else ctx.history
+    for author, message in reversed(history[-12:]):
+        if author != "client" or normalize(message) == normalize(purchase):
+            continue
+        if partial := partial_request(retail_part(message)):
+            if not response[1]:
+                return QuoteRequest([], clarification=question)
+            family = product_words(response[1]).title()
+            return QuoteRequest([partial.model_copy(update={"model": partial.model.replace("MacBook Pro", f"MacBook {family}")})],
+                                contextual_product=True, variant_choice=True)
+        if mentions_product(retail_part(message)):
+            break
+    return None
+
+
 _NO_CELLULAR = re.compile(r"\b(?:без (?:lte|cellular|сим\w*|сотов\w*|мобильн\w*)|"
                           r"(?:lte|cellular|сотов\w*) не (?:беру|нуж\w*)|(?:только|просто) wifi)\b")
 _WITH_CELLULAR = re.compile(
@@ -1625,6 +1660,8 @@ def _keep_other_dimensions(ctx: ChatContext, purchase: str, palette: ImportColor
 def price_request(ctx: ChatContext, pending: str, import_colors: ImportColors | None = None, *,
                   product_options: bool = False) -> QuoteRequest | None:
     purchase = retail_part(pending)
+    if family_choice := _mac_family_choice(ctx, purchase, import_colors):
+        return family_choice
     configured = (_macbook_configuration(ctx, purchase, import_colors)
                   or _keep_other_dimensions(ctx, purchase, import_colors))
     choices = [configured] if configured else _apple_radio_and_case(ctx, purchase, import_colors)

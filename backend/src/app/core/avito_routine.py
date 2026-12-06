@@ -88,10 +88,14 @@ _PICKUP_CONTACT_PROMPT = re.compile(
 )
 _PICKUP_ARRIVAL = re.compile(
     r"\b(?:(?:через\s+\d{1,3}\s+(?:мин\w*|час\w*)|сейчас|сегодня|завтра|послезавтра)\s+)?"
-    r"(?:подъеду|приеду|подойду|зайду|самовывоз)"
-    r"(?:\s+(?:сегодня|завтра|послезавтра|к\s+\d{1,2}(?:[: ]\d{2})?))?\b", re.I,
+    r"(?:подъеду|приеду|подойду|зайду|заберу|самовывоз)"
+    r"(?:\s+(?:через\s+\d{1,3}\s+(?:мин\w*|час\w*)|сегодня|завтра|послезавтра|к\s+\d{1,2}(?:[: ]\d{2})?))?\b", re.I,
 )
 _PICKUP_YES = re.compile(r"да(?: (?:я )?хочу)?|давайте|конечно|подтверждаю|оформляйте")
+_FULFILMENT_QUESTION = re.compile(
+    r"\b(?:забрать|самовывоз)\b[^.!?\n]{0,100}\b(?:достав\w*|привез\w*|курьер\w*)\b[^.!?\n]*\?|"
+    r"\b(?:достав\w*|привез\w*|курьер\w*)\b[^.!?\n]{0,100}\b(?:забрать|самовывоз)\b[^.!?\n]*\?", re.I,
+)
 _BOOKING_DATA_QUESTION = re.compile(
     r"(?:а )?(?:(?:если (?:я )?(?:бы (?:я )?)?(?:захочу|захотел[аи]?) (?:бронь|забронировать)) )?"
     r"(?:(?:что|какие данные) (?:нужно|нужны)(?: (?:указать|написать|сообщить))?)"
@@ -400,6 +404,25 @@ def _pickup_contacts(text: str) -> tuple[str, str | None] | None:
     return (name, phone) if name or phone else None
 
 
+def _pickup_choice(text: str, previous: list[tuple[str, str]]) -> tuple[str, str, str | None] | None:
+    if not previous or previous[-1][0] == "client" or "?" in text or _NO_RESERVE.search(normalize(text)):
+        return None
+    arrival = _PICKUP_ARRIVAL.search(text)
+    if not arrival or declines_booking(text):
+        return None
+    remainder = (text[:arrival.start()] + " " + text[arrival.end():]).strip(" ,.-—–\n")
+    latest = previous[-1][1]
+    if _PICKUP_OFFER.search(latest) and _PICKUP_YES.fullmatch(normalize(remainder)):
+        return text, "", None
+    if _FULFILMENT_QUESTION.search(latest) and any(
+        _agrees_to_book(normalize(message)) for author, message in previous[-2:-1] if author == "client"
+    ):
+        contacts = _pickup_contacts(remainder) if remainder else ("", None)
+        if contacts is not None:
+            return arrival[0], *contacts
+    return None
+
+
 def pickup_booking(pending: str, history: list[tuple[str, str]]) -> tuple[str, str, str | None] | None:
     """Recover explicit pickup consent and contacts from the messages the buyer actually saw."""
     turns = list(history[-16:])
@@ -407,16 +430,13 @@ def pickup_booking(pending: str, history: list[tuple[str, str]]) -> tuple[str, s
         turns.pop()
     if not turns or declines_booking(pending) or _NO_RESERVE.search(normalize(pending)) or "?" in pending:
         return None
+    if choice := _pickup_choice(pending, turns):
+        return choice
     latest = turns[-1][1]
     contact = _pickup_contacts(pending)
     price_accepted = bool(_UPDATED_PRICE_QUESTION.search(normalize(latest)) and _ACCEPT_PRICE.fullmatch(normalize(pending)))
     if (contact and _PICKUP_CONTACT_PROMPT.search(latest)) or price_accepted:
         name, phone = contact or ("", None)
-    elif _PICKUP_OFFER.search(latest):
-        arrival = _PICKUP_ARRIVAL.search(pending)
-        if arrival and _PICKUP_YES.fullmatch(normalize(pending[:arrival.start()] + " " + pending[arrival.end():])):
-            return pending, "", None
-        return None
     else:
         return None
 
@@ -426,13 +446,12 @@ def pickup_booking(pending: str, history: list[tuple[str, str]]) -> tuple[str, s
             if not (_PICKUP_CONTACT_PROMPT.search(message) or _UPDATED_PRICE_QUESTION.search(normalize(message))):
                 break
             continue
-        arrival = _PICKUP_ARRIVAL.search(message)
-        if arrival and not declines_booking(message) and not _NO_RESERVE.search(normalize(message)) and "?" not in message:
-            previous = turns[position - 1] if position else None
-            affirmed = (previous and previous[0] != "client" and _PICKUP_OFFER.search(previous[1])
-                        and _PICKUP_YES.fullmatch(normalize(message[:arrival.start()] + " " + message[arrival.end():])))
-            if affirmed or _agrees_to_book(normalize(message)):
-                return message, name, phone
+        if choice := _pickup_choice(message, turns[max(0, position - 2):position]):
+            visit, prior_name, prior_phone = choice
+            return visit, name or prior_name, phone or prior_phone
+        if (_PICKUP_ARRIVAL.search(message) and _agrees_to_book(normalize(message)) and "?" not in message
+                and not declines_booking(message) and not _NO_RESERVE.search(normalize(message))):
+            return message, name, phone
         details = _pickup_contacts(message)
         if not details:
             break
