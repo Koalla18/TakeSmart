@@ -522,6 +522,10 @@ def refers_to_listing(pending: str) -> bool:
     return bool(_LISTING_ITEM_REFERENCE.search(pending) or _AD_PRICE_REFERENCE.search(pending))
 
 
+def purchase_segments(pending: str) -> list[str]:
+    return [part.strip() for part in _ADD_PRODUCT.split(pending) if part.strip()]
+
+
 def purchase_clauses(pending: str) -> list[str]:
     """Only fan out when the buyer actually names or points at separate products."""
     comparison = re.sub(r"\b(?:кажд\w*\s+(?:отдельно|по\s+отдельности)|(?:цен[ау]|сколько)\s+кажд\w*)\b",
@@ -531,7 +535,7 @@ def purchase_clauses(pending: str) -> list[str]:
         or re.search(r"\b(?:взять|купить|возьму|заберу|беру|заброниру\w*)\b", pending, re.I)
     ):
         return []
-    clauses = [part.strip() for part in _ADD_PRODUCT.split(pending) if part.strip()]
+    clauses = purchase_segments(pending)
     clauses = [f"PlayStation {part}" if re.match(r"^(?:slim|слим)\b", part, re.I)
                and console_edition(part) & {"digital", "disk"} else part for part in clauses]
     products = [part for part in clauses if mentions_product(part) or refers_to_listing(part)
@@ -1298,7 +1302,7 @@ def trade_in_rejection(phone: ProductQuery | None, policy: str) -> str | None:
 def _short_variant_choice(text: str, sizes: list[tuple[str | None, int]], colors: set[str],
                           import_colors: ImportColors | None) -> bool:
     without_sim = _PHYSICAL_SIM.sub(" ", _BOTH_SIM.sub(" ", text))
-    without_sim = re.sub(rf"\b{_ESIM_WORD}\b", " ", without_sim, flags=re.I)
+    without_sim = re.sub(rf"\b(?:с\s+)?{_ESIM_WORD}\b", " ", without_sim, flags=re.I)
     has_sim = without_sim != text
     if not (sizes or colors or has_sim):
         return False

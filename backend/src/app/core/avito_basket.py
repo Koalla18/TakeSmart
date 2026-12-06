@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from decimal import Decimal
 
 from src.app.core import avito_catalog as catalog, avito_quotes as quotes
@@ -33,6 +34,13 @@ _REFERENCE_FILLER = quotes._PAYMENT_QUERY_WORDS | {
     "спрашиваю", "считайте", "посчитайте", "товар", "товара", "товару", "позицию", "позиции",
     "вариант", "варианту", "варианта", "модель", "из", "списка", "заодно",
 }
+_CHOOSE_ITEMS = re.compile(
+    r"\b(?:беру|бер[её]м|возьму|возьм[её]м|забираю|давай(?:те)?|хочу|пожалуйста|тоже|ещ[её]|мне|"
+    r"тогда|я|ну|ага|ок(?:ей)?|добавь(?:те|им)?|оставь(?:те|им)?|обратно|лучше)\b", re.I,
+)
+_BASKET_PAYMENT_QUESTION = re.compile(r"\b(?:сколько|скок[ао]?|итого|в итоге|сумм\w*|посчита\w*|поч[её]м|цену)\b", re.I)
+_BASKET_CHOICE = re.compile(r"\b(?:беру|бер[её]м|возьму|возьм[её]м|забираю|хочу|добавь\w*|оставь\w*)\b", re.I)
+_COMPOUND_SEPARATOR = re.compile(r"(?<=[.!?])\s+|\s+а\s+(?=(?:сколько|скок[ао]?|что по|поч[её]м|можно)\b)", re.I)
 
 
 def _ordinal_index(words: str) -> int | None:
@@ -319,7 +327,7 @@ def apply_removals(groups: Groups, text: str) -> Groups:
         if re.search(r"\bне (?:убир\w*|убер\w*|вычерк\w*|отменяй\w*)\b", words):
             continue
         if _REMOVE.search(words):
-            if re.search(r"\bбез (?:дисковод\w*|сим\w*|карты|переплат\w*|ремонта)\b", words):
+            if re.search(r"\bбез (?:дисковод\w*|сим\w*|шумодав\w*|шумоподавлени\w*|карты|переплат\w*|ремонта)\b", words):
                 continue
             kept = [g for g in kept if g not in named]
         elif "только" in words and _AMOUNT.search(words) and not re.search(r"\b(?:остав\w*|беру|возьму|заберу)\b", words):
@@ -434,6 +442,123 @@ def purchase_state(ctx: ChatContext, palette: catalog.ImportColors) -> PurchaseS
     groups = selections(ctx, palette)
     return PurchaseState(positions=[PurchasePosition(options=group) for group in groups],
                          focus=0 if len(groups) == 1 else None)
+
+
+@dataclass(frozen=True)
+class BasketTurn:
+    groups: Groups
+    positions: tuple[int, ...]
+    removed: bool
+    money_question: str = ""
+    clarification: str | None = None
+
+
+def basket_segments(text: str) -> list[str]:
+    return [piece for part in _COMPOUND_SEPARATOR.split(text) for piece in quotes.purchase_segments(part)]
+
+
+def _position_references(groups: Groups, wording: str, parsed: ProductQuery | None) -> dict[int, ProductQuery]:
+    known = {}
+    label = catalog.product_words(wording)
+    for index, group in enumerate(groups):
+        if parsed and any(catalog.model_identity_matches(parsed, option) for option in group):
+            known[index] = parsed
+        elif len(group) == 1 and label and catalog.model_key(label, catalog.brand_key(group[0].brand or "")) == _key(group[0]):
+            known[index] = group[0]
+    return known
+
+
+async def resolve_basket_turn(session, revision: int | None, ctx: ChatContext, state: PurchaseState, text: str,
+                              palette: catalog.ImportColors) -> BasketTurn | None:
+    """Resolve references, additions and removals independently, before calculating a subtotal."""
+    if not state.positions or hypothetical_removal(text) or re.search(
+        r"\b(?:или|вместо|замени\w*|если|допустим|возможно|предположим|подумаю)\b", text, re.I,
+    ):
+        return None
+    parts = basket_segments(text)
+    if not 2 <= len(parts) <= 10:
+        return None
+    groups = state.groups
+    removals = set()
+    for index, part in enumerate(parts):
+        words = normalize(part)
+        if _REMOVE.search(words) or re.search(r"\b(?:только|один лишь)\b", words):
+            remaining = apply_removals(groups, part)
+            if remaining != groups:
+                groups = remaining
+                removals.add(index)
+    removed = bool(removals)
+    chosen = {}
+    money_question = ""
+    clarification = None
+    used_context = False
+    accepted_items = 0
+    unhandled = []
+    for part_index, part in enumerate(parts):
+        if part_index in removals:
+            continue
+        chooses_item = bool(_BASKET_CHOICE.search(part))
+        attrs, sizes, _ = quotes._options(part, None, palette)
+        config = bool(sizes or attrs)
+        if _BASKET_PAYMENT_QUESTION.search(part) and not (chooses_item or config):
+            money_question = part
+            continue
+        if (quotes.payment_only(part) or quotes.asks_trade_in(part) or quotes.requests_delivery(part)
+                or re.fullmatch(r"(?:а )?(?:в корзине|выбрали) (?:оба|обе) (?:вещи|товара|позиции)", normalize(part))):
+            continue
+        wording = " ".join(_CHOOSE_ITEMS.sub(" ", part).strip(" .!–—-").split())
+        if not wording:
+            continue
+        request = quotes.price_request(ctx, wording, palette)
+        parsed = request.queries[0] if request and len(request.queries) == 1 else None
+        known = _position_references(groups, wording, parsed if config or quotes.mentions_product(wording) else None)
+        referenced = request.purchase_position if request else None
+        if parsed and referenced is not None and referenced < len(state.positions):
+            # An edition change can have a new catalogue model key and still occupy the earlier position.
+            prior = state.positions[referenced].options
+            known = {index: parsed for index, group in enumerate(groups) if group == prior}
+        if len(known) == 1:
+            index, query = next(iter(known.items()))
+            if index in chosen:
+                return None  # Distinct proposed configurations of the same position remain a comparison.
+            chosen[index] = [query]
+            used_context |= config or referenced is not None
+            accepted_items += int(chooses_item)
+            continue
+        if request and request.clarification and not quotes.mentions_product(wording):
+            clarification = request.clarification
+            used_context |= bool(re.search(r"\b(?:sim|сим|есим|esim|\d{2,4}|гб|тб)\b", wording, re.I))
+            continue
+        if not (quotes.mentions_product(wording) or quotes.has_model_identifier(wording)):
+            unhandled.append(wording)
+            continue
+        queries = await catalog.models_in_text(session, revision, wording)
+        if parsed and (not queries or any(catalog.model_identity_matches(parsed, query) for query in queries)):
+            queries = [parsed]
+        if not queries:
+            unhandled.append(wording)
+            continue
+        positions = {index for index, group in enumerate(groups)
+                     if any(catalog.model_identity_matches(query, option) for query in queries for option in group)}
+        if len(positions) > 1:
+            clarification = "Какую из уже выбранных позиций вы хотите изменить?"
+            continue
+        index = next(iter(positions)) if positions else len(groups)
+        if index in chosen:
+            return None
+        chosen[index] = [adjust_query(query, part, palette) for query in queries[:24]]
+        accepted_items += int(chooses_item)
+        if not positions:
+            groups.append(chosen[index])
+    if not (used_context or removed or accepted_items > 1) or not (
+        len(chosen) > 1 or (chosen and (removed or money_question or clarification))
+    ):
+        return None
+    if unhandled:
+        clarification = clarification or "Уточните, пожалуйста, какой ещё товар нужно включить в подборку?"
+    for index, queries in chosen.items():
+        groups[index] = queries
+    return BasketTurn(groups, tuple(chosen), removed, money_question, clarification)
 
 
 def update_purchase(state: PurchaseState, groups: Groups, trace: list[dict]) -> PurchaseState:
