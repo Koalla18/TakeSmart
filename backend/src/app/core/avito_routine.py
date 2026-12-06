@@ -53,8 +53,9 @@ _STAFF_CASE = re.compile(
 )
 _NO_STAFF_REQUEST = re.compile(r"\b(?:не (?:надо|нужно|хочу) (?:позвать|звать|подключать|беспокоить|говорить с)|без менеджера)\b")
 _RESERVE_CONSENT = re.compile(
-    r"\b(?:беру|забираю|забронируйте|бронируйте|заброньте|отложите|зарезервируйте|оформляйте|"
-    r"да\s+(?:оформим|бронируем|забронируйте|отложите)|(?:хочу|давайте|прошу)\s+(?:оформить|забронировать|отложить))\b"
+    r"\b(?:беру|забираю|забронируй(?:те)?|бронируй(?:те)?|заброньте|отложи(?:те)?|зарезервируйте|оформляйте|"
+    r"да\s+(?:оформим|бронируем)|давай(?:те)?\s+(?:оформим|забронируем|отложим)|"
+    r"(?:хочу|давай(?:те)?|прошу)\s+(?:оформить|забронировать|отложить))\b"
 )
 _NO_RESERVE = re.compile(
     r"\b(?:не\s+(?:беру|забираю|буду брать|хочу|бронируй(?:те)?|оформляй(?:те)?|откладывай(?:те)?)|"
@@ -88,7 +89,7 @@ _PICKUP_CONTACT_PROMPT = re.compile(
 )
 _PICKUP_ARRIVAL = re.compile(
     r"\b(?:(?:через\s+\d{1,3}\s+(?:мин\w*|час\w*)|сейчас|сегодня|завтра|послезавтра)\s+)?"
-    r"(?:подъеду|приеду|подойду|зайду|заберу|самовывоз)"
+    r"(?:подъеду|приеду|подойду|заеду|зайду|заберу|самовывоз)"
     r"(?:\s+(?:через\s+\d{1,3}\s+(?:мин\w*|час\w*)|сегодня|завтра|послезавтра|к\s+\d{1,2}(?:[: ]\d{2})?))?\b", re.I,
 )
 _PICKUP_YES = re.compile(r"да(?: (?:я )?хочу| дава(?:й|йте))?|дава(?:й|йте)|конечно|подтверждаю|оформляйте")
@@ -467,6 +468,47 @@ def pickup_booking(pending: str, history: list[tuple[str, str]]) -> tuple[str, s
             break
         name, phone = name or details[0], phone or details[1]
     return None
+
+
+def pickup_method_details(text: str) -> tuple[str, str, str | None] | None:
+    """Read a reply to the pickup/delivery choice without inferring consent from the method."""
+    words = normalize(text)
+    if "?" in text or _NO_RESERVE.search(words) or _CONDITIONAL_BOOKING.search(words):
+        return None
+    arrival = _PICKUP_ARRIVAL.search(text)
+    if arrival is None or not set(normalize(text[:arrival.start()]).split()) <= {
+        "да", "я", "сам", "сама", "давай", "давайте", "тогда", "к", "вам", "лучше",
+    }:
+        return None
+    location = _PICKUP_LOCATION.match(text, arrival.end())
+    end = location.end() if location else arrival.end()
+    trailing = text[end:].strip(" ,.-—–\n")
+    contact = _pickup_contacts(trailing) if trailing else ("", None)
+    return (arrival[0], *contact) if contact is not None else None
+
+
+def pickup_contact_turn(text: str, history: list[tuple[str, str]], *, confirming_price: bool) -> tuple[str, str | None] | None:
+    if confirming_price and not _ACCEPT_PRICE.fullmatch(normalize(text)):
+        return None
+    current = ("", None) if confirming_price else _pickup_contacts(text)
+    if current is None or "?" in text or declines_booking(text):
+        return None
+    name, phone = current
+    past = list(history[-16:])
+    pending_lines = {normalize(line) for line in text.splitlines()}
+    while past and past[-1][0] == "client" and normalize(past[-1][1]) in pending_lines:
+        past.pop()
+    for author, message in reversed(past):
+        if name and phone:
+            break
+        if author != "client":
+            if _PICKUP_CONTACT_PROMPT.search(message) or _UPDATED_PRICE_QUESTION.search(normalize(message)):
+                continue
+            break
+        if (parts := _pickup_contacts(message)) is None:
+            break
+        name, phone = name or parts[0], phone or parts[1]
+    return name, phone
 
 
 def booking_details_reply(pending: str, history: list[tuple[str, str]]) -> str | None:

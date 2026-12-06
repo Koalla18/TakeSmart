@@ -25,6 +25,7 @@ from src.app.api.admin.endpoints import get_current_admin
 from src.app.core import avito_bot_service as bot
 from src.app.core import avito_basket, avito_bot_analytics, avito_catalog, avito_client, avito_price_update, llm_client
 from src.app.core.avito_bot_engine import render_template
+from src.app.core.avito_purchase import stored_purchase
 from src.app.core.logger import get_logger
 from src.app.database.models.admin import Admin
 from src.app.database.models.avito_bot import (
@@ -679,7 +680,10 @@ def _test_turn_metadata(metadata: dict | None) -> dict | None:
         raise ValueError("Некорректные предложения")
     if options:
         subject["options"] = [avito_catalog.ProductQuery.model_validate(option).model_dump() for option in options]
-    if "basket" in metadata:
+    if purchase := stored_purchase(metadata):
+        subject["purchase_state"] = purchase.model_dump(mode="json", exclude_none=True)
+        subject["basket"] = avito_basket.dump_groups(purchase.groups)
+    elif "basket" in metadata:
         subject["basket"] = avito_basket.dump_groups(avito_basket.validate_groups(metadata["basket"]))
     return {**subject, **facts}
 

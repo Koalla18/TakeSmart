@@ -7,6 +7,7 @@ from decimal import Decimal
 from src.app.core import avito_catalog as catalog, avito_quotes as quotes
 from src.app.core.avito_bot_engine import ChatContext, format_price, normalize
 from src.app.core.avito_catalog import ProductQuery
+from src.app.core.avito_purchase import PriceEvidence, PurchasePosition, PurchaseState, stored_purchase
 
 
 # A group is one requested product. Multiple queries in a group are alternatives, never quantities.
@@ -401,6 +402,8 @@ def advance(groups: Groups, pending: str, offered: Groups) -> Groups:
 
 def selections(ctx: ChatContext, palette: catalog.ImportColors) -> Groups:
     subject = ctx.quoted_subject or {}
+    if state := stored_purchase(subject):
+        return state.groups
     if 'basket' in subject:
         return validate_groups(subject['basket'])
     # Older stored messages and transcripts that contain only visible text.
@@ -422,6 +425,53 @@ def selections(ctx: ChatContext, palette: catalog.ImportColors) -> Groups:
                         bucket.append(query)
             active = advance(active, question, list(by_category.values()))
     return active
+
+
+def purchase_state(ctx: ChatContext, palette: catalog.ImportColors) -> PurchaseState:
+    existing = stored_purchase(ctx.quoted_subject)
+    if existing is not None:
+        return existing
+    groups = selections(ctx, palette)
+    return PurchaseState(positions=[PurchasePosition(options=group) for group in groups],
+                         focus=0 if len(groups) == 1 else None)
+
+
+def update_purchase(state: PurchaseState, groups: Groups, trace: list[dict]) -> PurchaseState:
+    """Persist independently verified SKU evidence per position and keep focus separate from the list."""
+    verified = []
+    for row in trace:
+        exact = [match for match in row["matches"] if match["relation"] == "exact"]
+        if len(exact) != 1 or not exact[0].get("shown") or not row.get("revision"):
+            continue
+        match = exact[0]
+        attributes = {key: value for key, value in match["attributes"].items() if key != "few"}
+        query = ProductQuery.model_validate(row["query"]).model_copy(update={"model": match["model"], "attributes": attributes})
+        verified.append((query, PriceEvidence(variant_key=match["id"], revision=row["revision"], amount=match["price_rub"])))
+
+    positions = []
+    quoted_positions = []
+    focus = None
+    for index, group in enumerate(groups):
+        price = None
+        if len(group) == 1:
+            query = group[0]
+            facts = [fact for option, fact in verified if catalog.model_identity_matches(option, query)
+                     and all(query.attributes.get(key) == value for key, value in option.attributes.items())]
+            if len(facts) == 1:
+                price = facts[0]
+                quoted_positions.append(index)
+        comparable = [position for position in state.positions if position.options == group]
+        if price is None and len(comparable) == 1:
+            price = comparable[0].price
+        if state.focus is not None and any(_key(option) == _key(previous) for option in group
+                                          for previous in state.positions[state.focus].options):
+            focus = index
+        positions.append(PurchasePosition(options=group, price=price))
+    if len(quoted_positions) == 1:
+        focus = quoted_positions[0]
+    elif len(positions) == 1:
+        focus = 0
+    return state.model_copy(update={"positions": positions, "focus": focus})
 
 
 def change_parts(text: str) -> list[str]:

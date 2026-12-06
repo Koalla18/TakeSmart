@@ -733,6 +733,19 @@ def rows_for(import_id: int):
                   models.c.brand_key, models.c.category_key).join(models).where(variants.c.import_id == import_id)
 
 
+async def lookup_variant(session: AsyncSession, revision: int | None, key: str,
+                         query: ProductQuery) -> SearchResult:
+    if revision is None:
+        return SearchResult(query, [], "not_found")
+    row = (await session.execute(rows_for(revision).where(variants.c.key == key))).one_or_none()
+    if row is None or not row.available:
+        return SearchResult(query, [], "unavailable" if row else "not_found", revision)
+    identity = ProductQuery(brand=row.brand_key, category=row.category_key, model=row.model_name)
+    if not model_identity_matches(query, identity):
+        return SearchResult(query, [], "not_found", revision)
+    return SearchResult(query, [Match(_item(row), "exact", {})], "exact", revision)
+
+
 def _matches_value(key: str, expected: Scalar, actual: Scalar | None, colors: Collection[str]) -> bool:
     if key == "color":
         return actual in colors

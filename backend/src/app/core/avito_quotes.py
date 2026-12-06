@@ -10,7 +10,8 @@ from typing import Literal
 
 from src.app.core.avito_catalog import (
     ImportColors, Match, ProductQuery, Scalar, SearchResult, _SIM_LABEL, _compatible_model_keys, attribute_value, console_drive_question,
-    canonical_phone_order, console_edition, console_option, console_words, listing_query, mentioned_brands, model_key, playstation_console, product_spellings,
+    canonical_phone_order, console_edition, console_option, console_words, listing_query, mentioned_brands, model_identity_matches,
+    model_key, playstation_console, product_spellings,
     product_words, _WATCH_CASE,
 )
 from src.app.core.avito_bot_engine import (
@@ -18,6 +19,7 @@ from src.app.core.avito_bot_engine import (
     MIN_QUOTED_PRICE, quoted_prices, trade_in_amounts,
 )
 from src.app.core.avito_colors import color_candidates, color_key, color_label, color_mentions, color_spans
+from src.app.core.avito_purchase import stored_purchase
 
 _PRICE_WORD = re.compile(r"\b(?:цен[ауые]|ценник|по\s*ч[её]м|пач[еёо]м|почом|стоимост\w*|сколько стоит|"
                          r"во что обойд[её]тся|что по деньгам|что на кассе (?:наличными|картой)|какая сумма|какую сумму|финал какой)\b", re.I)
@@ -142,7 +144,7 @@ _KEEP_ITEM = re.compile(
 _PRODUCT_CATEGORY = re.compile(r"\b(?:планшет\w*|смартфон\w*|ноутбук\w*|наушник\w*|пылесос\w*|приставк\w*)\b", re.IGNORECASE)
 _PHYSICAL_SIM = re.compile(r"\b(?:(?:физическ|обычн)\w*\s+(?:sim|сим(?:ку|ка)?)(?:[- ]карт\w*)?|"
                            r"симк\w*\s+(?:физическ|обычн)\w*|с\s+(?:sim|сим|симкой|сим[- ]?картой)|"
-                           r"(?:sim|сим)(?=\s+(?:есть|бывает|имеется)\b))\b", re.I)
+                           r"(?:sim|сим)(?=\s+(?:есть\b|бывает\b|имеется\b|(?:на\s+)?\d{2,4}\b)))\b", re.I)
 _BOTH_SIM = re.compile(rf"(?:{_PHYSICAL_SIM.pattern})\s*(?:и|\+|плюс)\s*{_ESIM_WORD}\b|"
                        rf"\b{_ESIM_WORD}\s*(?:и|\+|плюс)\s*(?:{_PHYSICAL_SIM.pattern})", re.I)
 _ORDINAL_OPTION = re.compile(
@@ -427,6 +429,7 @@ class QuoteRequest:
     contextual_product: bool = False
     catalog_words: str | None = None
     introduction: str | None = None
+    purchase_position: int | None = None
 
 
 def asks_fixed_trade_value(text: str) -> bool:
@@ -954,21 +957,32 @@ def _changed_model(subject: ProductQuery, text: str, palette: ImportColors | Non
 _ANC = r"(?:anc|шумодав\w*|(?:активн\w+ )?шумоподавлени\w*)"
 _ANC_QUESTION = re.compile(rf"(?:(?:а|и) )?(?:они|эти|эта версия|эта модель) (?:идут )?с {_ANC}")
 _ANC_PROMPT = re.compile(rf"\b(?:нуж\w*|хотите|интересует|подойдет)\b[^.!?\n]{{0,60}}\bс {_ANC}\s*\?")
+_ANC_HEADPHONES = re.compile(rf"\b(?:airpods|наушник\w*)\b[^.!?]{{0,35}}\bс {_ANC}\b")
 
 
 def _airpods_anc_choice(ctx: ChatContext, purchase: str, palette: ImportColors | None) -> QuoteRequest | None:
     words = product_words(purchase)
-    if named := re.search(rf"\bairpods (\d+) (?:верси\w+ )?с {_ANC}\b", words):
-        if not _NOT_SHOPPING.search(purchase):
-            payment = "transfer" if _TRANSFER.search(purchase) else "card" if asks_card(purchase) else None
-            query = ProductQuery(brand="Apple", category="headphones", model=f"AirPods {named[1]} ANC")
-            return QuoteRequest([query], payment, variant_choice=True, contextual_product=True)
+    named = re.search(rf"\bairpods (\d+) (?:верси\w+ )?с {_ANC}\b", words)
+    named_headphones = _ANC_HEADPHONES.search(words) and not _NOT_SHOPPING.search(purchase)
     asks_about_current = bool(_ANC_QUESTION.fullmatch(words))
     confirms_anc = bool(re.fullmatch(rf"(?:да|ага|нужна|нужно|хочу)(?: (?:мне )?с {_ANC}| (?:нужна|хочу|именно))?", words))
-    if not (asks_about_current or confirms_anc):
+    if not (asks_about_current or confirms_anc or named_headphones):
         return None
     subject, discussed = conversation_subject(ctx, palette)
     subject = subject if discussed else listing_query(ctx.item_title, palette)
+    state = stored_purchase(ctx.quoted_subject)
+    matches = []
+    if state:
+        matches = [(index, option) for index, item in enumerate(state.positions) for option in item.options
+                   if len(item.options) == 1 and option.category == "headphones" and re.fullmatch(
+                       rf"airpods {named[1] if named else r'\d+'}(?: anc)?", product_words(option.model or ""))]
+    position = None
+    if len(matches) == 1 and (named_headphones or confirms_anc or not subject or subject.category == "headphones"):
+        position, subject = matches[0]
+    payment = "transfer" if _TRANSFER.search(purchase) else "card" if asks_card(purchase) else None
+    if named and named_headphones:
+        query = ProductQuery(brand="Apple", category="headphones", model=f"AirPods {named[1]} ANC")
+        return QuoteRequest([query], payment, variant_choice=True, contextual_product=True, purchase_position=position)
     if not subject or subject.category != "headphones":
         return None
     current = re.fullmatch(r"airpods (\d+)( anc)?", product_words(subject.model or ""))
@@ -984,7 +998,8 @@ def _airpods_anc_choice(ctx: ChatContext, purchase: str, palette: ImportColors |
     if asks_about_current:
         lead = ("Да, у этой версии есть активное шумоподавление." if current[2]
                 else f"У обычных AirPods {current[1]} активного шумоподавления нет. Оно есть у версии ANC.")
-    return QuoteRequest([target], variant_choice=True, contextual_product=True, introduction=lead)
+    return QuoteRequest([target], payment, variant_choice=True, contextual_product=True, introduction=lead,
+                        purchase_position=position)
 
 
 def _named_phone(text: str, *, iphone_context: bool = False) -> tuple[ProductQuery | None, str]:
@@ -1309,11 +1324,47 @@ def _short_variant_choice(text: str, sizes: list[tuple[str | None, int]], colors
     return (import_colors.key(value) if import_colors else color_key(value)) in colors
 
 
+def _configuration_offers(ctx: ChatContext, named: ProductQuery | None, text: str,
+                          palette: ImportColors | None) -> list[ProductQuery]:
+    """Use the selected items to resolve which product a short configuration modifies."""
+    attrs, sizes, colors = _options(text, named.brand if named else None, palette)
+    if not (sizes or attrs.get("sim")) or not _short_variant_choice(text, sizes, colors, palette):
+        return []
+    basket = (ctx.quoted_subject or {}).get("basket")
+    groups = ([[ProductQuery.model_validate(option) for option in group] for group in basket]
+              if basket is not None else [next(_prior_offer_groups(ctx, palette), [])])
+    offers = []
+    for group in groups:
+        variants = {}
+        for option in group:
+            if not option.model or (named and not model_identity_matches(named, option)):
+                continue
+            if "sim" in attrs and option.category != "smartphone" and not (
+                option.attributes.get("sim") or (option.category in {"tablet", "watch"}
+                and re.search(r"\b(?:lte|cellular|5g)\b", product_words(option.model)))
+            ):
+                continue
+            if sizes and option.category not in {"smartphone", "tablet", "computer", "console"} and not option.attributes.get("storage_gb"):
+                continue
+            key = (product_words(option.brand or ""), option.category, model_key(option.model))
+            variants.setdefault(key, []).append(option)
+        for matching in variants.values():
+            first = matching[0]
+            shared = {key: value for key, value in first.attributes.items()
+                      if all(option.attributes.get(key) == value for option in matching)}
+            offers.append(first.model_copy(update={"attributes": shared, "reference": "conversation",
+                                                   "required": [key for key in first.required if key in shared]}))
+    return offers
+
+
 def conversation_subject(ctx: ChatContext, import_colors: ImportColors | None = None) -> tuple[ProductQuery | None, bool]:
     """Последний товар по уже отправленным предложениям и явным репликам покупателя."""
     if ctx.quoted_subject:
         if ctx.quoted_subject.get("model") or ctx.quoted_subject.get("model_id"):
             return ProductQuery.model_validate(ctx.quoted_subject), True
+        state = stored_purchase(ctx.quoted_subject)
+        if state and state.focus is not None and len(state.positions[state.focus].options) == 1:
+            return state.positions[state.focus].options[0], True
         if ctx.quoted_subject.get("options"):
             return None, True
     history = list(ctx.history)
@@ -1805,6 +1856,17 @@ def price_request(ctx: ChatContext, pending: str, import_colors: ImportColors | 
         ),
     )
     payment = "transfer" if _TRANSFER.search(purchase) else "card" if asks_card(purchase) else None
+    configuration = (_configuration_offers(ctx, named, remainder, import_colors)
+                     if not from_listing and (named or discussed) else [])
+    if not named and subject and len([option for option in configuration if model_identity_matches(subject, option)]) == 1:
+        # Prefer the current item when its features can answer the short follow-up.
+        configuration = []
+    if len(configuration) > 1:
+        models = list(dict.fromkeys(option.model for option in configuration))
+        question = (f"Для какой модели подобрать комплектацию — {' или '.join(models[:4])}?" if len(models) > 1
+                    else f"Для какого из вариантов {models[0]} меняем комплектацию? Уточните, пожалуйста, цвет или версию.")
+        return QuoteRequest([], payment, clarification=question)
+    configured_offer = configuration[0] if configuration else None
     cash_limit = cash_budget(purchase)
     options = (ctx.quoted_subject or {}).get("options")
     console_options = [option for option in options or [] if option.get("category") == "console"]
@@ -1836,7 +1898,7 @@ def price_request(ctx: ChatContext, pending: str, import_colors: ImportColors | 
     requires_interpretation = not (anchored_listing or previous) and not _AVAILABILITY_TURN.fullmatch(normalize(purchase)) and ((
         named is None and (mentions_product(purchase) or _PRODUCT_CATEGORY.search(purchase))
     ) or not can_resolve_from_words(purchase))
-    source = anchored_listing or named or previous or (subject if discussed else listing)
+    source = configured_offer or anchored_listing or named or previous or (subject if discussed else listing)
     changed_model = _changed_model(source, purchase, import_colors) if source and not named else None
     if changed_model:
         source = source.model_copy(update={"model": changed_model, "model_id": None})
@@ -1954,7 +2016,7 @@ def price_request(ctx: ChatContext, pending: str, import_colors: ImportColors | 
         restrictions["max_cash_price"] = cash_limit
     queries = [source.model_copy(update={"attributes": attrs_, "required": required, **restrictions}) for attrs_ in options[:6]]
     return QuoteRequest(queries, payment, supplement, trade_in, variant_choice=variant_choice, confirmation=confirmation,
-                        contextual_product=bool(changed_model or confirmed_subject or (named and same_colour)
+                        contextual_product=bool(configured_offer or changed_model or confirmed_subject or (named and same_colour)
                                                 or (previous and source is previous) or anchored_listing))
 
 

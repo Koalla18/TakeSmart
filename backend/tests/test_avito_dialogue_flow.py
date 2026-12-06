@@ -5,8 +5,10 @@ import unittest
 from unittest.mock import AsyncMock, patch, Mock
 from uuid import uuid4
 
+from sqlalchemy import select
+
 from src.app.api.routers.avito_bot import test_chat as preview
-from src.app.core import avito_bot_service as bot, avito_dialogue, llm_client
+from src.app.core import avito_bot_service as bot, avito_dialogue, avito_turn_plan, llm_client
 from src.app.core.avito_bot_engine import ChatContext
 from src.app.database.models.avito_bot import AvitoBotExample, AvitoBotRule, AvitoChat, AvitoMessage
 from src.app.database.models.order import Order
@@ -30,6 +32,163 @@ class DialogueFlow(unittest.IsolatedAsyncioTestCase):
 
     async def asyncTearDown(self):
         await engine.dispose()
+
+    async def test_model_cannot_remove_an_item_from_a_card_price_request(self):
+        async with AsyncSessionFactory.begin() as db:
+            await bot.save_config(db, AvitoBotConfig(price_list=f"{ROW}\nAirPods 4 — 10 990 ₽", llm_provider="none"))
+        text = "хочу синий айфон 17 256 и аирподс 4"
+        first = await preview(Preview(text=text, item_title=LISTING))
+        last = first.messages[-1]
+        history = [{"author": "client", "text": text}, {"author": "bot", **last.model_dump()}]
+        async with AsyncSessionFactory.begin() as db:
+            cfg = await bot.load_config(db)
+            await bot.save_config(db, cfg.model_copy(update={"llm_provider": "deepseek", "llm_api_key": "local-test"}))
+
+        async def provider(_, messages):
+            if messages[0]["content"] == avito_turn_plan.PROMPT:
+                data = json.loads(messages[-1]["content"])
+                self.assertEqual([(entry["position"], entry["verified_variant"]) for entry in data["offers"]],
+                                 [(1, True), (2, True)])
+                return json.dumps({"queries": [], "goals": ["Цена телефона картой"], "remove_refs": [2]})
+            return "{}"
+
+        with patch.object(bot, "llm_call", new=provider):
+            result = await preview(Preview(text="Только за телефон по карте сколько?", item_title=LISTING, history=history))
+        self.assertIn("84 970 ₽", result.messages[0].text)
+        self.assertNotIn("10 990 ₽", result.messages[0].text)
+        state = result.messages[0].quoted_subject["purchase_state"]
+        self.assertEqual([position["options"][0]["model"] for position in state["positions"]], ["iPhone 17", "AirPods 4"])
+        self.assertIsNone(result.order)
+
+    async def test_purchase_state_keeps_two_products_through_updated_price_and_saved_pickup(self):
+        model = "iPhone 18 Pro Max"
+        phone = f"{model} 256 ГБ Burgundy eSIM"
+        headphones = "AirPods 4 ANC"
+        price = "\n".join((f"{phone} — 120 990 ₽", f"{model} 256 ГБ Burgundy SIM + eSIM — 130 990 ₽",
+                           "AirPods 4 — 10 990 ₽", f"{headphones} — 12 990 ₽"))
+        cfg = AvitoBotConfig(price_list=price, llm_provider="none", enabled=True, orders_enabled=True, human_mode=False)
+        async with AsyncSessionFactory.begin() as db:
+            await bot.save_config(db, cfg)
+            db.add_all(Product(name=name, slug=str(uuid4()), brand="Apple", price=1, stock_quantity=0)
+                       for name in (phone, headphones))
+            await db.flush()
+            await bot._load_catalog(db)
+
+        chat_id = None
+
+        async def turn(message):
+            nonlocal chat_id
+            chat_id = await bot.simulate(message, chat_id, "Проверка", "Google Pixel 11 Pro XL 12/256 ГБ", None)
+            await bot.process_chat(chat_id)
+            async with AsyncSessionFactory() as db:
+                scheduled = await db.scalar(select(AvitoMessage).where(
+                    AvitoMessage.chat_id == chat_id, AvitoMessage.status == "scheduled"
+                ).order_by(AvitoMessage.created_at.desc()))
+                self.assertIsNotNone(scheduled, message)
+            await bot.deliver_due_message(scheduled.id)
+            async with AsyncSessionFactory() as db:
+                sent = await db.get(AvitoMessage, scheduled.id)
+                self.assertEqual(sent.status, "sent")
+                return sent.text, (sent.quoted_subject or {}).get("purchase_state"), (await db.get(AvitoChat, chat_id)).order_id
+
+        original_send = bot._send
+
+        async def check_order_before_sending(config, chat, message, session):
+            if "Заявка оформлена" in message.text:
+                async with AsyncSessionFactory() as db:
+                    self.assertIsNotNone(await db.get(Order, chat.order_id))
+            return await original_send(config, chat, message, session)
+
+        with (patch.object(bot, "_send", side_effect=check_order_before_sending),
+              patch.object(bot, "send_order_push", new=AsyncMock())):
+            _, state, _ = await turn("привет хочу 18 про макс бургунди и наушники аирподсы 4")
+            self.assertEqual(len(state["positions"]), 2)
+            _, state, _ = await turn("хочу есим 256")
+            self.assertEqual(state["positions"][0]["price"]["amount"], 120990)
+            self.assertEqual(state["focus"], 0)
+            answer, state, _ = await turn("и наушники хочу с шумодавом")
+            self.assertIn("AirPods 4 ANC", answer)
+            self.assertEqual(len(state["positions"]), 2)
+            self.assertEqual(state["focus"], 1)
+            answer, state, _ = await turn("так сколько за оба налом?")
+            self.assertIn("133 980 ₽", answer)
+            self.assertEqual(state["focus"], 1)
+            answer, state, order_id = await turn("давай забронируем оба")
+            self.assertIn("доставку", answer)
+            self.assertEqual(state["pickup"]["stage"], "method")
+            self.assertIsNone(order_id)
+            answer, state, _ = await turn("сам заберу через 20 минут")
+            self.assertIn("номер телефона", answer)
+            self.assertEqual(state["pickup"]["stage"], "contacts")
+            answer, state, _ = await turn("проверкина алла петровна")
+            self.assertIn("номер телефона", answer)
+            self.assertNotIn("проверкина", json.dumps(state, ensure_ascii=False).lower())
+
+            async with AsyncSessionFactory.begin() as db:
+                await bot.save_config(db, cfg.model_copy(update={"price_list": price.replace("12 990 ₽", "13 990 ₽")}))
+            answer, state, order_id = await turn("+7 000 000-02-03")
+            self.assertIn("134 980 ₽", answer)
+            self.assertEqual(state["pickup"]["stage"], "price")
+            self.assertNotIn("Заявка оформлена", answer)
+            self.assertIsNone(order_id)
+            answer, state, order_id = await turn("да подходит")
+            self.assertIn("Заявка оформлена", answer)
+            self.assertNotIn("pickup", state)
+
+        async with AsyncSessionFactory() as db:
+            order = await db.get(Order, order_id)
+            await db.refresh(order, attribute_names=["items"])
+            self.assertEqual({item.product_name: item.unit_price for item in order.items}, {phone: 120990, headphones: 13990})
+            self.assertEqual(order.total_amount, 134980)
+            self.assertEqual(order.customer_phone, "+70000000203")
+
+    async def test_sim_and_storage_followup_selects_phone_without_removing_headphones(self):
+        model = "iPhone 18 Pro Max"
+        price = "\n".join((
+            f"{model} 256 ГБ Burgundy eSIM — 120 990 ₽", f"{model} 256 ГБ Burgundy SIM + eSIM — 130 990 ₽",
+            f"{model} 512 ГБ Burgundy eSIM — 140 990 ₽", f"{model} 512 ГБ Burgundy SIM + eSIM — 153 990 ₽",
+            f"{model} 256 ГБ Black eSIM — 117 990 ₽", f"{model} 256 ГБ Black SIM + eSIM — 126 990 ₽",
+            "AirPods 4 — 10 990 ₽",
+        ))
+        async with AsyncSessionFactory.begin() as db:
+            await bot.save_config(db, AvitoBotConfig(price_list=price, llm_provider="none", human_mode=False))
+        title = "Google Pixel 11 Pro XL 12/256 ГБ"
+        history = []
+
+        async def turn(text):
+            result = await preview(Preview(item_title=title, history=history, text=text))
+            history.extend([{"author": "client", "text": text},
+                            *({"author": "bot", **m.model_dump()} for m in result.messages)])
+            return result, "\n".join(m.text for m in result.messages)
+
+        _, answer = await turn("привет хочу 18 про макс Бургунди и наушники аирподсы 4")
+        self.assertIn("120 990 ₽", answer)
+        self.assertIn("AirPods 4 — 10 990 ₽", answer)
+        old_history = [{"author": row["author"], "text": row["text"]} for row in history]
+        old_history.extend([{"author": "client", "text": "хочу есим 256"},
+                            {"author": "bot", "text": "Подскажите, пожалуйста, какая модель вам нужна?"}])
+        legacy = await preview(Preview(item_title=title, history=old_history, text="18 про макс сим 256"))
+        self.assertIn("130 990 ₽", legacy.messages[0].text)
+        self.assertIn("бордовый", legacy.messages[0].text)
+
+        for message, price, other, sim in (
+            ("хочу есим 256", "120 990 ₽", "130 990 ₽", "esim_only"),
+            ("а наушники почём?", "10 990 ₽", "120 990 ₽", None),
+            ("а с сим 256?", "130 990 ₽", "120 990 ₽", "physical_esim"),
+            ("18 про макс сим 256", "130 990 ₽", "120 990 ₽", "physical_esim"),
+        ):
+            result, answer = await turn(message)
+            self.assertIn(price, answer)
+            self.assertNotIn(other, answer)
+            self.assertNotIn("Google Pixel", answer)
+            subject = result.messages[0].quoted_subject
+            if sim:
+                self.assertIn("бордовый", answer)
+                self.assertEqual(subject["attributes"]["sim"], sim)
+                self.assertEqual(subject["attributes"]["storage_gb"], 256)
+            self.assertEqual([group[0]["model"] for group in subject["basket"]], [model, "AirPods 4"])
+        _, answer = await turn("так сколько за оба налом?")
+        self.assertIn("141 980 ₽", answer)
 
     async def test_burgundy_keeps_both_sim_types_and_saves_chosen_phone_before_reply(self):
         model = "iPhone 18 Pro Max"

@@ -32,6 +32,18 @@ def test_ordinal_follows_last_display_order_and_retains_variants():
     assert basket.offer_reference(ctx, "За четвертый картой сколько?", PALETTE).clarification
 
 
+def test_ambiguous_storage_followup_names_only_products_with_storage():
+    ipad = catalog.ProductQuery(brand="Apple", category="tablet", model="iPad Air 13 M4 Wi-Fi")
+    airpods = catalog.ProductQuery(brand="Apple", category="headphones", model="AirPods 4")
+    options = [PIXEL, ipad, airpods]
+    ctx = ChatContext(quoted_subject={"basket": basket.dump_groups([[option] for option in options]),
+                                      "options": [option.model_dump() for option in options]})
+    request = quotes.price_request(ctx, "а на 256 есть?", PALETTE)
+    assert not request.queries
+    assert "Pixel 11 Pro XL" in request.clarification and "iPad Air" in request.clarification
+    assert "AirPods" not in request.clarification
+
+
 @pytest.mark.parametrize("text", ["А на вторую симку сколько денег?", "Сколько картой за PS6?",
                                   "Сколько стоит отдельно дисковод?", "Про приставку без дисковода, картой."])
 def test_other_products_and_feature_queries_do_not_select_previously_offered_disk(text):

@@ -50,10 +50,12 @@ from src.app.core.avito_bot_engine import (
 )
 from src.app.core.config import settings
 from src.app.core.integration_secrets import open_sealed, seal
+from src.app.core.avito_purchase import PickupDraft, PurchaseState, stored_purchase
 from src.app.core.avito_routine import (
     booking_details_reply, booking_history, timed_booking_prompt, without_empty_questions,
     asks_for_staff, booking_consent, booking_question_reply, clarification_for, contains_payment_secret, customer_phones, customer_pickup_contacts,
     asks_store_visit, declines_booking, incomplete_delivery_address_reply, is_acknowledgement, pauses_purchase, pickup_booking,
+    pickup_contact_turn, pickup_method_details,
     requires_staff, shop_answers, social_reply, unverified_prize_reply,
 )
 from src.app.core.logger import get_logger
@@ -533,6 +535,7 @@ class Decision:
     search: list[dict[str, Any]] = field(default_factory=list)
     price_reply: bool = False
     quoted_subject: dict[str, Any] | None = None
+    purchase_state: PurchaseState | None = None
 
 
 def cancellation_decision(order_info: tuple[str, str]) -> Decision:
@@ -651,6 +654,89 @@ async def basket_reply(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatCont
     pickup_label = "обоих товаров" if len(results) > 1 else "выбранного товара"
     return Decision("reply", f"Самовывоз для {pickup_label}.\n\n{price_text}", "catalog",
                     search=trace, price_reply=True, order=order)
+
+
+async def _purchase_pickup_reply(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatContext, pending: str,
+                                 state: PurchaseState, item_id: int | None,
+                                 order_info: tuple[str, str] | None) -> Decision | None:
+    """Continue an explicitly requested pickup for the verified purchase positions."""
+    draft = state.pickup
+    if not cfg.orders_enabled:
+        return None
+    history = ctx.spoken_history if ctx.spoken_history is not None else ctx.history
+    if draft is None:
+        if (order_info or not 2 <= len(state.positions) <= 5 or not all(item.price for item in state.positions)
+                or not avito_quotes.asks_for_both(pending) or not booking_consent(pending, history)
+                or not re.fullmatch(r"(?:да |ну |так )*(?:забронируй(?:те)?|отложи(?:те)?|"
+                                   r"давай(?:те)? (?:забронируем|отложим|оформим)) (?:мне )?(?:оба|обе)(?: товара)?"
+                                   r"(?: пожалуйста)?", normalize(pending))):
+            return None
+        draft = PickupDraft(positions=state.positions, stage="method")
+        return Decision("reply", "Как вам удобнее получить оба товара — забрать в магазине или оформить доставку?", "rule",
+                        purchase_state=state.model_copy(update={"pickup": draft}))
+
+    cleared = state.model_copy(update={"pickup": None})
+    if order_info and order_info[1] in CANCELABLE:
+        return Decision("reply", "Заявка уже оформлена.", "rule", purchase_state=cleared)
+    if declines_booking(pending) or pauses_purchase(pending) or re.fullmatch(r"(?:нет )?(?:я )?передумал[аи]?", normalize(pending)):
+        return Decision("reply", "Хорошо, пока оставим товары без брони.", "rule", purchase_state=cleared)
+    if draft.stage == "method":
+        if avito_quotes.requests_delivery(pending):
+            return Decision("handoff", "Передам сотруднику запрос на доставку выбранных товаров.", "rule",
+                            reason="Покупатель выбрал доставку нескольких товаров", purchase_state=cleared)
+        if (choice := pickup_method_details(pending)) is None:
+            return None
+        visit, name, phone = choice
+        if avito_quotes.reserve_on_day_of_pickup(visit, cfg.knowledge):
+            return Decision("reply", "Бронь оформляем в день покупки. Напишите, пожалуйста, в день визита.", "rule",
+                            purchase_state=cleared)
+        draft = draft.model_copy(update={"stage": "contacts", "visit": visit})
+    else:
+        contacts = pickup_contact_turn(pending, history, confirming_price=draft.stage == "price")
+        if contacts is None:
+            return None
+        name, phone = contacts
+    waiting = state.model_copy(update={"pickup": draft})
+    missing = [label for label, value in (("имя и фамилию", name), ("номер телефона", phone)) if not value]
+    if missing:
+        return Decision("reply", f"Для брони обоих товаров напишите, пожалуйста, {' и '.join(missing)}.", "rule",
+                        purchase_state=waiting)
+    if avito_quotes.booking_needs_trade_quote(pending, ctx.history):
+        return Decision("reply", "Итоговую сумму с обменом подтвердим перед оформлением.", "rule", purchase_state=waiting)
+
+    revision = await avito_catalog.active_import(session, cfg.price_list)
+    lines = []
+    refreshed = []
+    for position in draft.positions:
+        proof = position.price
+        result = await avito_catalog.lookup_variant(session, revision, proof.variant_key, position.options[0])
+        if result.status != "exact":
+            return Decision("handoff", f"Для брони нужно подтвердить наличие {position.options[0].model}.", "rule",
+                            reason="Выбранной комплектации больше нет в актуальном прайсе", purchase_state=cleared)
+        refreshed.append(result)
+    amounts = [int(result.matches[0].item.price) for result in refreshed]
+    if any(amount != position.price.amount for amount, position in zip(amounts, draft.positions, strict=True)):
+        positions = [position.model_copy(update={"price": position.price.model_copy(update={"revision": revision, "amount": amount})})
+                     for amount, position in zip(amounts, draft.positions, strict=True)]
+        next_draft = draft.model_copy(update={"stage": "price", "positions": positions})
+        estimate = avito_quotes.format_quote(refreshed)
+        return Decision("reply", f"Цена изменилась.\n\n{estimate}\n\nИтого {format_price(sum(amounts))} ₽. Подходит вам эта цена?",
+                        "rule", purchase_state=state.model_copy(update={"pickup": next_draft}))
+    for result in refreshed:
+        request = CatalogContext(avito_catalog.SearchIntent(queries=[], booking_requested=True), [result])
+        cards, prices = await bookable_products(session, cfg, item_id, request)
+        if len(cards) != 1:
+            return Decision("handoff", f"Передам сотруднику заявку, чтобы он проверил карточку {result.query.model} для брони.",
+                            "rule", reason="Нет однозначной карточки для выбранной комплектации", purchase_state=cleared)
+        card = cards[0]
+        lines.append({"product_id": str(card.id), "product_name": card.name, "price": prices[card.id],
+                      "price_source": "avito_price_list", "variant_key": result.matches[0].item.key})
+    total = sum(item["price"] for item in lines)
+    order = {"items": lines, "product_name": " и ".join(item["product_name"] for item in lines), "price": total,
+             "method": "pickup", "address": cfg.pickup_address, "name": name, "phone": phone, "email": "",
+             "comment": f"Покупатель: {draft.visit}"}
+    return Decision("reply", f"Самовывоз для обоих товаров. Итого {format_price(total)} ₽ без trade-in.\n"
+                    f"Наш адрес — {cfg.pickup_address.rstrip('.')}.", "rule", order=order, purchase_state=cleared)
 
 
 async def _pickup_booking_reply(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatContext, pending: str,
@@ -1102,10 +1188,15 @@ async def extract_search_intent(cfg: AvitoBotConfig, ctx: ChatContext, pending: 
     visible = ctx.spoken_history if ctx.spoken_history is not None else ctx.history
     history = _masked_history_for_turn(ChatContext(history=visible), pending, masker)
     palette = avito_catalog.import_colors(cfg.price_list)
-    groups = avito_basket.selections(ctx, palette)
-    offers = [q for group in groups for q in group]
-    offer_data = [{"ref": i, "model": masker.mask(q.model or ""), "category": q.category, "attributes": q.attributes}
-                  for i, q in enumerate(offers, 1)]
+    purchase = avito_basket.purchase_state(ctx, palette)
+    offer_data = []
+    offers = []
+    for position, item in enumerate(purchase.positions, 1):
+        for query in item.options:
+            offers.append(query)
+            offer_data.append({"ref": len(offers), "position": position, "model": masker.mask(query.model or ""),
+                               "category": query.category, "attributes": query.attributes,
+                               "focused": purchase.focus == position - 1, "verified_variant": item.price is not None})
     listing = masker.mask(ctx.item_title or "")
     if plan_dialogue:
         first_pending = len(history)
@@ -1402,7 +1493,9 @@ async def _decide(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatContext, 
     removed = []
     if planned and planned.remove_refs and not avito_basket.hypothetical_removal(retail):
         if all(1 <= i <= len(offers) for i in planned.remove_refs):
-            removed = [offers[i - 1] for i in planned.remove_refs]
+            # A model can suggest a reference. The buyer's explicit change must independently authorize it.
+            retained = avito_basket.apply_removals(active, retail)
+            removed = [offers[i - 1] for i in planned.remove_refs if not any(offers[i - 1] in group for group in retained)]
     if (total_requested or purchase_change or removed) and not transfer_details and not re.search(
         r"\b(?:оформите|забронируйте|отложите)\b", normalize(pending_text)
     ):
@@ -1593,6 +1686,8 @@ async def _decide(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatContext, 
     if quote is None and wants_trade_in:
         service_text = "\n\n".join(filter(None, (service_text, trade_terms())))
     search_data = avito_quotes.quote_trace(requested.results, bool(quote and not quote.clarification))
+    if quote and quote.purchase_position is not None and len(search_data) == 1:
+        search_data[0]["purchase_position"] = quote.purchase_position
     compare_card = (quote and not (avito_quotes.asks_cash(search_text) or transfer or finance)
                     and avito_basket.comparing_card(ctx, search_text))
     card_markup = (cfg.card_markup_percent if quote and
@@ -1970,7 +2065,11 @@ def restore_chat_context(item_title: str | None, item_price: str | None, client_
                 subject = quote
                 subject_index = index
     if subject:
-        subject = avito_quotes.confirmed_variant_after_quote(subject, history[subject_index + 1:])
+        confirmed = avito_quotes.confirmed_variant_after_quote(subject, history[subject_index + 1:])
+        if confirmed != subject and (purchase := stored_purchase(subject)) and "basket" in confirmed:
+            adjusted = avito_basket.update_purchase(purchase, avito_basket.validate_groups(confirmed["basket"]), [])
+            confirmed["purchase_state"] = adjusted.model_dump(mode="json", exclude_none=True)
+        subject = confirmed
     return ChatContext(item_title, item_price, client_name, history, subject, spoken_history=spoken)
 
 
@@ -2229,7 +2328,11 @@ async def plan_chat_reply(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatC
                           order_info: tuple[str, str] | None = None,
                           greet: bool | None = None) -> tuple[Decision, list[PlannedReply]]:
     greet = is_first_reply(ctx) if greet is None else greet
-    decision = await _pickup_booking_reply(session, cfg, ctx, pending, item_id, order_info)
+    palette = avito_catalog.import_colors(cfg.price_list)
+    purchase = avito_basket.purchase_state(ctx, palette)
+    decision = await _purchase_pickup_reply(session, cfg, ctx, pending, purchase, item_id, order_info)
+    if decision is None:
+        decision = await _pickup_booking_reply(session, cfg, ctx, pending, item_id, order_info)
     if decision is None and not order_info:
         decision = await _accept_alternative_reply(session, cfg, ctx, pending)
     plan = None
@@ -2243,15 +2346,31 @@ async def plan_chat_reply(session: AsyncSession, cfg: AvitoBotConfig, ctx: ChatC
     await _check_clarification(session, cfg, ctx, pending, decision)
     if decision.price_reply and decision.quoted_subject is None:
         decision.quoted_subject = avito_quotes.quoted_subject(decision.search)
-    previous = (ctx.quoted_subject or {}).get("basket")
-    if (decision.price_reply or previous is not None) and "basket" not in (decision.quoted_subject or {}):
-        groups = avito_basket.selections(ctx, avito_catalog.import_colors(cfg.price_list))
+    purchase = decision.purchase_state if decision.purchase_state is not None else purchase
+    previous_groups = purchase.groups
+    quote_metadata = decision.quoted_subject
+    explicit_groups = (quote_metadata or {}).get("basket")
+    if explicit_groups is not None:
+        selected = avito_basket.validate_groups(explicit_groups)
+    else:
         offers = avito_basket.quoted_groups(decision.search, pending) if decision.price_reply else []
-        selected = avito_basket.advance(groups, pending, offers)
-        if decision.price_reply or selected != groups:
-            if decision.quoted_subject is None:
-                decision.quoted_subject = dict(ctx.quoted_subject or {})
-            decision.quoted_subject["basket"] = avito_basket.dump_groups(selected)
+        position = decision.search[0].get("purchase_position") if len(decision.search) == 1 else None
+        if position is not None and position < len(purchase.positions) and len(offers) == 1:
+            selected = purchase.groups
+            selected[position] = offers[0]
+        else:
+            selected = avito_basket.advance(purchase.groups, pending, offers)
+    if decision.purchase_state is None and purchase.pickup and selected != purchase.groups:
+        purchase = purchase.model_copy(update={"pickup": None})
+    purchase = avito_basket.update_purchase(purchase, selected, decision.search if decision.price_reply else [])
+    prior_metadata = ctx.quoted_subject or {}
+    persist_purchase = (decision.price_reply or decision.purchase_state is not None or explicit_groups is not None
+                        or "purchase_state" in prior_metadata or selected != previous_groups)
+    if persist_purchase:
+        if quote_metadata is None:
+            quote_metadata = {key: value for key, value in prior_metadata.items() if key != "dialogue_basis"}
+        decision.quoted_subject = {**quote_metadata, "basket": avito_basket.dump_groups(purchase.groups),
+                                   "purchase_state": purchase.model_dump(mode="json", exclude_none=True)}
     exact_script = decision.source == "rule" and decision.rule and decision.rule.verbatim
     sim_comparison = any(len({match["attributes"].get("sim") for match in row["matches"]
                               if match.get("shown") and match["attributes"].get("sim")}) > 1
@@ -2536,9 +2655,12 @@ async def create_chat_order(session: AsyncSession, chat: AvitoChat, payload: dic
         product = products.get(product_id)
         if product is None or not product.is_active:
             return "товар больше не продаётся"
-        price = await booking_price(session, import_id, product, palette)
-        if price is None:
+        exact = await price_variants_for_card(session, import_id, product, palette)
+        if len(exact) != 1:
             return "не найдена точная цена в прайсе"
+        if item.get("variant_key") and item["variant_key"] != exact[0].key:
+            return "комплектация карточки изменилась"
+        price = int(exact[0].price)
         planned_price = item.get("price") if item.get("price_source") == "avito_price_list" else None
         if planned_price is not None and Decimal(str(planned_price)) != price:
             return f"цена изменилась на {format_price(price)} ₽ — согласуйте с покупателем"
