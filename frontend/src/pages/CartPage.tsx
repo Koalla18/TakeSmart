@@ -200,81 +200,47 @@ export function CartPage() {
     updateQuantity(key, newQuantity)
   }
 
-  // ─── Вспомогательные проверки адреса ──────────────────────────────────────
-  // Проверяет, не является ли строка «мусорной» (одинаковые/случайные символы)
-  const isJunkString = (s: string): boolean => {
-    const t = s.trim().toLowerCase()
-    // Слишком много повторяющихся символов (например «аааааа», «qqqqqq»)
-    if (/(.)(\1){3,}/.test(t)) return true
-    // Только цифры там где должны быть буквы — для города/улицы проверяем отдельно
-    return false
+  const city = addressFields.city.trim()
+  const street = addressFields.street.trim()
+  const house = addressFields.house.trim()
+  const apartment = addressFields.apartment.trim()
+
+  const validateAddressFields = (): Record<string, string> => {
+    const errors: Record<string, string> = {}
+    if (deliveryMethod === 'pickup') return errors
+
+    if (!city) {
+      errors.city = 'Укажите город или населённый пункт'
+    } else if (city.length < 2 || city.length > 100) {
+      errors.city = 'Введите от 2 до 100 символов'
+    }
+
+    if (!street) {
+      errors.street = 'Укажите улицу'
+    } else if (street.length > 150) {
+      errors.street = 'Введите не более 150 символов'
+    }
+
+    if (!house) {
+      errors.house = 'Укажите номер дома'
+    } else if (house.length > 120) {
+      errors.house = 'Введите не более 120 символов'
+    }
+
+    if (apartment.length > 80) {
+      errors.apartment = 'Введите не более 80 символов'
+    }
+
+    return errors
   }
 
-  // Валидация полей адреса
-  const validateAddressFields = (): boolean => {
-    if (deliveryMethod === 'pickup') return true
-    const errs: Record<string, string> = {}
-    const { city, street, house, apartment } = addressFields
-
-    // Город
-    const cityT = city.trim()
-    if (!cityT) {
-      errs.city = 'Укажите город'
-    } else if (cityT.length < 2) {
-      errs.city = 'Слишком короткое название города'
-    } else if (cityT.length > 100) {
-      errs.city = 'Не более 100 символов'
-    } else if (!/^[а-яА-ЯёЁa-zA-Z\s\-.]+$/.test(cityT)) {
-      errs.city = 'Город может содержать только буквы, пробелы и дефисы'
-    } else if (isJunkString(cityT)) {
-      errs.city = 'Укажите корректное название города'
-    }
-
-    // Улица
-    const streetT = street.trim()
-    if (!streetT) {
-      errs.street = 'Укажите улицу'
-    } else if (streetT.length < 3) {
-      errs.street = 'Слишком короткое название улицы'
-    } else if (streetT.length > 100) {
-      errs.street = 'Не более 100 символов'
-    } else if (!/^[а-яА-ЯёЁa-zA-Z0-9\s\-.«»"]+$/.test(streetT)) {
-      errs.street = 'Улица содержит недопустимые символы'
-    } else if (isJunkString(streetT)) {
-      errs.street = 'Укажите корректное название улицы'
-    }
-
-    // Дом — только цифры, дроби (3/4), корпус (10к2, 10к/2), литера (10А)
-    const houseT = house.trim()
-    if (!houseT) {
-      errs.house = 'Укажите номер дома'
-    } else if (houseT.length > 20) {
-      errs.house = 'Не более 20 символов'
-    } else if (!/^\d+([а-яА-ЯёЁa-zA-Z]{0,3})?([/-]\d+([а-яА-ЯёЁa-zA-Z]{0,3})?)?$/.test(houseT)) {
-      errs.house = 'Формат: 10, 10А, 10/2, 10к1, 10-2'
-    }
-
-    // Квартира — необязательно, но если заполнена — только цифры/буквы
-    const aptT = apartment.trim()
-    if (aptT) {
-      if (aptT.length > 20) {
-        errs.apartment = 'Не более 20 символов'
-      } else if (!/^[а-яА-ЯёЁa-zA-Z0-9\-/]+$/.test(aptT)) {
-        errs.apartment = 'Только цифры и буквы'
-      }
-    }
-
-    setAddressErrors(errs)
-    return Object.keys(errs).length === 0
-  }
-
-  const buildDeliveryAddress = (): string => {
-    if (deliveryMethod === 'pickup') return STORE_ADDRESS
-    const { city, street, house, apartment } = addressFields
-    let addr = `${city.trim()}, ${street.trim()}, д. ${house.trim()}`
-    if (apartment.trim()) addr += `, кв. ${apartment.trim()}`
-    return addr
-  }
+  const housePart = /^(?:д\.|дом\s)/i.test(house) ? house : `д. ${house}`
+  const apartmentPart = /^(?:кв\.|оф\.|пом\.|(?:квартира|офис|помещение)\s)/i.test(apartment)
+    ? apartment
+    : `кв. ${apartment}`
+  const deliveryAddress = deliveryMethod === 'pickup'
+    ? STORE_ADDRESS
+    : [city, street, housePart, apartment && apartmentPart].filter(Boolean).join(', ')
 
   const subtotal = getTotal()
   const deliveryPriceFor = (method: string) => checkout?.delivery_prices[method] ?? DELIVERY_METHODS.find(d => d.id === method)?.price ?? 0
@@ -285,7 +251,6 @@ export function CartPage() {
 
   // ─── Вспомогательная функция: непосредственная отправка заказа ──────────────
   const submitOrder = async (orderItems: OrderPayload['items']) => {
-    const deliveryAddress = buildDeliveryAddress()
     const paymentLabel = PAYMENT_METHODS.find(p => p.id === paymentMethod)?.label || paymentMethod
     const deliveryLabel = DELIVERY_METHODS.find(d => d.id === deliveryMethod)?.label || deliveryMethod
     const noteParts: string[] = []
@@ -296,7 +261,7 @@ export function CartPage() {
     if (preorderNames.length) noteParts.push(`Предзаказ: ${preorderNames.join(', ').slice(0, 240)}`)
     if (formData.comment.trim()) noteParts.push(`Комментарий: ${formData.comment.trim()}`)
 
-    const shippingCity = deliveryMethod === 'pickup' ? 'Москва' : (addressFields.city.trim() || 'Москва')
+    const shippingCity = deliveryMethod === 'pickup' ? 'Москва' : city
     const phoneDigits = formData.phone.replace(/\D/g, '')
     const phoneNorm = phoneDigits.startsWith('8') ? '+7' + phoneDigits.slice(1) : '+' + phoneDigits
 
@@ -388,7 +353,8 @@ export function CartPage() {
     e.preventDefault()
     if (!checkout || isSubmitting) return
     setLimitWarning(null)
-    
+    setError(null)
+
     // Клиентская валидация
     const nameErr = validateName(formData.name)
     const phoneErr = validatePhone(formData.phone)
@@ -420,9 +386,11 @@ export function CartPage() {
       }
     }
 
-    // Валидация адреса доставки
-    if (!validateAddressFields()) {
-      setError('Пожалуйста, заполните все поля адреса')
+    const nextAddressErrors = validateAddressFields()
+    setAddressErrors(nextAddressErrors)
+    const firstInvalidAddressField = Object.keys(nextAddressErrors)[0]
+    if (firstInvalidAddressField) {
+      document.getElementById(`shipping-${firstInvalidAddressField}`)?.focus()
       return
     }
 
@@ -434,7 +402,6 @@ export function CartPage() {
     setConsentError(null)
 
     setIsSubmitting(true)
-    setError(null)
 
     try {
       await submitOrder(items.map(item => ({ product_id: item.product.id, variant_id: item.variantId, quantity: item.quantity })))
@@ -713,11 +680,16 @@ export function CartPage() {
                     <div className="grid gap-4 sm:grid-cols-2">
                       {/* Город */}
                       <div className="sm:col-span-2">
-                        <label className="mb-1.5 block text-sm font-medium text-gray-700">
-                          Город <span className="text-red-500">*</span>
+                        <label htmlFor="shipping-city" className="mb-1.5 block text-sm font-medium text-gray-700">
+                          Город или населённый пункт <span className="text-red-500">*</span>
                         </label>
                         <input
                           type="text"
+                          id="shipping-city"
+                          aria-required="true"
+                          aria-invalid={Boolean(addressErrors.city)}
+                          aria-describedby={addressErrors.city ? "shipping-city-error" : undefined}
+                          autoComplete="address-level2"
                           value={addressFields.city}
                           onChange={(e) => {
                             setAddressFields(p => ({ ...p, city: e.target.value }))
@@ -728,16 +700,20 @@ export function CartPage() {
                           }`}
                           placeholder="Москва"
                         />
-                        {addressErrors.city && <p className="mt-1 text-sm text-red-500">{addressErrors.city}</p>}
+                        {addressErrors.city && <p id="shipping-city-error" className="mt-1 text-sm text-red-600">{addressErrors.city}</p>}
                       </div>
                       
                       {/* Улица */}
                       <div className="sm:col-span-2">
-                        <label className="mb-1.5 block text-sm font-medium text-gray-700">
+                        <label htmlFor="shipping-street" className="mb-1.5 block text-sm font-medium text-gray-700">
                           Улица <span className="text-red-500">*</span>
                         </label>
                         <input
                           type="text"
+                          id="shipping-street"
+                          aria-required="true"
+                          aria-invalid={Boolean(addressErrors.street)}
+                          aria-describedby={addressErrors.street ? "shipping-street-error" : undefined}
                           value={addressFields.street}
                           onChange={(e) => {
                             setAddressFields(p => ({ ...p, street: e.target.value }))
@@ -748,16 +724,20 @@ export function CartPage() {
                           }`}
                           placeholder="ул. Ленина"
                         />
-                        {addressErrors.street && <p className="mt-1 text-sm text-red-500">{addressErrors.street}</p>}
+                        {addressErrors.street && <p id="shipping-street-error" className="mt-1 text-sm text-red-600">{addressErrors.street}</p>}
                       </div>
                       
                       {/* Дом */}
                       <div>
-                        <label className="mb-1.5 block text-sm font-medium text-gray-700">
-                          Дом <span className="text-red-500">*</span>
+                        <label htmlFor="shipping-house" className="mb-1.5 block text-sm font-medium text-gray-700">
+                          Дом, корпус, строение <span className="text-red-500">*</span>
                         </label>
                         <input
                           type="text"
+                          id="shipping-house"
+                          aria-required="true"
+                          aria-invalid={Boolean(addressErrors.house)}
+                          aria-describedby={addressErrors.house ? "shipping-house-hint shipping-house-error" : "shipping-house-hint"}
                           value={addressFields.house}
                           onChange={(e) => {
                             setAddressFields(p => ({ ...p, house: e.target.value }))
@@ -766,18 +746,22 @@ export function CartPage() {
                           className={`w-full rounded-xl border p-3 focus:outline-none focus:ring-2 ${
                             addressErrors.house ? 'border-red-400 focus:ring-red-100' : 'border-gray-200 focus:border-yellow-400 focus:ring-yellow-100'
                           }`}
-                          placeholder="10к1"
+                          placeholder="10, корп. 2, стр. 1"
                         />
-                        {addressErrors.house && <p className="mt-1 text-sm text-red-500">{addressErrors.house}</p>}
+                        <p id="shipping-house-hint" className="mt-1 text-sm text-gray-500">Можно написать слитно, например 10ст23к23.</p>
+                        {addressErrors.house && <p id="shipping-house-error" className="mt-1 text-sm text-red-600">{addressErrors.house}</p>}
                       </div>
                       
                       {/* Квартира */}
                       <div>
-                        <label className="mb-1.5 block text-sm font-medium text-gray-700">
+                        <label htmlFor="shipping-apartment" className="mb-1.5 block text-sm font-medium text-gray-700">
                           Квартира / офис
                         </label>
                         <input
                           type="text"
+                          id="shipping-apartment"
+                          aria-invalid={Boolean(addressErrors.apartment)}
+                          aria-describedby={addressErrors.apartment ? "shipping-apartment-error" : undefined}
                           value={addressFields.apartment}
                           onChange={(e) => {
                             setAddressFields(p => ({ ...p, apartment: e.target.value }))
@@ -788,14 +772,14 @@ export function CartPage() {
                           }`}
                           placeholder="42"
                         />
-                        {addressErrors.apartment && <p className="mt-1 text-sm text-red-500">{addressErrors.apartment}</p>}
+                        {addressErrors.apartment && <p id="shipping-apartment-error" className="mt-1 text-sm text-red-600">{addressErrors.apartment}</p>}
                       </div>
                     </div>
                     
                     {/* Превью итогового адреса */}
-                    {(addressFields.city || addressFields.street || addressFields.house) && (
-                      <div className="rounded-xl bg-blue-50 p-3 text-sm text-blue-800">
-                        📦 Доставим по адресу: <span className="font-medium">{buildDeliveryAddress()}</span>
+                    {city && street && house && (
+                      <div className="break-words rounded-xl bg-blue-50 p-3 text-sm text-blue-800">
+                        📦 Адрес для доставки: <span className="font-medium">{deliveryAddress}</span>
                       </div>
                     )}
                   </div>
