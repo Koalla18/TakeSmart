@@ -58,6 +58,8 @@ class VisitOut(VisitEdit):
 class VisitSearch(BaseModel):
     query: str = Field("", max_length=120)
     completed: bool = False
+    visit_date: date | None = None
+    calendar_month: date | None = None
     offset: int = Field(0, ge=0)
     limit: int = Field(30, ge=1, le=100)
 
@@ -66,6 +68,7 @@ class VisitPage(BaseModel):
     items: list[VisitOut]
     active: int
     completed: int
+    days: list[date] = Field(default_factory=list)
 
 
 class Suggestion(BaseModel):

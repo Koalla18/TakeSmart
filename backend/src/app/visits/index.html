@@ -28,91 +28,132 @@
     <button class="primary">Войти</button>
   </form>
   <main id="board" class="wrap" hidden>
-    <section>
-      <div class="bar heading">
-        <h1>Заявки</h1>
-        <button id="reload" aria-label="Обновить список" title="Обновить список">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11a9 9 0 1 0-2 7M21 4v7h-7"/></svg>
-        </button>
-        <button id="new" class="primary">＋ Новая</button>
-      </div>
-      <div class="tabs">
-        <button id="active" aria-pressed="true">Активные <span></span></button>
-        <button id="completed" aria-pressed="false">Завершённые <span></span></button>
-      </div>
-      <div class="search">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
-        <input type="search" id="query" aria-label="Поиск по заявкам" placeholder="Модель, имя, телефон или заметка" maxlength="120" autocomplete="off">
-      </div>
-      <div class="error" id="listError" role="alert"></div>
-      <div id="list" aria-live="polite"></div>
-      <div id="pages" class="bar" hidden>
-        <button id="prev">← Назад</button><span></span><button id="next">Далее →</button>
-      </div>
-    </section>
-    <aside id="side">
-      <form class="panel" id="editor" autocomplete="off" method="post">
-        <div class="bar form-head">
-          <h2 id="title">Новая заявка</h2>
-          <button id="cancel" type="button">Закрыть</button>
+    <div class="bar heading">
+      <h1>Заявки</h1>
+      <button id="reload" class="icon" aria-label="Обновить список" title="Обновить список">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8.5 8.5 0 1 0-1.5 7M20 4v6h-6"/></svg>
+      </button>
+      <button id="new" class="primary"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Новая заявка</button>
+    </div>
+    <div class="layout">
+      <section class="journal panel" aria-label="Список заявок">
+        <div class="toolbar">
+          <div class="tabs">
+            <button id="active" aria-pressed="true">Активные <span></span></button>
+            <button id="completed" aria-pressed="false">Завершённые <span></span></button>
+          </div>
+          <div class="search">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+            <input type="search" id="query" aria-label="Поиск по заявкам" placeholder="Имя, телефон, модель" maxlength="120" autocomplete="off">
+          </div>
+          <button id="toggleDates" aria-label="Календарь визитов" aria-expanded="false" aria-controls="calendar">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18M8 15h2"/></svg>
+          </button>
         </div>
-        <div class="fields">
-          <div class="combo wide">
-            <label for="model">Что покупает клиент</label>
-            <textarea id="model" rows="1" placeholder="Найти модель или вписать свою" maxlength="600" required></textarea>
+        <button id="clearDay" hidden></button>
+        <div class="error" id="listError" role="alert"></div>
+        <div id="list" aria-live="polite"></div>
+        <div id="pages" class="bar" hidden>
+          <button id="prev">← Назад</button><span></span><button id="next">Далее →</button>
+        </div>
+      </section>
+      <aside id="calendar" class="panel" aria-label="Календарь визитов">
+        <div class="bar month-bar">
+          <h2 id="month"></h2>
+          <button class="icon" id="prevMonth" aria-label="Предыдущий месяц"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6"/></svg></button>
+          <button class="icon" id="nextMonth" aria-label="Следующий месяц"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 6 6 6-6 6"/></svg></button>
+        </div>
+        <div class="week" aria-hidden="true"><span>Пн</span><span>Вт</span><span>Ср</span><span>Чт</span><span>Пт</span><span>Сб</span><span>Вс</span></div>
+        <div id="days"></div>
+        <div class="quick-days">
+          <button id="allDays">Все даты</button><button id="filterToday">Сегодня</button><button id="filterTomorrow">Завтра</button>
+        </div>
+      </aside>
+    </div>
+  </main>
+  <template id="emptyArt">
+    <svg class="art" viewBox="0 0 200 122" aria-hidden="true">
+      <defs>
+        <linearGradient id="paper" x2="0.3" y2="1"><stop stop-color="#333741"/><stop offset="1" stop-color="#1b1e25"/></linearGradient>
+        <linearGradient id="face" x2=".5" y2="1"><stop stop-color="#ffe486"/><stop offset="1" stop-color="#ffbf15"/></linearGradient>
+      </defs>
+      <g transform="rotate(-14 95 60)">
+        <rect x="57" y="24" width="76" height="78" rx="12" fill="#1d2028" stroke="#424752"/>
+        <path d="M69 40h35M69 49h41" stroke="#535764" stroke-width="3"/>
+      </g>
+      <g transform="rotate(8 99 60)">
+        <rect x="66" y="18" width="75" height="84" rx="12" fill="url(#paper)" stroke="#555a68"/>
+        <rect x="87" y="13" width="33" height="12" rx="5" fill="#505561" stroke="#6d727e"/>
+        <path d="M80 42h23" stroke="#ffd255" stroke-width="4"/>
+        <path d="M80 55h45M80 65h34M80 75h20" stroke="#686e79" stroke-width="3.5"/>
+      </g>
+      <circle cx="133" cy="86" r="24" fill="#14161b" stroke="none"/>
+      <circle cx="133" cy="86" r="20" fill="url(#face)" stroke="#ffdf78"/>
+      <path d="M133 74v12l8 5" stroke="#392600" stroke-width="3"/>
+      <path d="M37 52h10m-5-5v10m116-24h12m-6-6v12" stroke="#ebbd4d"/>
+      <circle cx="45" cy="83" r="2" fill="#797d88" stroke="none"/><circle cx="151" cy="13" r="1.5" fill="#797d88" stroke="none"/>
+    </svg>
+  </template>
+  <dialog aria-labelledby="title" id="modal">
+    <form id="editor" autocomplete="off" method="post">
+      <div class="bar form-head">
+        <h2 id="title">Новая заявка</h2>
+        <button class="icon" id="cancel" type="button" aria-label="Закрыть"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+      </div>
+      <div class="form-scroll">
+        <section class="fields purchase">
+          <h3><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h16l1 12H3L4 8Zm5 1V6a3 3 0 1 1 6 0v3"/></svg>Покупка</h3>
+          <div class="combo">
+            <label for="model">Модель</label>
+            <textarea id="model" rows="1" placeholder="Поиск в каталоге или своё название" maxlength="600" required></textarea>
             <div class="options" id="models" hidden></div>
           </div>
-          <label>Цена, ₽<input inputmode="decimal" placeholder="0" id="price" required maxlength="18"></label>
-          <label class="switch">Трейд-ин<input type="checkbox" id="exchange" role="switch" aria-controls="tradeField"></label>
-          <div class="wide" id="tradeField" hidden>
+          <div class="pair">
+            <label>Цена, ₽<input inputmode="decimal" placeholder="0" id="price" required maxlength="18"></label>
+            <label class="switch">Трейд-ин<input type="checkbox" id="exchange" role="switch" aria-controls="tradeField"></label>
+          </div>
+          <div id="tradeField" hidden>
             <div class="combo">
               <label for="trade">Что сдаёт клиент</label>
               <input id="trade" placeholder="Модель и память" maxlength="600">
               <div class="options" id="trades" hidden></div>
             </div>
-            <div class="estimate">
-              <label for="estimate">Предварительная оценка, ₽</label>
-              <input id="estimate" inputmode="decimal" maxlength="18" placeholder="Пока не оценили" aria-describedby="range">
-              <small id="range" hidden></small>
-            </div>
+            <label>Предварительная оценка, ₽<input id="estimate" inputmode="decimal" maxlength="18" placeholder="Пока не оценили" aria-describedby="range"></label>
+            <small id="range" hidden></small>
           </div>
-        </div>
-        <div class="fields contact-fields">
-          <label>Имя или ник<input id="visitor" maxlength="120" placeholder="Если известно"></label>
-          <label>Телефон или 4 цифры<input type="tel" id="phone" required maxlength="28" placeholder="Номер или 0042"></label>
-        </div>
-        <div class="fields">
-          <div class="wide">
-            <div class="bar">
-              <label for="day">Когда приедет</label>
-              <small>По Москве</small>
-            </div>
-            <div class="dates">
-              <button type="button" id="today">Сегодня</button>
-              <button type="button" id="tomorrow">Завтра</button>
-              <button type="button" id="unknown">Уточним</button>
-            </div>
+          <label>Заметка<textarea id="note" rows="2" maxlength="2000" placeholder="Цвет, комплектация, договорённости…"></textarea></label>
+        </section>
+        <section class="fields visit">
+          <h3><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="7.5" r="4"/><path d="M4 21v-2a6 5 0 0 1 6-5h4a6 5 0 0 1 6 5v2"/></svg>Клиент</h3>
+          <div class="pair contacts">
+            <label>Имя или ник<input id="visitor" maxlength="120" placeholder="Если известно"></label>
+            <label>Телефон или 4 цифры<input type="tel" id="phone" required maxlength="28" placeholder="Номер или 0042"></label>
           </div>
-          <input id="day" type="date" aria-label="Дата визита">
-          <input id="time" type="time" aria-label="Время визита">
-          <div class="wide offsets" aria-label="Время от текущего момента">
+          <h3 class="schedule-head"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Визит<small>По Москве</small></h3>
+          <div class="dates">
+            <button type="button" id="today">Сегодня</button>
+            <button type="button" id="tomorrow">Завтра</button>
+            <button type="button" id="unknown">Уточним</button>
+          </div>
+          <div class="pair">
+            <input id="day" type="date" aria-label="Дата визита">
+            <input id="time" type="time" aria-label="Время визита">
+          </div>
+          <div class="offsets" aria-label="Время от текущего момента">
             <button type="button" data-minutes="30">Через 30 мин</button>
             <button type="button" data-minutes="60">Через час</button>
             <button type="button" data-minutes="120">Через 2 ч</button>
           </div>
-          <label class="wide">Заметка<textarea id="note" rows="1" maxlength="2000" placeholder="Комплектация, состояние, договорённости…"></textarea></label>
-        </div>
-        <footer>
-          <div id="balance" class="bar" aria-live="polite" hidden>
-            <span></span><strong></strong>
-          </div>
-          <div class="error" role="alert"></div>
-          <button class="primary" id="save">Создать заявку</button>
-        </footer>
-      </form>
-    </aside>
-  </main>
-  <dialog aria-labelledby="title" id="modal"></dialog>
+        </section>
+      </div>
+      <footer>
+        <div class="error" role="alert"></div>
+        <div id="balance" aria-live="polite" hidden><span></span><strong></strong></div>
+        <button type="button" id="discard">Отмена</button>
+        <button class="primary" id="save">Создать заявку</button>
+      </footer>
+    </form>
+  </dialog>
   <div id="toast" role="status" hidden></div>
 </body>
 </html>

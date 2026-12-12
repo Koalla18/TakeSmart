@@ -1,176 +1,287 @@
 :root {
-  color-scheme:dark; --bg:#0b0d11; --panel:#15181e; --line:#2a2e36;
-  --sub:#9da6b5; --text:#f5f6fa; --gold:#ffcf37; --green:#70dcb0;
-  background:var(--bg); color:var(--text); font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  color-scheme:dark; --bg:#090b10; --panel:#12151c; --field:#0b0e14; --line:#282c35;
+  --sub:#a2abba; --text:#f4f6f9; --gold:#ffcc28; --green:#69dfb0;
+  background:var(--bg); color:var(--text);
+  font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  -webkit-font-smoothing:antialiased;
 }
 * {box-sizing:border-box}
 [hidden] {display:none !important}
 body,h1,h2,h3,p {margin:0}
-button,input,textarea {font:inherit; color:inherit; border:1px solid transparent; border-radius:11px; min-width:0}
-button,a {cursor:pointer; font-weight:550; touch-action:manipulation}
-button {padding:8px 13px; background:#232730; transition:background .15s}
-button:hover {background:#303540; color:white}
+button,input,textarea {font:inherit; color:inherit; border:1px solid transparent; border-radius:10px; min-width:0}
+button,a {cursor:pointer; touch-action:manipulation}
+button {
+  display:inline-flex; align-items:center; justify-content:center; gap:7px; padding:9px 14px;
+  color:#d9dee7; font-weight:550; background:#21252e; transition:background .15s,color .15s,border-color .15s;
+}
+button:hover {color:white; background:#303641}
 button:disabled {opacity:.5; cursor:default}
 :focus-visible {outline:2px solid var(--gold); outline-offset:2px}
-a {color:inherit; text-decoration:none}
+a {text-decoration:none; color:inherit}
 a:hover {color:var(--gold)}
-button.primary {color:#191707; background:var(--gold); font-weight:680; padding:12px 18px}
-button.primary:hover {background:#ffdc6e}
-.wrap {width:min(1160px,94%); margin:auto}
-header {border-bottom:1px solid var(--line)}
-.bar,nav,.brand,.heading,.dates,.tabs,.actions,.switch {display:flex; gap:10px; align-items:center}
+button.primary {background:var(--gold); color:#181303; font-weight:650; padding:11px 18px; box-shadow:0 4px 18px #ffcb2212}
+button.primary:hover {background:#ffda57}
+button.icon {background:transparent; width:32px; height:32px; padding:0; color:var(--sub); border-radius:9px; flex:none}
+button.icon:hover {background:#ffffff0e; color:white}
+svg {height:18px; width:18px; flex:none; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round}
+.wrap {max-width:1216px; width:94%; margin:auto}
+.bar,nav,.brand,.tabs,.toolbar,.dates,.quick-days,.offsets,.contact,.actions,footer,.switch,.fields h3 {display:flex; align-items:center; gap:10px}
 .bar {justify-content:space-between}
-header .bar {min-height:68px}
-.brand {font-size:19px; letter-spacing:-.7px; font-weight:750}
-.brand svg {background:var(--gold); fill:#101216; stroke:none; height:34px; width:34px; padding:2px; border-radius:10px}
-nav {gap:22px; color:var(--sub); font-size:14px}
-#logout,#cancel {background:transparent; color:var(--sub); padding-inline:4px}
-#logout:hover,#cancel:hover {color:white}
-main.wrap {display:grid; grid-template-columns:minmax(0,1fr) minmax(365px,39%); gap:clamp(24px,4vw,64px); padding:32px 0 72px}
-section,aside {min-width:0}
-h1 {font-size:34px; line-height:1.2; letter-spacing:-1.3px}
-h2 {font-size:22px; letter-spacing:-.65px}
-.heading {justify-content:start}
-#new {display:none}
-svg {height:19px; width:19px; display:block; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round}
-#reload {color:var(--sub); padding:10px; background:none}
-#reload:hover {color:var(--gold)}
-.tabs {border-bottom:1px solid var(--line); margin:14px 0 18px; gap:24px}
-.tabs button {background:none; border-radius:0; color:var(--sub); padding:12px 0; border:0; border-bottom:2px solid transparent}
-.tabs span {font-size:12px; display:inline-block; padding:1px 7px; margin-left:3px; border-radius:9px; background:#252932}
-.tabs [aria-pressed=true] {border-color:var(--gold); color:white}
-.tabs [aria-pressed=true] span,.dates [aria-pressed=true] {color:var(--gold); background:#352e19}
-.search {position:relative}
-.search svg {position:absolute; top:14px; left:15px; color:var(--sub)}
-.search input {padding-left:44px; background:var(--panel)}
-.panel,article {background:var(--panel); border:1px solid var(--line); padding:22px; border-radius:20px}
-#login {max-width:390px; margin:10vh auto}
-#login p {color:var(--sub); margin:6px 0 24px}
-#login label {margin-bottom:16px}
-.panel .primary {width:100%}
-#side .panel {position:sticky; top:14px; max-height:calc(100dvh - 28px); overflow-y:auto; scrollbar-width:thin}
-.fields {display:grid; grid-template-columns:1fr 1fr; gap:16px 12px; padding:18px 0}
-.fields + .fields {border-top:1px solid var(--line)}
-.wide {grid-column:1/-1; min-width:0}
-label {display:block; color:#d7dce5; font-size:14px; font-weight:550; min-width:0}
-input,textarea {display:block; width:100%; background:#0e1116; border-color:#333842; font-size:16px; font-weight:400; color:white; padding:11px 12px; height:46px}
-label input,label textarea,.combo input {margin-top:6px}
-textarea {resize:vertical; height:auto; min-height:64px}
-input::placeholder,textarea::placeholder {color:#818a99}
-.switch {display:flex; justify-content:space-between; align-self:end; height:46px; padding:0 10px; border-radius:11px; background:#20242b; cursor:pointer}
-.switch input {appearance:none; background:#515866; border:0; width:38px; height:23px; border-radius:14px; padding:3px; margin:0; cursor:pointer; flex-shrink:0}
-.switch input:before {display:block; content:''; height:17px; width:17px; background:white; border-radius:50%; transition:transform .15s}
+header {border-bottom:1px solid var(--line)}
+header .bar {min-height:64px}
+.brand {font-weight:700; font-size:18px; letter-spacing:-.5px}
+.brand svg {width:32px; height:32px; padding:2px; border-radius:9px; background:var(--gold); fill:#19160c; stroke:none}
+nav {gap:20px; color:var(--sub)}
+#logout {background:transparent; padding-inline:0}
+.panel {border:1px solid var(--line); border-radius:19px; background:var(--panel)}
+#login {width:min(92%,380px); padding:26px; margin:10vh auto}
+#login p {margin:4px 0 22px; color:var(--sub)}
+#login label {margin-bottom:14px}
+#login .primary {width:100%}
+html:has(.embedded) {background:transparent; color-scheme:normal}
+.embedded {color-scheme:dark}
+.embedded header {display:none}
+main.wrap {padding:30px 0 50px}
+.embedded main.wrap {width:100%; padding:10px 1px}
+.heading {justify-content:start; margin-bottom:20px}
+h1 {font-size:32px; font-weight:680; line-height:1.2; letter-spacing:-1.15px}
+#new {margin-left:auto}
+#new svg {stroke-width:2.2}
+.layout {display:grid; grid-template-columns:minmax(0,1fr) clamp(300px,26%,330px); align-items:start; gap:20px}
+.journal {display:flex; flex-direction:column; min-width:0; overflow:hidden; min-height:405px}
+.journal:has(.empty) {align-self:stretch; min-height:0}
+.toolbar {padding:16px 18px; border-bottom:1px solid var(--line); gap:14px; justify-content:space-between}
+.tabs {padding:4px; gap:2px; background:#090c12; border-radius:12px; flex:none}
+.tabs button {background:none; color:var(--sub); padding:7px 12px; border-radius:8px; font-size:13px; line-height:18px}
+.tabs button:hover {color:white}
+.tabs span {font-size:11px; padding:0 5px; min-width:18px; border-radius:6px; font-weight:600; background:#ffffff0b}
+.tabs [aria-pressed=true] {background:#262b34; color:white; border-color:#ffffff0b; box-shadow:0 2px 4px #0003}
+.tabs [aria-pressed=true] span {color:var(--gold); background:#ffcf361a}
+.search {position:relative; flex:1; min-width:0; max-width:315px}
+.search svg {position:absolute; top:12px; left:14px; color:#929cac; width:17px}
+.search input {padding-left:39px; font-size:13px}
+#toggleDates {display:none}
+#clearDay {align-self:start; background:#ffcc2510; font-size:13px; color:var(--gold); margin:14px 18px 0; padding:6px 10px}
+#list {flex:1; display:flex; flex-direction:column; min-width:0}
+.empty {
+  position:relative; display:flex; flex-direction:column; flex:1; align-items:center;
+  justify-content:center; text-align:center; padding:24px 16px 40px; isolation:isolate;
+}
+.empty:before {
+  content:""; position:absolute; z-index:-1; inset:0; opacity:.36; pointer-events:none;
+  background:radial-gradient(#778094 0.7px, transparent 1px) center / 15px 15px;
+  mask-image:radial-gradient(ellipse 45% 43% at 50% 36%,black,transparent);
+}
+.art {width:174px; height:auto; margin-bottom:14px; filter:drop-shadow(0 10px 16px #0004)}
+.empty strong {font-weight:620; font-size:19px; letter-spacing:-.45px}
+.empty p {margin-top:6px; color:var(--sub); max-width:325px; text-wrap:balance}
+.empty button {margin-top:15px; font-size:13px}
+#pages {padding:16px 20px; border-top:1px solid var(--line); color:var(--sub)}
+#calendar {padding:20px; position:sticky; top:2px}
+.month-bar h2 {font-size:17px; letter-spacing:-.4px; font-weight:630; margin-right:auto}
+.month-bar {gap:2px}
+.month-bar button {border:1px solid var(--line); margin-left:5px}
+.week,#days {display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); text-align:center; gap:4px 0; font-variant-numeric:tabular-nums}
+.week {margin:20px 0 10px; color:#8b95a7; font-size:12px; font-weight:550}
+#days button {
+  position:relative; width:34px; height:34px; justify-self:center; padding:0; border-radius:10px;
+  background:none; font-size:14px; font-weight:500; color:#d8dee9;
+}
+#days .outside {color:#646e7e}
+#days button:hover {background:#272c36}
+#days [aria-current=date] {border-color:#a3862e; color:var(--gold); font-weight:650}
+#days [aria-pressed=true] {background:var(--gold); color:#19150b; font-weight:700}
+#days [aria-pressed=true]:hover {background:#ffda5c}
+#days .marked:after {content:""; position:absolute; bottom:1px; width:4px; height:4px; background:var(--gold); border-radius:50%}
+#days .marked[aria-pressed=true]:after {background:#171810}
+.quick-days {border-top:1px solid var(--line); padding-top:16px; margin-top:18px; gap:6px}
+.quick-days button,.dates button,.offsets button {flex:1; font-size:13px; border-radius:8px; padding:8px 3px; background:#1e222b; color:#c4ccda}
+.quick-days button:hover,.dates button:hover,.offsets button:hover {background:#303643}
+.quick-days [aria-pressed=true],.dates [aria-pressed=true] {color:var(--gold); border-color:#ffcd2842; background:#ffcc2612}
+#list h3 {font-size:13px; letter-spacing:.05px; color:#a8b2c3; font-weight:550; padding:14px 20px; background:#ffffff03; border-bottom:1px solid var(--line)}
+article {display:grid; grid-template-columns:66px minmax(0,1fr) auto; gap:12px 14px; padding:20px; align-items:start}
+article+article,article+h3 {border-top:1px solid var(--line)}
+article:hover {background:#ffffff02}
+.schedule {color:var(--gold); font-size:16px; font-variant-numeric:tabular-nums; letter-spacing:-.3px}
+.schedule small {display:block; font-size:11px; margin-top:4px}
+.done {color:var(--green)}
+.details {grid-row:span 2; overflow-wrap:anywhere}
+.contact {flex-wrap:wrap; gap:3px 9px; color:var(--sub); font-variant-numeric:tabular-nums}
+.contact strong {color:white; font-size:15px}
+.product {color:#dee3ec; line-height:1.5; margin:4px 0}
+.money {display:grid; justify-items:end; gap:4px; font-size:16px; font-variant-numeric:tabular-nums}
+.money small {color:var(--green); font-size:12px}
+.note,.trade {font-size:13px; margin-top:6px; white-space:pre-wrap; color:var(--sub)}
+.trade {color:#a5beef}
+.actions {grid-column:3; justify-content:flex-end; gap:6px; align-self:end}
+.actions button {padding:7px 10px; font-size:12px; border-radius:8px}
+.actions .status {background:#61e3ae12; color:var(--green)}
+.actions .status:hover {background:#61e3ae26}
+small {color:var(--sub); font-size:13px; font-weight:400}
+.error:not(:empty) {color:#ff9d9d; margin:8px 0; font-size:13px}
+#listError:not(:empty) {padding:10px 18px}
+#toast {pointer-events:none; position:fixed; z-index:10; bottom:20px; left:50%; transform:translateX(-50%); min-width:min(270px,90vw); padding:12px 18px; border-radius:14px; background:#edf0f6; color:#15181e; text-align:center; font-weight:600; box-shadow:0 6px 40px #0007}
+
+/* Заголовок и подвал занимают собственные строки, прокручиваются только поля. */
+body:has(dialog[open]) {overflow:hidden}
+dialog {background:#151820; color:var(--text); width:min(930px,97%); max-width:none; max-height:none; border:1px solid #373c47; border-radius:22px; padding:0; overflow:hidden; box-shadow:0 22px 90px #0007}
+dialog::backdrop {background:#05070bb8; backdrop-filter:blur(6px)}
+#editor {display:grid; grid-template-rows:auto minmax(0,1fr) auto; max-height:calc(100dvh - 24px)}
+.form-head {padding:19px 26px; border-bottom:1px solid var(--line)}
+.form-head h2 {font-size:22px; line-height:1.2; font-weight:650; letter-spacing:-.65px}
+#cancel {background:#ffffff0a; border-radius:50%}
+.form-scroll {display:grid; grid-template-columns:1fr 1fr; min-height:0; overflow:auto; scrollbar-width:thin; scrollbar-color:#424856 transparent}
+.fields {display:flex; flex-direction:column; gap:16px; padding:24px 26px; min-width:0}
+.fields+.fields {border-left:1px solid #2c303a}
+.fields h3 {font-size:16px; font-weight:620; letter-spacing:-.2px}
+.fields h3 svg {color:var(--gold); width:19px; height:19px}
+.schedule-head {margin-top:4px; padding-top:18px; border-top:1px solid var(--line)}
+.schedule-head small {margin-left:auto; font-size:12px}
+.pair {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); align-items:end; gap:12px}
+.contacts {grid-template-columns:minmax(0,2fr) minmax(0,3fr)}
+label {display:block; min-width:0; font-size:13px; font-weight:500; color:#c4ccda}
+input,textarea {
+  display:block; width:100%; background:var(--field); border:1px solid #30353f;
+  color:var(--text); font-size:14px; font-weight:400; line-height:20px; padding:10px 12px;
+  height:42px; transition:border-color .15s,box-shadow .15s;
+}
+input:focus,textarea:focus {outline:none; border-color:#d6af33; box-shadow:0 0 0 3px #ffcc2414}
+input::placeholder,textarea::placeholder {color:#8992a4}
+textarea {height:auto; resize:vertical; min-height:42px}
+label input,label textarea,label+input,label+textarea {margin-top:6px}
+#model {resize:none; height:42px; overflow:hidden; overflow-wrap:anywhere}
+#price,#estimate {font-variant-numeric:tabular-nums}
+.switch {justify-content:space-between; padding:0 12px; background:#20242e; border:1px solid #30353f; height:42px; border-radius:10px; cursor:pointer}
+.switch input {flex:none; appearance:none; width:34px; height:20px; background:#555e6e; padding:3px; margin:0; border-radius:20px; border:0; cursor:pointer}
+.switch input:before {content:""; display:block; width:14px; height:14px; background:white; border-radius:50%; transition:transform .15s}
 .switch input:checked {background:var(--gold)}
-.switch input:checked:before {transform:translateX(15px); background:#141416}
-small {color:var(--sub); font-size:13px}
-.dates {gap:6px; margin-top:9px}
-.dates button {flex:1; padding:7px 2px; border-radius:9px; color:#bfc6d1; font-size:14px}
-.dates [aria-pressed=true] {border-color:#655326}
-.combo {position:relative}
-.options {position:absolute; z-index:4; top:calc(100% + 4px); width:100%; max-height:220px; overflow:auto; border:1px solid #414957; background:#20242c; border-radius:12px; box-shadow:0 14px 28px #0008}
-.options button {width:100%; padding:12px; display:flex; align-items:center; justify-content:space-between; gap:10px; text-align:left; border-radius:0; font-size:14px; overflow-wrap:anywhere}
-.options [aria-selected=true],.options button:hover {background:#383e4b}
+.switch input:checked:before {transform:translateX(14px); background:#211b06}
+.switch:has(:checked) {color:var(--gold); border-color:#ffca2338; background:#ffca2310}
+#tradeField {display:grid; gap:12px; padding:14px; border:1px solid #313946; border-radius:13px; background:#1a202b}
+#range {color:#acbef2; font-size:12px}
+.dates,.offsets {gap:6px}
+.offsets button {background:transparent; border:1px solid #333945; padding:6px 2px; font-size:12px}
+.combo {position:relative; scroll-margin-top:12px}
+.options {position:absolute; z-index:4; top:calc(100% + 4px); width:100%; max-height:184px; overflow:auto; border:1px solid #434b5b; border-radius:12px; background:#242934; box-shadow:0 14px 32px #0007}
+.options button {display:flex; gap:6px; flex-wrap:wrap; justify-content:space-between; width:100%; padding:11px; text-align:left; background:none; border-radius:0; font-size:13px; overflow-wrap:anywhere}
+.options [aria-selected=true],.options button:hover {background:#343c4b}
 .options strong {color:var(--gold); white-space:nowrap}
 .options small {display:block; padding:12px}
-h3 {color:var(--sub); font-size:14px; font-weight:550; margin:22px 0 10px}
-article {padding:18px 20px; margin-bottom:10px; border-radius:16px; overflow-wrap:anywhere}
-article .bar {align-items:baseline}
-article strong {font-size:17px; letter-spacing:-.3px}
-.money {font-variant-numeric:tabular-nums; font-weight:650; white-space:nowrap}
-.schedule {font-weight:650; color:var(--gold); font-size:14px; margin-bottom:6px}
-.done {color:var(--green)}
-.contact {color:#c3cbd8; margin:6px 0}
-.trade {color:#98bbff; font-size:14px; margin-top:6px}
-.note {color:var(--sub); white-space:pre-wrap; font-size:14px; margin-top:6px}
-.actions {justify-content:flex-end; margin-top:14px; gap:8px}
-.actions button {font-size:14px; padding:8px 14px}
-.actions .status {background:#17342c; color:var(--green)}
-.actions .status:hover {background:#234a40}
-.empty {padding:48px 12px; text-align:center; color:var(--sub)}
-.empty strong {display:block; font-size:18px; color:var(--text); margin-bottom:6px}
-.error:not(:empty) {color:#ff9a99; margin:12px 0}
-#pages {font-size:14px; margin-top:20px}
-#toast {position:fixed; bottom:calc(20px + env(safe-area-inset-bottom)); left:50%; transform:translateX(-50%); min-width:min(290px,90vw); padding:12px 18px; border-radius:14px; background:#e8edf3; color:#15181e; text-align:center; font-weight:600; box-shadow:0 6px 40px #0007}
-dialog {padding:0; border:0; border-radius:20px; max-width:min(460px,100%); width:100%; max-height:96dvh; background:var(--panel)}
-dialog::backdrop {background:#000a}
-body:has(dialog[open]) {overflow:hidden}
-@media (min-width:841px) and (max-height:900px) {
-  #side .panel {padding:16px}
-  .fields {gap:10px 12px; padding:12px 0}
-  label input,label textarea,.combo input {margin-top:4px}
-  textarea {min-height:50px; padding-block:6px}
+footer {flex-wrap:wrap; justify-content:flex-end; padding:16px 26px; border-top:1px solid #30343d; background:#191c24}
+footer .error:not(:empty) {flex-basis:100%; margin:0}
+#balance {margin-right:auto; display:flex; align-items:center; gap:12px; color:var(--sub); font-size:13px}
+#balance strong {font-size:20px; color:var(--text); letter-spacing:-.3px}
+#editor:has(#exchange:checked) #balance strong {color:var(--green)}
+#editor #balance.pending strong {color:var(--sub); font-size:14px}
+#discard {background:transparent; color:#b7c0d0}
+#discard:hover {color:white; background:#ffffff08}
+@media (min-width:761px) and (max-height:730px) {
+  .fields {gap:12px; padding:16px 22px}
+  .form-head,footer {padding:12px 22px}
+  .schedule-head {margin-top:0; padding-top:14px}
+  #note {height:57px}
+  #tradeField {grid-template-columns:minmax(0,1fr) minmax(0,1fr); align-items:end; padding:0; border:0; background:none}
+  #tradeField label {font-size:12px}
+  #range {grid-column:1/-1}
+  #trades {width:195%}
+  .heading {margin-bottom:14px}
+  .embedded main.wrap {padding-top:6px}
+}
+@media (min-width:761px) and (max-height:590px) {
+  .fields {gap:10px; padding-block:13px}
+  #tradeField {row-gap:6px}
+  #note {height:42px}
+}
+@media (max-width:1030px) {
+  .layout {gap:14px; grid-template-columns:minmax(0,1fr) 286px}
+  #calendar {padding:16px}
+  .toolbar {flex-wrap:wrap; gap:10px; padding:14px}
+  .search {max-width:none; flex-basis:210px}
+  .tabs {flex:1}
+  .tabs button {flex:1}
+  article {grid-template-columns:58px minmax(0,1fr); gap:8px; padding:16px}
+  .details {grid-row:auto}
+  .money {grid-column:2; justify-items:start; font-size:15px}
+  .actions {grid-column:2}
 }
 @media (max-width:840px) {
-  main.wrap {display:block; max-width:630px; padding-top:22px}
-  #side {display:none}
-  #new {display:block; margin-left:auto; padding:10px 14px}
-  #modal {margin:auto auto 0; border-radius:20px 20px 0 0}
-  #modal .panel {border:0; padding-bottom:calc(18px + env(safe-area-inset-bottom))}
+  .layout {display:flex; flex-direction:column; gap:12px}
+  .journal,#calendar {width:100%; min-height:0}
+  .journal,.journal:has(.empty) {min-height:350px}
+  #calendar {display:none; order:-1; position:static}
+  #calendar.open {display:block}
+  #toggleDates {display:inline-flex; width:42px; height:42px; padding:0}
+  #toggleDates[aria-expanded=true] {background:#ffce241a; color:var(--gold)}
+  .tabs {min-width:260px}
+  .toolbar {gap:9px}
+  .search {flex:1 0 200px}
+  input,textarea,.search input {font-size:16px}
+  .heading h1 {font-size:27px}
+  .heading {gap:5px; margin-bottom:14px}
+  .journal {border-radius:16px}
+  .art {width:140px}
+  .empty {padding:18px 12px 30px}
+  .empty strong {font-size:17px}
+  .empty p {font-size:13px; max-width:280px}
+  .embedded main.wrap {padding-top:2px}
+  #new {padding:10px 13px; font-size:13px}
+  .actions button {min-height:36px}
+  .fields {padding:16px}
 }
-@media (max-width:520px) {
-  .wrap,#login {width:calc(100% - 28px)}
-  header .bar {min-height:58px}
-  .brand {font-size:16px; gap:6px}
-  .brand svg {width:28px; height:28px}
-  nav {gap:10px; font-size:12px}
-  h1 {font-size:28px}
-  .tabs {gap:16px; font-size:14px}
-  .panel,article {padding:16px}
-  .actions button {flex:1; padding-inline:4px}
-  .fields {gap:12px 8px; padding:14px 0}
-  .switch {gap:4px; padding:0 6px}
-  input[type=date],input[type=time] {padding-inline:6px}
-  article strong {font-size:16px}
-}
-
-/* Журнал в общем меню админки */
-.embedded {background:#07090d; min-height:100dvh}
-.embedded header {display:none}
-.embedded main.wrap {width:100%; padding:0 0 16px; gap:24px}
-.embedded #side .panel {top:0; max-height:calc(100dvh - 8px)}
-.embedded h1 {font-size:30px}
-html:has(.embedded) {background:#07090d}
-
-.form-head h2 {display:flex; gap:10px; align-items:center}
-.form-head h2::before {content:''; width:4px; height:21px; border-radius:5px; background:var(--gold)}
-#editor {--pad:22px; padding:var(--pad) var(--pad) 0; scroll-padding-bottom:126px}
-#model {display:block; min-height:46px; height:46px; resize:none; overflow:hidden; line-height:22px; font-weight:550; overflow-wrap:anywhere}
-#price,#estimate {font-weight:600; font-variant-numeric:tabular-nums}
-#price::placeholder,#estimate::placeholder {font-weight:400}
-.switch:has(:checked) {border:1px solid #6e5924; background:#352e19; color:var(--gold)}
-#tradeField {background:#1b2230; border:1px solid #334157; padding:13px; border-radius:14px}
-#tradeField label {color:#c5d9fa}
-#tradeField input {background:#111722; border-color:#354259}
-#tradeField .options button {flex-wrap:wrap; gap:4px 8px}
-#range {display:block; margin-top:7px; color:#9bbcf4; font-variant-numeric:tabular-nums}
-.estimate {margin-top:12px}
-.contact-fields {grid-template-columns:minmax(0, 2fr) minmax(0, 3fr)}
-.offsets {display:flex; gap:6px; justify-content:space-between; margin-top:-4px}
-.offsets button {flex:1; font-size:13px; padding:6px 1px; color:#c5cede; background:transparent; border-color:#343b46; border-radius:9px}
-.offsets button:hover {color:var(--gold); border-color:#766431}
-#note {min-height:46px; line-height:22px}
-#editor footer {position:sticky; bottom:0; margin:0 calc(-1 * var(--pad)); padding:12px var(--pad) var(--pad); background:var(--panel); border-top:1px solid var(--line); border-radius:0 0 20px 20px}
-#balance {flex-wrap:wrap; margin-bottom:12px; color:var(--text); font-size:15px; font-weight:550; gap:4px}
-#balance strong {color:var(--green); font-size:21px; font-variant-numeric:tabular-nums; letter-spacing:-.4px}
-#balance.pending strong {font-size:14px; color:var(--sub); font-weight:500}
-.trade {padding:11px 13px; border-radius:11px; background:#1c2432; color:#c1d9ff; margin-top:12px}
-.trade .bar {flex-wrap:wrap; gap:4px 10px; margin-top:4px}
-.trade b {color:var(--green); font-weight:600}
-.trade small {color:#afbdd3}
-@media (max-width:1000px), (max-height:900px) {
-  #editor {--pad:16px}
-}
-@media (max-width:840px) {
-  #editor {--pad:16px}
-  #modal {scroll-padding-bottom:130px}
-  #modal #editor {padding-bottom:0}
-  #modal footer {padding-bottom:calc(var(--pad) + env(safe-area-inset-bottom))}
-}
-@media (max-width:400px) {
-  .contact-fields {grid-template-columns:1fr}
-  #tradeField {padding:10px}
-  .offsets button {font-size:12px}
+@media (max-width:760px) {
+  dialog {width:min(100%,540px); border-radius:18px}
+  .form-scroll {grid-template-columns:minmax(0,1fr)}
+  .fields+.fields {border-top:1px solid var(--line); border-left:0}
+  .fields {gap:12px; padding:14px 16px}
+  #tradeField {gap:9px; padding:12px}
+  #note {height:44px}
+  #note::placeholder {font-size:13px}
+  .form-head,footer {padding:12px 16px}
   .form-head h2 {font-size:19px}
-  .switch {font-size:13px}
-  .tabs {gap:12px}
+  #editor {max-height:calc(100dvh - 4px)}
+  #discard {display:none}
+  #save {font-size:14px; flex:1 0 auto; padding:11px 13px}
+  #balance {display:grid; gap:0; line-height:1.35}
+  #balance strong {font-size:17px}
+  .dates button,.offsets button {min-height:36px}
+  .pair {gap:9px}
+  .switch {padding-inline:9px; gap:4px}
+  .contacts {grid-template-columns:minmax(0,2fr) minmax(0,3fr)}
+  input[type=date],input[type=time] {padding-inline:6px; font-size:15px}
+  #modal footer {padding-bottom:calc(12px + env(safe-area-inset-bottom))}
+}
+@media (max-width:590px) {
+  .wrap {width:calc(100% - 24px)}
+  header .bar {min-height:54px}
+  .brand {font-size:15px; gap:6px}
+  .brand svg {width:25px; height:25px}
+  nav {gap:9px; font-size:12px}
+  main.wrap {padding-top:18px}
+  .tabs {min-width:100%}
+  .tabs button {padding-inline:2px; font-size:13px; gap:5px}
+  .toolbar {padding:11px}
+  .search {flex-basis:0}
+  .search input::placeholder {font-size:13px}
+  .actions {grid-column:1/-1; margin-top:5px}
+  .actions button {flex:1; font-size:13px}
+  .contact {gap:2px 6px}
+  .contact strong {font-size:14px}
+  .details,.schedule {font-size:13px}
+  .schedule b {font-size:14px}
+  .schedule small {font-size:10px}
+  #list h3 {padding:12px 14px}
+  .money {display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 8px}
+  article {padding:14px; grid-template-columns:51px minmax(0,1fr)}
+  #pages button {font-size:12px; padding:8px}
+  #pages {padding:10px; font-size:12px}
+}
+@media (max-width:345px) {
+  .contacts {grid-template-columns:minmax(0,1fr)}
+  #balance {display:flex; justify-content:space-between; width:100%}
+  #new {padding-inline:9px; gap:3px}
+  .heading h1 {font-size:23px}
+  .quick-days button,.dates button {font-size:12px}
+  #calendar {padding:12px}
+  #days button {width:30px}
+  .offsets button {font-size:11px}
 }

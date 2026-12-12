@@ -173,3 +173,24 @@ def test_estimate_lifecycle_and_legacy_edit(client):
 ])
 def test_invalid_trade_estimate(client, invalid):
     assert client.post(BASE + "/entries", json=dict(DATA, **invalid)).status_code == 422
+
+
+def test_calendar_respects_tab_and_query_across_pages(client):
+    def search(**params):
+        return client.post(BASE + "/search", json={"calendar_month": "2026-12-01", **params}).json()
+
+    for day in ("2026-12-01", "2026-12-01", "2026-12-31", "2027-01-01", None):
+        created = client.post(BASE + "/entries", json=dict(DATA, visit_date=day))
+        assert created.status_code == 201
+        if day == "2026-12-31":
+            entry = created.json()["id"]
+    assert search(limit=1)["days"] == ["2026-12-01", "2026-12-31"]
+    assert search(query="other")["days"] == []
+    assert search(visit_date="2026-12-01")["active"] == 2
+    assert search(visit_date="2026-12-02")["items"] == []
+    client.patch(BASE + f"/entries/{entry}/status", json={"version": 1, "completed": True})
+    assert search()["days"] == ["2026-12-01"]
+    archive = search(completed=True, visit_date="2026-12-31")
+    assert archive["days"] == ["2026-12-31"]
+    assert archive["completed"] == 1 and archive["active"] == 0
+    assert archive["items"][0]["id"] == entry

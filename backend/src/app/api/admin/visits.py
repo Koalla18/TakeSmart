@@ -1,4 +1,5 @@
 """Журнал заявок на визиты. Публично отдаются только файлы экрана входа."""
+from calendar import monthrange
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import UUID
@@ -95,7 +96,7 @@ async def suggest(
 
 
 # Не передаём телефоны в URL и логи доступа.
-@api.post("/search")
+@api.post("/search", response_model_exclude_unset=True)
 async def search(body: VisitSearch, db: AsyncSession = Depends(get_db)) -> VisitPage:
     text = body.query.strip()
     filters = []
@@ -112,6 +113,22 @@ async def search(body: VisitSearch, db: AsyncSession = Depends(get_db)) -> Visit
                 matches.append(Visit.phone.contains(digits))
         filters.append(or_(*matches))
 
+    # Метки календаря учитывают поиск и вкладку, но не выбранный день и страницу списка.
+    calendar = {}
+    if body.calendar_month:
+        month = body.calendar_month
+        first = month.replace(day=1)
+        last = month.replace(day=monthrange(month.year, month.month)[1])
+        status = Visit.completed_at.is_not(None) if body.completed else Visit.completed_at.is_(None)
+        days = await db.scalars(
+            select(Visit.visit_date)
+            .where(*filters, status, Visit.visit_date.between(first, last))
+            .distinct().order_by(Visit.visit_date)
+        )
+        calendar["days"] = days.all()
+    if body.visit_date:
+        filters.append(Visit.visit_date == body.visit_date)
+
     active, completed = (await db.execute(
         select(func.count().filter(Visit.completed_at.is_(None)), func.count(Visit.completed_at))
         .where(*filters)
@@ -126,7 +143,7 @@ async def search(body: VisitSearch, db: AsyncSession = Depends(get_db)) -> Visit
         select(Visit).where(*filters).order_by(*order, Visit.created_at.desc(), Visit.id)
         .offset(body.offset).limit(body.limit)
     )
-    return VisitPage(items=items.all(), active=active, completed=completed)
+    return VisitPage(items=items.all(), active=active, completed=completed, **calendar)
 
 
 @api.post("/entries", response_model=VisitOut, status_code=201)

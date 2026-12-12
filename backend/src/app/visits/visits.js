@@ -5,7 +5,7 @@ const editor = $('editor');
 if (location.pathname.endsWith('/embedded')) document.body.classList.add('embedded');
 const login = $('login');
 const modal = $('modal');
-const mobile = matchMedia('(max-width: 840px)');
+const scroller = editor.querySelector('.form-scroll');
 const base = '/api/v1/admin';
 const tokenKey = 'takesmart_admin_token';
 const pageSize = 30;
@@ -38,6 +38,8 @@ function showLogin(message = '') {
   $('nav').hidden = $('board').hidden = true;
   $('list').replaceChildren();
   $('query').value = '';
+  selectedDay = '';
+  marked.clear();
   login.hidden = false;
   login.querySelector('.error').textContent = message;
 }
@@ -130,10 +132,12 @@ function updateBalance() {
   const price = amount('price');
   const estimate = amount('estimate');
   const box = $('balance');
-  box.hidden = !$('exchange').checked || !validAmount(price) || Number(price) <= 0;
+  box.hidden = !validAmount(price) || Number(price) <= 0;
   if (box.hidden) return;
-  const pending = !validAmount(estimate) || !$('trade').value.trim();
-  const result = pending ? { label: 'Доплата', value: 'После оценки' } : difference(price, estimate);
+  const exchanging = $('exchange').checked;
+  const pending = exchanging && (!validAmount(estimate) || !$('trade').value.trim());
+  const result = pending ? { label: 'Доплата', value: 'После оценки' } :
+    exchanging ? difference(price, estimate) : { label: 'Стоимость', value: money(price) };
   box.classList.toggle('pending', pending);
   box.querySelector('span').textContent = result.label;
   box.querySelector('strong').textContent = result.value;
@@ -175,45 +179,111 @@ function dayLabel(key) {
   return caption;
 }
 
+let selectedDay = '';
+let month = dayKey().slice(0, 7) + '-01';
+let marked = new Set();
+
+function monthDate() {
+  return new Date(month + 'T12:00:00Z');
+}
+
+function selectDate(key) {
+  selectedDay = key;
+  if (key) month = key.slice(0, 7) + '-01';
+  $('toggleDates').setAttribute('aria-expanded', 'false');
+  $('calendar').classList.remove('open');
+  switchTab(completed);
+}
+
+function drawCalendar() {
+  const date = monthDate();
+  const caption = date.toLocaleDateString('ru-RU', { month: 'long', timeZone: zone });
+  $('month').textContent = caption[0].toUpperCase() + caption.slice(1) + ' ' + date.getUTCFullYear();
+  const start = (date.getUTCDay() + 6) % 7;
+  const today = dayKey();
+  const grid = $('days');
+  grid.replaceChildren();
+  const last = new Date(date);
+  last.setUTCMonth(last.getUTCMonth() + 1, 0);
+  const cells = Math.ceil((start + last.getUTCDate()) / 7) * 7;
+  date.setUTCDate(1 - start);
+  for (let i = 0; i < cells; i++) {
+    const key = date.toISOString().slice(0, 10);
+    const day = element('button', String(date.getUTCDate()));
+    const hasVisits = marked.has(key);
+    day.setAttribute('aria-label', dayLabel(key) + (hasVisits ? ', есть визиты' : ''));
+    day.setAttribute('aria-pressed', String(key === selectedDay));
+    if (key === today) day.setAttribute('aria-current', 'date');
+    if (hasVisits) day.classList.add('marked');
+    if (key.slice(0, 7) !== month.slice(0, 7)) day.classList.add('outside');
+    day.onclick = () => selectDate(selectedDay === key ? '' : key);
+    grid.append(day);
+    date.setUTCDate(date.getUTCDate() + 1);
+  }
+  $('allDays').setAttribute('aria-pressed', String(!selectedDay));
+  $('filterToday').setAttribute('aria-pressed', String(selectedDay === today));
+  $('filterTomorrow').setAttribute('aria-pressed', String(selectedDay === tomorrow()));
+  $('clearDay').hidden = !selectedDay;
+  $('clearDay').textContent = selectedDay ? 'Визит · ' + dayLabel(selectedDay) + '  ×' : '';
+}
+
+function changeMonth(step) {
+  const date = monthDate();
+  date.setUTCMonth(date.getUTCMonth() + step);
+  month = date.toISOString().slice(0, 10);
+  marked.clear();
+  drawCalendar();
+  load();
+}
+$('prevMonth').onclick = () => changeMonth(-1);
+$('nextMonth').onclick = () => changeMonth(1);
+$('allDays').onclick = $('clearDay').onclick = () => selectDate('');
+$('filterToday').onclick = () => selectDate(dayKey());
+$('filterTomorrow').onclick = () => selectDate(tomorrow());
+$('toggleDates').onclick = () => {
+  const open = $('calendar').classList.toggle('open');
+  $('toggleDates').setAttribute('aria-expanded', String(open));
+};
+
 function card(item) {
   const row = document.createElement('article');
+  const done = Boolean(item.completed_at);
   const time = item.visit_time?.slice(0, 5);
-  if (item.completed_at) {
+  const schedule = element('div', '', 'schedule');
+  if (done) {
     const finished = new Date(item.completed_at).toLocaleTimeString('ru-RU', { timeZone: zone, hour: '2-digit', minute: '2-digit' });
-    row.append(element('div', 'Выполнена в ' + finished, 'schedule done'));
-    if (item.visit_date) row.append(element('small', 'Визит · ' + dayLabel(item.visit_date) + (time ? ', ' + time : '')));
-  } else if (item.visit_date) {
-    row.append(element('div', time || 'Время уточняется', 'schedule'));
+    schedule.append(element('b', finished, 'done'), element('small', 'Выполнена'));
+  } else {
+    schedule.append(element('b', time || '– – : – –'));
+    if (!time) schedule.append(element('small', 'Уточнить'));
   }
-  const line = element('div', '', 'bar');
-  line.append(element('strong', item.model), element('span', money(item.price), 'money'));
-  const contact = element('div', item.visitor ? item.visitor + ' · ' : '', 'contact');
+  const details = element('div', '', 'details');
+  const contact = element('div', '', 'contact');
+  if (item.visitor) contact.append(element('strong', item.visitor));
   if (item.phone.length === 4) {
-    contact.append('••• ' + item.phone);
+    contact.append(element('span', '••• ' + item.phone));
   } else {
     const phone = element('a', item.phone);
     phone.href = 'tel:' + (item.phone.length === 11 && item.phone.startsWith('7') ? '+' : '') + item.phone;
     contact.append(phone);
   }
-  row.append(line, contact);
+  details.append(contact, element('div', item.model, 'product'));
+  if (done) details.append(element('small', 'Визит · ' + dayLabel(item.visit_date) + (time ? ', ' + time : '')));
+  const price = element('div', '', 'money');
+  price.append(element('strong', money(item.price)));
   if (item.trade_in_model) {
-    const trade = element('div', '', 'trade');
-    trade.append(element('div', 'Трейд-ин · ' + item.trade_in_model));
-    if (item.trade_in_estimate != null) {
-      const delta = difference(item.price, item.trade_in_estimate);
-      const total = element('div', '', 'bar');
-      total.append(element('small', 'Оценка ≈ ' + money(item.trade_in_estimate)),
-        element('b', delta.label + ' · ' + delta.value));
-      trade.append(total);
-    } else {
-      trade.append(element('small', 'Оценка уточняется'));
+    const estimate = item.trade_in_estimate;
+    const tradeText = 'Трейд-ин · ' + item.trade_in_model;
+    details.append(element('div', tradeText + (estimate == null ? ' · оценка уточняется' : ' ≈ ' + money(estimate)), 'trade'));
+    if (estimate != null) {
+      const delta = difference(item.price, estimate);
+      price.append(element('small', delta.label + ' ' + delta.value));
     }
-    row.append(trade);
   }
-  if (item.note) row.append(element('p', item.note, 'note'));
-
+  if (item.note) details.append(element('p', item.note, 'note'));
+  row.append(schedule, details, price);
   const actions = element('div', '', 'actions');
-  const edit = element('button', 'Изменить');
+  const edit = element('button', 'Изменить', 'edit');
   edit.onclick = () => openForm(item);
   const status = element('button', item.completed_at ? 'В активные' : '✓ Выполнена', 'status');
   status.onclick = async () => {
@@ -222,8 +292,6 @@ function card(item) {
       const updated = await api('/entries/' + item.id + '/status', 'PATCH', {
         version: item.version, completed: !item.completed_at,
       });
-      // Не разрешаем старой форме затереть изменения коллеги после обновления списка.
-      if (editing?.id === item.id && editing.version === item.version) editing.version = updated.version;
       toast(updated.completed_at ? 'Заявка завершена' : 'Заявка снова в активных');
       await load();
     } catch (error) {
@@ -239,6 +307,8 @@ function card(item) {
 }
 
 function render(result) {
+  marked = new Set(result.days || []);
+  drawCalendar();
   const list = $('list');
   list.replaceChildren();
   $('active').querySelector('span').textContent = result.active;
@@ -257,10 +327,18 @@ function render(result) {
   }
   if (!total) {
     const empty = element('div', '', 'empty');
-    const filtered = $('query').value.trim();
-    empty.append(element('strong', filtered ? 'Ничего не найдено' : completed ? 'Завершённых заявок пока нет' : 'Активных заявок нет'));
-    empty.append(filtered ? 'Проверьте запрос или откройте другую вкладку.' :
-      completed ? 'Здесь можно будет найти заявку и вернуть её в работу.' : 'Создайте заявку, когда договоритесь о визите.');
+    const filtered = $('query').value.trim() || selectedDay;
+    empty.append($('emptyArt').content.cloneNode(true));
+    empty.append(element('strong', filtered ? 'Нет заявок по этому фильтру' :
+      completed ? 'Завершённых заявок пока нет' : 'Пока нет активных заявок'));
+    empty.append(element('p', filtered ? 'Выберите другую дату или измените запрос.' :
+      completed ? 'Здесь появятся заявки, которые вы отметите выполненными.' :
+      'Когда договоритесь с клиентом, добавьте его визит в расписание.'));
+    if (filtered) {
+      const reset = element('button', 'Сбросить фильтры');
+      reset.onclick = () => { $('query').value = ''; selectDate(''); };
+      empty.append(reset);
+    }
     list.append(empty);
   }
 }
@@ -272,7 +350,10 @@ async function load() {
   $('listError').textContent = '';
   $('list').setAttribute('aria-busy', 'true');
   try {
-    const result = await api('/search', 'POST', { completed, offset, limit: pageSize, query: $('query').value.trim() });
+    const result = await api('/search', 'POST', {
+      completed, offset, limit: pageSize, query: $('query').value.trim(),
+      visit_date: selectedDay || null, calendar_month: month,
+    });
     if (id !== requestId) return;
     if (!result.items.length && offset) {
       offset = 0;
@@ -294,6 +375,7 @@ function switchTab(done) {
   $('nav').hidden = $('board').hidden = false;
   $('active').setAttribute('aria-pressed', String(!done));
   $('completed').setAttribute('aria-pressed', String(done));
+  drawCalendar();
   $('list').replaceChildren();
   $('pages').hidden = true;
   load();
@@ -386,6 +468,10 @@ function autocomplete(input, list, isTrade) {
         list.replaceChildren(element('small', 'Каталог недоступен. Введите модель вручную.'));
       }
       list.hidden = false;
+      const room = scroller.getBoundingClientRect().bottom - input.getBoundingClientRect().bottom;
+      if (room < Math.min(list.scrollHeight + 10, 186)) {
+        input.scrollIntoView({ block: 'start', behavior: 'instant' });
+      }
       input.setAttribute('aria-expanded', 'true');
     }, 170);
   };
@@ -465,7 +551,7 @@ editor.oninput = () => {
 };
 function resetForm() {
   editor.reset();
-  editor.scrollTop = 0;
+  scroller.scrollTop = 0;
   $('range').hidden = true;
   $('model').style.height = '';
   editing = null;
@@ -473,7 +559,7 @@ function resetForm() {
   editor.querySelector('.error').textContent = '';
   $('title').textContent = 'Новая заявка';
   $('save').textContent = 'Создать заявку';
-  $('cancel').hidden = !mobile.matches;
+
   updateTrade();
   setDay(dayKey());
 }
@@ -487,7 +573,7 @@ function openForm(item) {
     editing = { ...item };
     $('title').textContent = 'Изменить заявку';
     $('save').textContent = 'Сохранить изменения';
-    $('cancel').hidden = false;
+
     $('model').value = item.model;
     $('price').value = formatted(item.price);
     $('visitor').value = item.visitor || '';
@@ -500,35 +586,20 @@ function openForm(item) {
     setDay(item.visit_date || '');
     $('time').value = item.visit_time?.slice(0, 5) || '';
   }
-  if (mobile.matches) {
-    modal.append(editor);
-    modal.showModal();
-    modal.scrollTop = 0;
-  } else {
-    editor.scrollIntoView({ block: 'nearest' });
-  }
+  if (!item && selectedDay) setDay(selectedDay);
+  modal.showModal();
+  scroller.scrollTop = 0;
   fitModel();
-  if (!mobile.matches || !item) $('model').focus();
+  if (window.matchMedia('(pointer: fine)').matches) $('model').focus({ preventScroll: true });
   if (item) $('model').setSelectionRange(0, 0);
 }
 $('new').onclick = () => openForm(null);
-$('cancel').onclick = () => {
+$('discard').onclick = $('cancel').onclick = () => {
   if ($('save').disabled || !canDiscard()) return;
   modal.close();
   resetForm();
 };
 modal.oncancel = event => { event.preventDefault(); $('cancel').click(); };
-mobile.onchange = () => {
-  if (!mobile.matches) {
-    modal.close();
-    $('side').append(editor);
-  } else if (editing || dirty) {
-    modal.append(editor);
-    modal.showModal();
-  }
-  $('cancel').hidden = !editing && !mobile.matches;
-  fitModel();
-};
 editor.onsubmit = async event => {
   event.preventDefault();
   if ($('save').disabled) return;
@@ -576,6 +647,8 @@ editor.onsubmit = async event => {
     if (current) await load();
     else {
       $('query').value = '';
+      if (selectedDay !== data.visit_date) selectedDay = '';
+      month = (data.visit_date || dayKey()).slice(0, 7) + '-01';
       switchTab(false);
     }
   } catch (error) {
