@@ -6,14 +6,14 @@ export type OrderStatus = 'new' | 'ready' | 'active' | 'done' | 'expired' | 'can
 export type OrderMode = 'staff' | 'self'
 
 export interface InstallAccount { id: string; label: string; apple_id: string; note: string | null; is_active: boolean; apps_total: number; apps_active: number; created_at: string }
-export interface CatalogApp { id: string; account_id: string | null; store_id: number | null; bundle_id: string; name: string; title: string | null; icon_url: string | null; version: string | null; genre: string | null; category: string | null; is_bank: boolean; source: string; in_store: boolean | null; is_active: boolean; sort: number }
+export interface CatalogApp { in_history?: boolean | null; history_checked_at?: string | null; staff_label?: string | null; search_aliases?: string | null; staff_note?: string | null; id: string; account_id: string | null; store_id: number | null; bundle_id: string; name: string; title: string | null; icon_url: string | null; version: string | null; genre: string | null; category: string | null; is_bank: boolean; source: string; in_store: boolean | null; is_active: boolean; sort: number }
 export interface InstallsConfig {
   price: number; bulk_price: number; bulk_min: number; window_minutes: number; code_limit: number
   storefront_enabled: boolean; requests_enabled: boolean; show_price: boolean; menu_link: boolean
   page_title: string; page_subtitle: string
   payment_text: string; support_phone: string; support_telegram: string; staff_code_set: boolean
 }
-export interface OrderApp { key: string; app_id?: string; bundle_id: string; store_id: number | null; name: string; icon_url: string | null; version: string | null; status: 'pending' | 'installed' }
+export interface OrderApp { purchase_name?: string | null; staff_label?: string | null; key: string; app_id?: string; bundle_id: string; store_id: number | null; name: string; icon_url: string | null; version: string | null; status: 'pending' | 'installed' }
 export interface OrderEvent { t: string; who: string; msg: string }
 export interface InstallOrder {
   id: string; number: number; token: string; account_id: string | null; account_label: string | null; apple_id: string | null
@@ -53,8 +53,8 @@ export function categoriesOf(apps: { category: string | null }[]): string[] {
  * Одно приложение — одна запись (как на сервере). Приоритет: запись включённого Apple ID салона →
  * запись общего пула → запись выключенного аккаунта. Показывается ли приложение, решает эта запись.
  */
-export function catalogWinners<T extends { bundle_id: string; account_id: string | null }>(apps: T[], activeAccounts: Set<string>): T[] {
-  const rank = (a: T) => (a.account_id !== null && activeAccounts.has(a.account_id) ? 2 : a.account_id === null ? 1 : 0)
+export function catalogWinners<T extends { bundle_id: string; in_history?: boolean | null; account_id: string | null }>(apps: T[], activeAccounts: Set<string>): T[] {
+  const rank = (a: T) => (a.account_id !== null && activeAccounts.has(a.account_id) ? (a.in_history === false ? 2 : 3) : a.account_id === null ? 1 : 0)
   const best = new Map<string, T>()
   for (const a of apps) {
     const cur = best.get(a.bundle_id)
@@ -68,12 +68,13 @@ export function withPoolMeta(apps: CatalogApp[]): CatalogApp[] {
   const pool = new Map(apps.filter(a => a.account_id === null).map(a => [a.bundle_id, a]))
   return apps.map(a => {
     const ref = a.account_id !== null ? pool.get(a.bundle_id) : undefined
+    if (ref?.store_id && a.store_id && a.store_id !== ref.store_id) return a
     return ref ? { ...a, category: a.category ?? ref.category, is_bank: a.is_bank || ref.is_bank, icon_url: a.icon_url ?? ref.icon_url } : a
   })
 }
 
-export function catalogVisible<T extends { bundle_id: string; account_id: string | null; is_active: boolean }>(apps: T[], activeAccounts: Set<string>): T[] {
-  return catalogWinners(apps, activeAccounts).filter(a => a.is_active && (a.account_id === null || activeAccounts.has(a.account_id)))
+export function catalogVisible<T extends { bundle_id: string; in_history?: boolean | null; account_id: string | null; is_active: boolean }>(apps: T[], activeAccounts: Set<string>): T[] {
+  return catalogWinners(apps, activeAccounts).filter(a => a.is_active && a.in_history !== false && (a.account_id === null || activeAccounts.has(a.account_id)))
 }
 
 /** Настройки по умолчанию — как на сервере, пока их ни разу не сохраняли. */
@@ -145,16 +146,8 @@ export const publicInstalls = {
   catalog: () => publicRequest<PublicCatalog>('/catalog'),
   createOrder: (body: { app_ids: string[]; name: string; phone: string; consent: boolean }) =>
     publicRequest<{ number: number; token: string }>('/orders', { method: 'POST', body: JSON.stringify(body) }),
-  staffCheck: async (code: string): Promise<void> => {
-    const res = await fetch(`${API_BASE_URL}/api/installs/public/staff/check`, {
-      method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify({ code }),
-    })
-    if (!res.ok) {
-      const err = new Error(res.status === 401 ? 'Неверный пароль менеджера' : await errorText(res)) as Error & { status?: number }
-      err.status = res.status
-      throw err
-    }
-  },
+  staffCatalog: (code: string) =>
+    publicRequest<PublicCatalog>('/staff/catalog', { method: 'POST', body: JSON.stringify({ code }) }),
   staffOrder: (body: { app_ids: string[]; code: string }) =>
     publicRequest<{ number: number; token: string }>('/staff/order', { method: 'POST', body: JSON.stringify(body) }),
   order: (token: string) => publicRequest<PublicOrder>(`/orders/${encodeURIComponent(token)}`),

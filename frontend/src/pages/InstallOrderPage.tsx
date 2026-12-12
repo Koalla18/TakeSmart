@@ -66,7 +66,7 @@ function Path({ items }: { items: string[] }) {
 }
 
 function AppTile({ app, size = 44 }: { app: OrderApp; size?: number }) {
-  const r = resolveApp({ name: app.name, bundle_id: app.bundle_id, icon: app.icon_url })
+  const r = resolveApp({ name: app.purchase_name || app.name, bundle_id: app.bundle_id, icon: app.icon_url })
   const [broken, setBroken] = useState(false)
   const style = { width: size, height: size, borderRadius: Math.round(size * 0.24) }
   if (r.icon && !broken) return <img src={r.icon} alt="" width={size} height={size} style={style} className="shrink-0 bg-gray-100 object-cover" onError={() => setBroken(true)} />
@@ -209,12 +209,13 @@ export function InstallOrderPage() {
                 {[
                   'На время установки в App Store на вашем iPhone вводится аккаунт TakeSmart — только в разделе «Контент и покупки».',
                   'Вы скачиваете приложения из списка покупок этого аккаунта.',
-                  'Возвращаете свой аккаунт. Приложения остаются на телефоне и работают.',
+                  'Возвращаете свой аккаунт и проверяете запуск приложений.',
                 ].map((t, i) => (
                   <li key={i} className="flex gap-3"><span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-gray-900 text-sm font-bold text-white">{i + 1}</span><span>{t}</span></li>
                 ))}
               </ol>
               <p className="mt-4 rounded-2xl bg-emerald-50 px-4 py-3 text-[15px] text-emerald-900">Из iCloud выходить не нужно. Фото, контакты, пароли и «Локатор» остаются как были.</p>
+              <p className="mt-3 rounded-2xl bg-amber-50 p-4 text-sm text-amber-950">Если Apple предложит связать iPhone с другим аккаунтом, остановитесь и обсудите это с сотрудником. Для смены привязки может потребоваться до 90 дней. Повторная загрузка доступна не для всех приложений.</p>
             </div>
             <button type="button" onClick={() => run('start', () => publicInstalls.start(token))} disabled={busy !== null} className={BTN_MAIN} data-start>
               {busy === 'start' ? 'Начинаем…' : 'Начать установку'}
@@ -305,7 +306,7 @@ function ActiveSteps({ order, token, step, setStep, busy, run, elapsed, installe
         <button type="button" onClick={() => next(2)} className={BTN_MAIN} data-next="2">Вышел, дальше</button>
         {order.apple_id && (
           <button type="button" onClick={() => next(3)} className="w-full text-center text-sm text-gray-500 underline decoration-dotted" data-skip-login>
-            В «Контент и покупки» уже введён {order.apple_id}? Сразу к скачиванию
+            В «Контент и покупки» уже введён {order.apple_id}? Перейти к загрузке
           </button>
         )}
       </StepCard>
@@ -323,9 +324,9 @@ function ActiveSteps({ order, token, step, setStep, busy, run, elapsed, installe
               </span>
             ) : <span className="mt-1 block text-gray-500">его назовёт сотрудник.</span>}
           </li>
-          <li data-password-note><b className="text-gray-900">4.</b> Пароль {self ? 'сообщит менеджер TakeSmart — позвоните или напишите нам (контакты внизу страницы).' : 'введёт сотрудник TakeSmart.'}</li>
+          <li data-password-note><b className="text-gray-900">4.</b> {self ? 'Если нужен пароль, обратитесь в TakeSmart за помощью. Не отправляйте пароли и коды в сообщениях.' : 'Пароль аккаунта салона сотрудник вводит на устройстве сам.'}</li>
           <li>
-            <b className="text-gray-900">5.</b> iPhone попросит код из 6 цифр. Получите его здесь:
+            <b className="text-gray-900">5.</b> Если Apple запросит подтверждение входа, обратитесь к сотруднику. Коды на этой странице не отображаются.
             <div className="mt-2"><CodeBox order={order} token={token} busy={busy} run={run} elapsed={elapsed} /></div>
           </li>
         </ol>
@@ -343,10 +344,10 @@ function ActiveSteps({ order, token, step, setStep, busy, run, elapsed, installe
               <li key={a.key} data-app={a.bundle_id} data-installed={on ? '1' : '0'} className={`rounded-2xl border p-3 ${on ? 'border-emerald-200 bg-emerald-50' : 'border-gray-200 bg-white'}`}>
                 <div className="flex items-center gap-3">
                   <AppTile app={a} />
-                  <span className="min-w-0 flex-1"><span className="block truncate text-[15px] font-semibold text-gray-900">{a.name}</span>{a.version ? <span className="block text-xs text-gray-500">версия {a.version}</span> : null}</span>
+                  <span className="min-w-0 flex-1"><span className="block break-words text-[15px] font-semibold text-gray-900">{a.purchase_name || a.name}</span>{a.purchase_name && a.purchase_name !== a.name && <span className="block text-xs text-gray-500">{a.name}</span>}{a.version ? <span className="block text-xs text-gray-500">версия {a.version}</span> : null}</span>
                 </div>
                 <div className="mt-2.5 flex gap-2">
-                  <CopyButton text={a.name} label="Скопировать название" className="flex-1" />
+                  <CopyButton text={a.purchase_name || a.name} label="Скопировать название" className="flex-1" />
                   <button type="button" disabled={busy !== null} onClick={() => run(`app-${a.key}`, () => publicInstalls.markApp(token, a.key, !on))} data-mark-app
                     className={`flex-1 rounded-xl px-3 py-2 text-sm font-semibold transition disabled:opacity-60 ${on ? 'bg-emerald-600 text-white' : 'bg-gray-900 text-white hover:bg-gray-800'}`}>{on ? '✓ Скачал' : 'Скачал'}</button>
                 </div>
@@ -354,7 +355,7 @@ function ActiveSteps({ order, token, step, setStep, busy, run, elapsed, installe
             )
           })}
         </ul>
-        <p className="text-sm text-gray-500">Если iPhone снова спросит пароль или код — это данные аккаунта TakeSmart, а не ваши.</p>
+        <p className="text-sm text-gray-500">Если iPhone снова запросит вход, проверьте аккаунт в окне Apple и обратитесь к сотруднику. Не сообщайте никому пароль или код.</p>
         <button type="button" onClick={() => next(4)} className={BTN_MAIN} data-next="4">{installed === order.apps.length ? 'Всё скачал, дальше' : `Скачано ${installed} из ${order.apps.length}, дальше`}</button>
       </StepCard>
 
@@ -388,9 +389,9 @@ function ActiveSteps({ order, token, step, setStep, busy, run, elapsed, installe
 
 const TROUBLE: readonly (readonly [string, string])[] = [
   ['Нет кнопки «Не [ваше имя]?»', 'Сначала выйдите: «Контент и покупки» → «Выйти» (шаг 1). После этого при новом нажатии iPhone спросит, под каким аккаунтом продолжить.'],
-  ['Код не приходит', 'Код от аккаунта TakeSmart приходит не на ваш телефон. Нажмите «Получить код» на этой странице — он появится здесь.'],
+  ['Код не приходит', 'Нажмите «Позвать сотрудника» на втором шаге. Владелец аккаунта проверит запрос на доверенном устройстве.'],
   ['Не вижу приложение в списке', 'Проверьте, что в App Store в профиле аккаунт TakeSmart, и откройте именно «Не на этом iPhone». Поле поиска — вверху списка.'],
-  ['iPhone предлагает связать устройство с этим аккаунтом', 'Соглашайтесь: без этого скачать не получится. Apple разрешает менять такую привязку раз в 90 дней, поэтому какое-то время App Store может не давать заново скачать ваши старые покупки. Установленные приложения при этом работают.'],
+  ['iPhone предлагает связать устройство с этим аккаунтом', 'Не подтверждайте привязку автоматически. Обсудите её с сотрудником. Вернуться к другому аккаунту для покупок иногда можно только через 90 дней.'],
   ['Пишет, что сменить аккаунт можно через несколько дней', 'Значит, с этого телефона недавно уже скачивали покупки другого аккаунта, и Apple пока не разрешает снова. Ничего не нажимайте и свяжитесь с нами.'],
   ['Приложение открывается и просит пароль', 'Это пароль аккаунта TakeSmart. Если вы уже вернули свой аккаунт — свяжитесь с нами.'],
 ]
@@ -410,43 +411,18 @@ function Trouble() {
 
 function CodeBox({ order, token, busy, run, elapsed }: { order: PublicOrder; token: string; busy: string | null; run: Run; elapsed: number }) {
   const code = order.code
-  const remaining = code.value && code.age_seconds !== null ? Math.max(0, Math.round(code.fresh_seconds - code.age_seconds - elapsed)) : 0
-  const fresh = Boolean(code.value) && remaining > 0
   const retryIn = Math.max(0, Math.ceil(code.retry_in - elapsed))
-  const attemptsLeft = Math.max(0, code.limit - code.requests)
-  const request = () => run('code', () => publicInstalls.requestCode(token))
-
-  if (fresh && code.value) {
-    return (
-      <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-center" data-code-state="ready">
-        <div className="font-mono text-4xl font-bold tracking-[0.2em] text-gray-900" data-code-value>{code.value.slice(0, 3)} {code.value.slice(3)}</div>
-        <div className="mx-auto mt-3 h-1.5 w-full max-w-[220px] overflow-hidden rounded-full bg-emerald-200"><div className="h-full rounded-full bg-emerald-600 transition-[width] duration-1000 ease-linear" style={{ width: `${(remaining / code.fresh_seconds) * 100}%` }} /></div>
-        <p className="mt-2 text-sm text-emerald-900">Введите код на iPhone. Действует ещё {remaining} с.</p>
-        <div className="mt-3 flex justify-center"><CopyButton text={code.value} label="Скопировать код" className="bg-white" /></div>
-      </div>
-    )
-  }
-  if (code.waiting) {
-    return (
-      <div className="rounded-2xl border border-yellow-300 bg-yellow-50 p-4 text-center" data-code-state="waiting">
-        <div className="mx-auto h-7 w-7 animate-spin rounded-full border-[3px] border-yellow-200 border-t-yellow-500" />
-        <p className="mt-2 text-[15px] font-medium text-gray-900">Запросили код у менеджера</p>
-        <p className="text-sm text-gray-600">Обычно меньше минуты. Код появится здесь сам.</p>
-        {retryIn === 0 && attemptsLeft > 0 && <button type="button" onClick={request} disabled={busy !== null} className="mt-2 text-sm font-medium text-gray-900 underline decoration-dotted">Запросить ещё раз</button>}
-      </div>
-    )
-  }
+  const canRequest = code.requests < code.limit
   return (
-    <div className="rounded-2xl border border-gray-200 bg-gray-50 p-4" data-code-state={attemptsLeft ? 'idle' : 'exhausted'}>
-      {code.value && !fresh && <p className="mb-2 text-sm text-amber-800">Прошлый код устарел — запросите новый.</p>}
-      {attemptsLeft > 0 ? (
-        <>
-          <button type="button" onClick={request} disabled={busy !== null || retryIn > 0} className={`${BTN} bg-gray-900 text-white hover:bg-gray-800`} data-get-code>
-            {busy === 'code' ? 'Запрашиваем…' : retryIn > 0 ? `Можно через ${retryIn} с` : 'Получить код'}
-          </button>
-          <p className="mt-2 text-center text-sm text-gray-500">Нажимайте, когда iPhone попросит код. Осталось попыток: {attemptsLeft}.</p>
-        </>
-      ) : <p className="text-[15px] text-gray-700">Попытки закончились. Свяжитесь с менеджером — он выдаст ещё.</p>}
+    <div className="space-y-2 rounded-2xl bg-gray-50 p-4 text-center text-sm text-gray-700" data-login-help>
+      <p role="status">{code.waiting ? 'Запрос отправлен сотруднику' : code.requests ? 'Сотрудник принял запрос' : 'Нужна помощь со входом?'}</p>
+      {canRequest ? (
+        <button type="button" disabled={busy !== null || retryIn > 0} className={BTN_MAIN}
+          onClick={() => run('help', () => publicInstalls.requestCode(token))} data-request-help>
+          {retryIn ? 'Повторить через ' + retryIn + ' с' : code.requests ? 'Позвать ещё раз' : 'Позвать сотрудника'}
+        </button>
+      ) : <p>При необходимости свяжитесь с салоном напрямую.</p>}
+      <p>Вводите код только в системном окне Apple. Не сообщайте его другим людям.</p>
     </div>
   )
 }

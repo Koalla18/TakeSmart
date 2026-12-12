@@ -36,13 +36,13 @@ function Tile({ app, selected, onToggle }: { app: PublicCatalogApp; selected: bo
 const STEPS = [
   ['Выбираете приложения', 'Банки, маркетплейсы и сервисы, которых больше нет в App Store.'],
   ['Входите в аккаунт TakeSmart', 'Только в разделе «Контент и покупки». Из iCloud выходить не нужно.'],
-  ['Скачиваете из App Store', 'Приложения берутся из списка покупок нашего аккаунта — это обычная загрузка.'],
-  ['Возвращаете свой аккаунт', 'Приложения остаются на телефоне и работают.'],
+  ['Скачиваете из App Store', 'Возможность повторной загрузки проверяем в App Store.'],
+  ['Возвращаете свой аккаунт', 'Проверяем, что приложения запускаются.'],
 ] as const
 
 const FAQ = [
   ['Что будет с моими данными?', 'Из iCloud вы не выходите: фото, контакты, пароли и «Локатор» остаются как были. Аккаунт TakeSmart вводится только в разделе «Контент и покупки» и только на время установки.'],
-  ['Приложения будут обновляться?', 'Через App Store — нет. Когда выйдет новая версия, её ставят так же, как в первый раз. Сами приложения продолжают работать.'],
+  ['Приложения будут обновляться?', 'Это зависит от доступности приложения в App Store и аккаунта, с которого оно загружено.'],
   ['Сколько это занимает?', 'Обычно 10–15 минут на всё.'],
   ['Нужного приложения нет в списке', 'Напишите или позвоните — подскажем, можно ли его поставить.'],
 ] as const
@@ -61,12 +61,15 @@ export function AppsPage() {
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   // Режим сотрудника
-  const [staffCode, setStaffCode] = useState<string | null>(() => { try { return sessionStorage.getItem(STAFF_KEY) } catch { return null } })
+  const [staffCode, setStaffCode] = useState<string | null>(null)
   const [askStaff, setAskStaff] = useState(false)
 
   useEffect(() => {
     // Заголовок вкладки ставит SeoTracker (App.tsx) — тексты с бэкенда, те же, что видят поисковики
-    publicInstalls.catalog().then(setCatalog).catch(() => setFailed(true))
+    try { sessionStorage.removeItem(STAFF_KEY) } catch { /* приватный режим */ }
+    let alive = true
+    publicInstalls.catalog().then(c => { if (alive) setCatalog(c) }).catch(() => { if (alive) setFailed(true) })
+    return () => { alive = false }
   }, [])
 
   const apps = useMemo(() => catalog?.apps || [], [catalog])
@@ -99,9 +102,12 @@ export function AppsPage() {
   const digits = phone.replace(/\D/g, '')
   const staffMode = Boolean(staffCode)
 
-  const setStaff = (code: string | null) => {
-    setStaffCode(code)
-    try { if (code) sessionStorage.setItem(STAFF_KEY, code); else sessionStorage.removeItem(STAFF_KEY) } catch { /* приватный режим */ }
+  const leaveStaff = () => {
+    setStaffCode(null)
+    setPicked([])
+    setCat('Все')
+    setQ('')
+    setCatalog(c => c?.enabled || !c ? c : { ...c, apps: [] })
   }
 
   const submitRequest = async (e: React.FormEvent) => {
@@ -124,7 +130,7 @@ export function AppsPage() {
       navigate(`/i/${res.token}`)
     } catch (err) {
       const status = (err as { status?: number }).status
-      if (status === 401) { setStaff(null); setAskStaff(true); setError('Неверный пароль менеджера.') }
+      if (status === 401) { leaveStaff(); setAskStaff(true); setError('Неверный пароль менеджера.') }
       else setError(err instanceof Error ? err.message : 'Не получилось начать установку.')
       setSending(false)
     }
@@ -166,7 +172,7 @@ export function AppsPage() {
           {staffMode && (
             <div className="mt-4 inline-flex items-center gap-3 rounded-xl bg-yellow-400/15 px-4 py-2 text-sm text-yellow-100" data-staff-banner>
               Режим сотрудника включён — можно ставить приложения сразу.
-              <button type="button" onClick={() => setStaff(null)} className="underline decoration-dotted hover:text-white">выйти</button>
+              <button type="button" onClick={() => leaveStaff()} className="underline decoration-dotted hover:text-white">выйти</button>
             </div>
           )}
         </Container>
@@ -226,7 +232,7 @@ export function AppsPage() {
         {((catalog && !showCatalog) || failed) && (
           <div className="rounded-3xl border border-gray-200 p-6 sm:p-8" data-apps-offline>
             <h2 className="text-2xl font-bold text-gray-900">Приходите в салон TakeSmart</h2>
-            <p className="mt-2 max-w-2xl text-gray-600">Сотрудник поставит приложения на ваш iPhone за 10–15 минут. С собой — только телефон.</p>
+            <p className="mt-2 max-w-2xl text-gray-600">Проверим, какие приложения доступны для загрузки на ваш iPhone.</p>
             {(supportPhone || tg) && (
               <div className="mt-4 flex flex-wrap gap-2">
                 {supportPhone && <a href={`tel:${supportPhone.replace(/[^\d+]/g, '')}`} className="rounded-xl bg-yellow-400 px-5 py-3 font-semibold text-gray-900 hover:bg-yellow-300">Позвонить {supportPhone}</a>}
@@ -280,7 +286,7 @@ export function AppsPage() {
         </div>
       )}
 
-      {askStaff && <StaffModal onClose={() => setAskStaff(false)} onSubmit={code => { setStaff(code); setAskStaff(false); setError(null) }} />}
+      {askStaff && <StaffModal onClose={() => setAskStaff(false)} onSubmit={(code, data) => { setCatalog(data); setStaffCode(code); setAskStaff(false); setError(null) }} />}
     </div>
   )
 }
@@ -335,7 +341,7 @@ function SummaryBody({ chosen, total, showPrice, canOrder, staffMode, sending, e
   )
 }
 
-function StaffModal({ onClose, onSubmit }: { onClose: () => void; onSubmit: (code: string) => void }) {
+function StaffModal({ onClose, onSubmit }: { onClose: () => void; onSubmit: (code: string, catalog: PublicCatalog) => void }) {
   const [code, setCode] = useState('')
   const [checking, setChecking] = useState(false)
   const [err, setErr] = useState<string | null>(null)
@@ -344,7 +350,7 @@ function StaffModal({ onClose, onSubmit }: { onClose: () => void; onSubmit: (cod
     const value = code.trim()
     if (!value || checking) return
     setChecking(true); setErr(null)
-    try { await publicInstalls.staffCheck(value); onSubmit(value) } catch (x) { setErr(x instanceof Error ? x.message : 'Не получилось проверить пароль') }
+    try { const data = await publicInstalls.staffCatalog(value); onSubmit(value, data) } catch (x) { setErr(x instanceof Error ? x.message : 'Не получилось проверить пароль') }
     setChecking(false)
   }
   useEffect(() => {

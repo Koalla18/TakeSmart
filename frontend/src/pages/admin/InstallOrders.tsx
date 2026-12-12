@@ -1,15 +1,16 @@
+import { matchesApp, normalizeAppQuery, needsReview, historicalLead, renamed, staffName } from './installSearch'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from '../../lib/toast'
 import { confirmDialog } from '../../lib/confirm'
 import { resolveApp } from '../../lib/appCatalog'
 import {
-  APPS_DEFAULT_SUBTITLE, APPS_DEFAULT_TITLE, ORDER_STATUS, catalogVisible, catalogWinners, categoriesOf, clock, errorText, orderPrice, orderUrl, rub,
+  APPS_DEFAULT_SUBTITLE, APPS_DEFAULT_TITLE, ORDER_STATUS, catalogWinners, categoriesOf, clock, errorText, orderUrl, rub,
   type CatalogApp, type InstallAccount, type InstallOrder, type InstallsConfig, type OrderMode, type OrderStats,
 } from '../../lib/installs'
 import { AdminIcon } from './AdminIcons'
 import { BTN_PRIMARY, BTN_SECONDARY } from './AdminShell'
 import { pluralRu, timeAgo } from './format'
-import { AppIcon, BTN_ROW, CARD, INPUT, LABEL, Modal, PhoneGlyph, QrCode, Toggle } from './installsUi'
+import { AppIcon, BTN_ROW, CARD, INPUT, LABEL, Modal, QrCode, Toggle } from './installsUi'
 import { call, copyText, type Api } from './installsApi'
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -23,13 +24,11 @@ import { call, copyText, type Api } from './installsApi'
 
 const MODE_LABEL: Record<OrderMode, string> = { staff: 'В салоне', self: 'Удалённо' }
 const appsWord = (n: number) => pluralRu(n, 'приложение', 'приложения', 'приложений')
-/** Страница открыта на iPhone — тогда «Поставить на этот iPhone» ведёт прямо к шагам, а не к QR. */
-const ON_IPHONE = typeof navigator !== 'undefined' && /iPhone|iPod/.test(navigator.userAgent)
 /** Кто в заказе: покупатель или установка на свой iPhone. */
 const whoOf = (o: Pick<InstallOrder, 'source' | 'customer_name' | 'customer_phone'>) =>
   o.source === 'own' ? 'Свой iPhone' : [o.customer_name, o.customer_phone].filter(Boolean).join(' · ') || 'без имени'
-const viewOf = (a: { name: string; title?: string | null; bundle_id: string; icon_url?: string | null; genre?: string | null }) =>
-  resolveApp({ name: a.title || a.name, bundle_id: a.bundle_id, icon: a.icon_url, genre: a.genre })
+const viewOf = (a: { name: string; staff_label?: string | null; title?: string | null; bundle_id: string; icon_url?: string | null; genre?: string | null }) =>
+  resolveApp({ name: a.staff_label || a.title || a.name, bundle_id: a.bundle_id, icon: a.icon_url, genre: a.genre })
 
 function StatusBadge({ order }: { order: Pick<InstallOrder, 'status'> }) {
   const m = ORDER_STATUS[order.status]
@@ -54,197 +53,6 @@ function useNow(): number {
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
-// Новый заказ
-// ═════════════════════════════════════════════════════════════════════════════
-
-export function NewOrderTab({ api, accounts, catalog, config, onCreated, goCatalog, goSettings }: {
-  api: Api; accounts: InstallAccount[]; catalog: CatalogApp[]; config: InstallsConfig
-  onCreated: (order: InstallOrder) => void; goCatalog: () => void; goSettings: () => void
-}) {
-  const activeAccounts = useMemo(() => accounts.filter(a => a.is_active), [accounts])
-  const [accountId, setAccountId] = useState<string | null>(null)
-  const account = activeAccounts.find(a => a.id === accountId) || (activeAccounts.length === 1 ? activeAccounts[0] : null)
-  const [q, setQ] = useState('')
-  const [cat, setCat] = useState('Все')
-  const [picked, setPicked] = useState<string[]>([])
-  const [name, setName] = useState('')
-  const [phone, setPhone] = useState('')
-  const [note, setNote] = useState('')
-  const [mode, setMode] = useState<OrderMode>('staff')
-  const [paid, setPaid] = useState(true)
-  const [priceText, setPriceText] = useState('')
-  const [saving, setSaving] = useState(false)
-  const [ownSaving, setOwnSaving] = useState(false)
-
-  // Весь каталог: общий пул + приложения аккаунтов (одно приложение — одна плитка)
-  const activeIds = useMemo(() => new Set(activeAccounts.map(a => a.id)), [activeAccounts])
-  const apps = useMemo(() => catalogVisible(catalog, activeIds).map(c => ({ c, r: viewOf(c) })), [catalog, activeIds])
-  const categories = useMemo(() => categoriesOf(apps.map(a => a.c)), [apps])
-  const visible = useMemo(() => {
-    const needle = q.trim().toLowerCase()
-    return apps.filter(({ c, r }) => (!needle || `${r.name} ${c.name} ${c.bundle_id}`.toLowerCase().includes(needle))
-      && (cat === 'Все' || (c.category || 'Прочее') === cat))
-  }, [apps, q, cat])
-  const chosen = useMemo(() => picked.map(id => apps.find(a => a.c.id === id)).filter((a): a is NonNullable<typeof a> => Boolean(a)), [picked, apps])
-
-  const auto = orderPrice(config, chosen.length)
-  const custom = priceText.trim() === '' ? null : Number(priceText.replace(/\s/g, ''))
-  const priceBad = custom !== null && (!Number.isFinite(custom) || custom < 0 || !Number.isInteger(custom))
-  const total = custom !== null && !priceBad ? custom : auto
-  const toggle = (id: string) => setPicked(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]))
-  const remove = (id: string) => setPicked(prev => prev.filter(x => x !== id))
-
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!chosen.length || priceBad || saving) return
-    setSaving(true)
-    const order = await call<InstallOrder>(api, '/orders', {
-      method: 'POST',
-      body: {
-        app_ids: chosen.map(a => a.c.id), mode, customer_name: name.trim() || null, customer_phone: phone.trim() || null,
-        note: note.trim() || null, paid, ...(account ? { account_id: account.id } : {}), ...(custom !== null ? { price: custom } : {}),
-      },
-    })
-    setSaving(false)
-    if (!order) return
-    setPicked([]); setName(''); setPhone(''); setNote(''); setPriceText(''); setQ('')
-    toast(`Заказ №${order.number} оформлен`, 'success')
-    onCreated(order)
-  }
-
-  // Поставить на свой iPhone: без покупателя и оплаты. На iPhone сразу открываем шаги, на компьютере — карточку с QR.
-  const installOwn = async () => {
-    if (!chosen.length || ownSaving || saving) return
-    setOwnSaving(true)
-    const order = await call<InstallOrder>(api, '/orders', {
-      method: 'POST', body: { app_ids: chosen.map(a => a.c.id), for_self: true, ...(account ? { account_id: account.id } : {}) },
-    })
-    if (!order) { setOwnSaving(false); return }
-    if (ON_IPHONE) { window.location.assign(`/i/${order.token}`); return }
-    setOwnSaving(false)
-    setPicked([]); setQ('')
-    onCreated(order)
-  }
-  const needAccount = activeAccounts.length === 0
-  const needPick = !account && activeAccounts.length > 1
-
-  if (!apps.length) {
-    return (
-      <div className={`${CARD} mx-auto max-w-2xl text-center`} data-new-order-empty>
-        <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-yellow-400/15 text-yellow-300"><AdminIcon name="layers" className="h-6 w-6" /></span>
-        <div className="mt-3 text-lg font-semibold text-white">Каталог пока пуст</div>
-        <p className="mx-auto mt-1 max-w-md text-sm text-slate-400">Включите приложения во вкладке «Каталог» — после этого здесь появятся плитки.</p>
-        <button type="button" onClick={goCatalog} className={`${BTN_PRIMARY} mt-4`} data-go-catalog>Открыть каталог</button>
-      </div>
-    )
-  }
-
-  return (
-    <form onSubmit={submit} className="grid gap-4 lg:grid-cols-[1fr_360px]" data-new-order>
-      <div className={`${CARD} min-w-0`}>
-        <div className="flex flex-wrap items-center gap-2">
-          <div className={LABEL}>Что поставить <span className="font-normal normal-case tracking-normal text-slate-500">· {visible.length} из {apps.length}</span></div>
-          {activeAccounts.length > 1 && (
-            <div className="ml-auto flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
-              Apple ID:
-              {activeAccounts.map(a => <Chip key={a.id} active={a.id === account?.id} onClick={() => setAccountId(a.id)}>{a.label}</Chip>)}
-            </div>
-          )}
-        </div>
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          <input value={q} onChange={e => setQ(e.target.value)} type="search" placeholder="Поиск: Сбер, Т-Банк, ВТБ…" data-order-search className={`${INPUT} sm:max-w-xs`} />
-        </div>
-        <div className="mt-2 flex gap-1.5 overflow-x-auto pb-1">
-          {['Все', ...categories].map(c => <Chip key={c} active={cat === c} onClick={() => setCat(c)} testId={`order-cat-${c}`}>{c}</Chip>)}
-        </div>
-        <div className="mt-3 max-h-[64vh] overflow-auto pr-1">
-          {visible.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-white/10 p-8 text-center text-sm text-slate-500">Ничего не найдено. Нужного приложения нет в каталоге? Добавьте его во вкладке «Каталог».</div>
-          ) : (
-            <div className="grid gap-2 sm:grid-cols-2 2xl:grid-cols-3">
-              {visible.map(({ c, r }) => {
-                const on = picked.includes(c.id)
-                return (
-                  <button key={c.id} type="button" onClick={() => toggle(c.id)} aria-pressed={on} data-catalog-tile={c.bundle_id} data-selected={on ? '1' : '0'}
-                    className={`flex w-full min-w-0 items-center gap-3 rounded-2xl border p-3 text-left transition ${on ? 'border-yellow-400/70 bg-yellow-400/[0.08]' : 'border-white/10 bg-white/[0.03] hover:border-white/25 hover:bg-white/[0.06]'}`}>
-                    <AppIcon app={r} />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate font-medium text-white">{r.name}</span>
-                      <span className="block truncate text-xs text-slate-500">{c.category || 'Приложение'}{c.account_id ? ' · есть у Apple ID салона' : ''}</span>
-                    </span>
-                    <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border ${on ? 'border-yellow-400 bg-yellow-400 text-slate-950' : 'border-white/20 text-transparent'}`}><AdminIcon name="check" className="h-3.5 w-3.5" /></span>
-                  </button>
-                )
-              })}
-            </div>
-          )}
-        </div>
-      </div>
-
-      <div className={`${CARD} h-fit lg:sticky lg:top-4`} data-order-summary>
-        <div className={LABEL}>Заказ</div>
-        {chosen.length === 0 ? (
-          <p className="mt-2 text-sm text-slate-400">Отметьте приложения слева. {rub(config.price)} за приложение, от {config.bulk_min} шт. — по {rub(config.bulk_price)}.</p>
-        ) : (
-          <ul className="mt-2 space-y-1.5">
-            {chosen.map(({ c, r }) => (
-              <li key={c.id} className="flex items-center gap-2.5 rounded-xl bg-white/[0.04] px-2.5 py-1.5 text-sm">
-                <AppIcon app={r} size={28} />
-                <span className="min-w-0 flex-1 truncate text-white">{r.name}</span>
-                <button type="button" onClick={() => remove(c.id)} aria-label={`Убрать ${r.name}`} className="rounded-md p-1 text-slate-500 hover:bg-white/10 hover:text-white"><AdminIcon name="x" className="h-4 w-4" /></button>
-              </li>
-            ))}
-          </ul>
-        )}
-        <div className="mt-3 flex items-baseline justify-between gap-2 border-t border-white/10 pt-3">
-          <span className="text-sm text-slate-400">{chosen.length ? `${chosen.length} × ${rub(chosen.length >= config.bulk_min ? config.bulk_price : config.price)}` : 'Итого'}</span>
-          <span className="text-2xl font-bold tabular-nums text-white" data-order-total>{rub(total)}</span>
-        </div>
-        <div className="mt-3 rounded-xl border border-white/10 bg-white/[0.03] p-3" data-own-install>
-          <button type="button" onClick={installOwn} disabled={!chosen.length || ownSaving || saving || needAccount || needPick}
-            className={`${BTN_SECONDARY} w-full justify-center`} data-install-own>
-            <PhoneGlyph className="h-4 w-4" />{ownSaving ? 'Открываем…' : ON_IPHONE ? 'Поставить на этот iPhone' : 'Поставить на свой iPhone'}
-          </button>
-          <p className="mt-1.5 text-xs text-slate-500">
-            {needAccount
-              ? <>Сначала добавьте Apple ID салона — <button type="button" onClick={goSettings} className="text-yellow-300 underline decoration-dotted" data-own-go-settings>в «Настройках»</button>.</>
-              : needPick ? 'Выберите вверху, каким Apple ID салона ставить.'
-                : !chosen.length ? 'Отметьте приложения — и поставьте их себе: без покупателя и оплаты.'
-                  : ON_IPHONE ? 'Без покупателя и оплаты: сразу откроется страница с шагами.'
-                    : 'Без покупателя и оплаты: покажем QR — наведите на него камеру своего iPhone.'}
-          </p>
-        </div>
-        <div className="mt-3 grid grid-cols-2 gap-1 rounded-xl bg-white/[0.04] p-1">
-          {(['staff', 'self'] as const).map(m => (
-            <button key={m} type="button" onClick={() => setMode(m)} aria-pressed={mode === m} data-mode={m}
-              className={`rounded-lg px-2 py-2 text-sm font-medium transition ${mode === m ? 'bg-white/[0.12] text-white' : 'text-slate-400 hover:text-slate-200'}`}>{MODE_LABEL[m]}</button>
-          ))}
-        </div>
-        <p className="mt-1.5 text-xs text-slate-500">{mode === 'staff'
-          ? 'Телефон покупателя у вас в руках: вы вводите Apple ID салона и ставите приложения.'
-          : 'Покупатель делает всё сам по ссылке. Пароль вы сообщаете ему сами, код передаёте через карточку заказа.'}</p>
-        <div className="mt-3 space-y-2">
-          <input value={name} onChange={e => setName(e.target.value)} placeholder="Имя покупателя (необязательно)" maxLength={120} className={INPUT} data-order-name />
-          <input value={phone} onChange={e => setPhone(e.target.value)} type="tel" placeholder="Телефон (необязательно)" maxLength={32} className={INPUT} data-order-phone />
-          <input value={note} onChange={e => setNote(e.target.value)} placeholder="Пометка для себя" maxLength={300} className={INPUT} />
-          <input value={priceText} onChange={e => setPriceText(e.target.value)} inputMode="numeric" placeholder={`Своя сумма (по умолчанию ${auto.toLocaleString('ru-RU')})`} className={`${INPUT} ${priceBad ? 'border-red-400/60' : ''}`} data-order-price />
-          {priceBad && <p className="text-xs text-red-300">Сумма — целое число рублей</p>}
-        </div>
-        <div className="mt-3"><Toggle checked={paid} onChange={setPaid} label="Оплата получена" hint="Выключите, если покупатель заплатит позже" /></div>
-        <button type="submit" disabled={!chosen.length || priceBad || saving} className={`${BTN_PRIMARY} mt-4 w-full justify-center`} data-create-order>
-          <AdminIcon name="check" className="h-4 w-4" />{saving ? 'Оформляем…' : chosen.length ? `Оформить · ${chosen.length} ${appsWord(chosen.length)}` : 'Оформить заказ'}
-        </button>
-        {account
-          ? <p className="mt-2 text-xs text-slate-500">Apple ID салона: {account.label} · {account.apple_id}</p>
-          : activeAccounts.length > 1
-            ? <p className="mt-2 text-xs text-yellow-200">Выберите вверху, каким Apple ID салона ставить.</p>
-            : <p className="mt-2 text-xs text-yellow-200" data-no-account>Apple ID салона не добавлен: заказ сохранится, а установка заработает, когда вы добавите его во вкладке <button type="button" onClick={goSettings} className="underline decoration-dotted">«Настройки»</button>.</p>}
-      </div>
-    </form>
-  )
-}
-
-// ═════════════════════════════════════════════════════════════════════════════
 // Заказы
 // ═════════════════════════════════════════════════════════════════════════════
 
@@ -259,7 +67,7 @@ export function OrdersTab({ orders, stats, onOpen, goNew }: {
     return (orders || []).filter(o => {
       if (scope === 'open' && !['new', 'ready', 'active'].includes(o.status)) return false
       if (!needle) return true
-      return `${o.number} ${o.customer_name || ''} ${o.customer_phone || ''} ${o.apps.map(a => a.name).join(' ')}`.toLowerCase().includes(needle)
+      return `${o.number} ${o.customer_name || ''} ${o.customer_phone || ''} ${o.apps.flatMap(a => [a.staff_label, a.name, a.purchase_name]).join(' ')}`.toLowerCase().includes(needle)
     })
   }, [orders, scope, q])
 
@@ -307,11 +115,11 @@ export function OrdersTab({ orders, stats, onOpen, goNew }: {
                     {o.apps.length > 5 && <span className="flex h-[30px] w-[30px] items-center justify-center rounded-[9px] bg-white/10 text-xs text-slate-300 ring-2 ring-slate-900">+{o.apps.length - 5}</span>}
                   </span>
                   <span className="min-w-0 flex-1 basis-40">
-                    <span className="block truncate text-sm text-white">{o.apps.map(a => a.name).join(', ')}</span>
+                    <span className="block truncate text-sm text-white">{o.apps.map(a => a.staff_label || a.name).join(', ')}</span>
                     <span className="block truncate text-xs text-slate-500">{whoOf(o)}{o.source === 'own' ? '' : ` · ${MODE_LABEL[o.mode]}`}{o.source === 'site' ? ' · с сайта' : ''} · {timeAgo(o.created_at)}</span>
                   </span>
                   <span className="flex shrink-0 flex-wrap items-center gap-1.5">
-                    {o.code_waiting && <span className="inline-flex items-center gap-1.5 rounded-full bg-yellow-400 px-2 py-0.5 text-xs font-semibold text-slate-950" data-code-waiting><span className="h-1.5 w-1.5 animate-pulse rounded-full bg-slate-950" />Ждёт код</span>}
+                    {o.code_waiting && <span className="inline-flex items-center gap-1.5 rounded-full bg-yellow-400 px-2 py-0.5 text-xs font-semibold text-slate-950" data-code-waiting><span className="h-1.5 w-1.5 animate-pulse rounded-full bg-slate-950" />Нужна помощь</span>}
                     <StatusBadge order={o} />
                     {o.status === 'active' && o.seconds_left !== null && <span className="text-xs tabular-nums text-slate-400">{clock(o.seconds_left)}</span>}
                   </span>
@@ -337,14 +145,11 @@ export function OrderCard({ api, orderId, onClose, onChanged }: {
   const [order, setOrderState] = useState<InstallOrder | null>(null)
   const [loadedAt, setLoadedAt] = useState(0)
   const [missing, setMissing] = useState(false)
-  const [code, setCode] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
-  const codeInput = useRef<HTMLInputElement>(null)
-  const wasWaiting = useRef(false)
   const now = useNow()
   const setOrder = useCallback((o: InstallOrder) => { setOrderState(o); setLoadedAt(Date.now()) }, [])
 
-  // Покупатель сам меняет заказ со своей страницы (начал, завершил, попросил код) — обновляем и список
+  // Покупатель сам меняет заказ со своей страницы (начал, завершил, попросил помощи) — обновляем и список
   const lastSeen = useRef<string | null>(null)
   const load = useCallback(async () => {
     try {
@@ -363,12 +168,6 @@ export function OrderCard({ api, orderId, onClose, onChanged }: {
     const id = window.setInterval(load, 2000)
     return () => { window.clearTimeout(first); window.clearInterval(id) }
   }, [load])
-  // Покупатель попросил код — ставим курсор в поле, чтобы сразу вводить
-  useEffect(() => {
-    const waiting = Boolean(order?.code_waiting)
-    if (waiting && !wasWaiting.current) codeInput.current?.focus()
-    wasWaiting.current = waiting
-  }, [order?.code_waiting])
   const elapsed = Math.max(0, (now - loadedAt) / 1000)
   const left = order?.seconds_left != null ? Math.max(0, Math.round(order.seconds_left - elapsed)) : null
 
@@ -377,15 +176,6 @@ export function OrderCard({ api, orderId, onClose, onChanged }: {
     const next = await call<InstallOrder>(api, `/orders/${orderId}/action`, { method: 'POST', body: { action, ...extra } })
     setBusy(null)
     if (next) { setOrder(next); onChanged(); if (okMsg) toast(okMsg, 'success') }
-  }
-  const sendCode = async (e: React.FormEvent) => {
-    e.preventDefault()
-    const digits = code.replace(/\D/g, '')
-    if (digits.length !== 6) { toast('Код подтверждения — 6 цифр', 'error'); return }
-    setBusy('code')
-    const next = await call<InstallOrder>(api, `/orders/${orderId}/code`, { method: 'POST', body: { code: digits } })
-    setBusy(null)
-    if (next) { setOrder(next); setCode(''); onChanged(); toast('Код передан покупателю', 'success') }
   }
   const markApp = async (key: string, installed: boolean) => {
     const next = await call<InstallOrder>(api, `/orders/${orderId}/apps/${key}`, { method: 'PATCH', body: { status: installed ? 'installed' : 'pending' } })
@@ -406,8 +196,6 @@ export function OrderCard({ api, orderId, onClose, onChanged }: {
   const url = orderUrl(order.token)
   const installed = order.apps.filter(a => a.status === 'installed').length
   const open = order.status === 'new' || order.status === 'ready' || order.status === 'active'
-  const codeAge = order.code_delivered_at && now ? Math.max(0, Math.round((now - new Date(order.code_delivered_at).getTime()) / 1000)) : null
-
   return (
     <Modal title={`Заказ №${order.number}`} onClose={onClose} wide>
       <div data-order-card={order.number} data-status={order.status}>
@@ -462,43 +250,32 @@ export function OrderCard({ api, orderId, onClose, onChanged }: {
           </div>
 
           <div className="space-y-4">
-            <form onSubmit={sendCode} className={`rounded-2xl border p-4 ${order.code_waiting ? 'border-yellow-400/60 bg-yellow-400/[0.07]' : 'border-white/10 bg-white/[0.03]'}`} data-code-box data-waiting={order.code_waiting ? '1' : '0'}>
-              <div className={LABEL}>Код подтверждения</div>
-              {order.status !== 'active' ? (
-                <p className="mt-2 text-sm text-slate-400">Код передаётся покупателю, пока идёт установка. {order.status === 'ready' || order.status === 'new' ? 'Нажмите «Начать установку».' : order.status === 'expired' ? 'Время вышло — продлите заказ.' : ''}</p>
-              ) : (
-                <>
-                  {order.code_waiting
-                    ? <p className="mt-2 flex items-center gap-2 text-sm font-medium text-yellow-200"><span className="h-2 w-2 animate-pulse rounded-full bg-yellow-400" />Покупатель ждёт код{order.code_requested_at ? ` · ${timeAgo(order.code_requested_at)}` : ''}</p>
-                    : order.code_value
-                      ? <p className="mt-2 text-sm text-emerald-300">Передан: <b className="font-mono tracking-widest">{order.code_value}</b>{codeAge !== null ? ` · ${codeAge} с назад` : ''}</p>
-                      : <p className="mt-2 text-sm text-slate-400">Покупатель попросит код кнопкой на своей странице — здесь появится сигнал.</p>}
-                  <div className="mt-3 flex gap-2">
-                    <input ref={codeInput} value={code} onChange={e => setCode(e.target.value)} inputMode="numeric" autoComplete="off" placeholder="6 цифр" maxLength={8} className={`${INPUT} font-mono tracking-[0.3em] placeholder:font-sans placeholder:tracking-normal`} data-code-input />
-                    <button type="submit" disabled={busy === 'code' || code.replace(/\D/g, '').length !== 6} className={`${BTN_PRIMARY} shrink-0`} data-code-send>Передать</button>
-                  </div>
-                  <p className="mt-2 text-xs text-slate-500">Где взять код: на устройстве салона, где выполнен вход в этот Apple ID, появится окно с кодом. Или «Настройки» → имя → «Вход и безопасность» → «Получить код проверки».</p>
-                </>
-              )}
-              <div className="mt-2 flex items-center gap-2 text-xs text-slate-500">
-                Запросов кода: {order.code_requests} из {order.code_limit}
-                {order.code_requests > 0 && open && <button type="button" onClick={() => act('reset_codes', {}, 'Счётчик сброшен')} className="text-slate-300 underline decoration-dotted hover:text-white">сбросить</button>}
-              </div>
-            </form>
-
+            <section className={CARD + (order.code_waiting ? ' border-yellow-400/60' : '')} data-login-status>
+              <div className="flex items-center gap-2 text-sm font-semibold"><AdminIcon name="layers" className="h-5 w-5 text-yellow-300" />Вход и подтверждение Apple</div>
+              <p role="status" className="mt-3 text-sm text-yellow-200">
+                {order.code_waiting ? 'Клиент просит помощи · ' + timeAgo(order.code_requested_at)
+                  : order.status !== 'active' ? 'Запросы доступны во время установки' : order.code_requests ? 'Запрос принят' : 'Запросов от клиента нет'}
+              </p>
+              <p className="mt-2 text-sm text-slate-400">Проверьте запрос на доверенном устройстве. Вводите код только в окне Apple, если сами начали этот вход. Сайт не получает коды от Apple.</p>
+              {order.code_waiting && <button type="button" disabled={!!busy} className={BTN_PRIMARY + ' mt-3'} onClick={() => act('ack_help', {}, 'Запрос принят')} data-ack-help>Принять запрос</button>}
+              {order.code_requests > 0 && open && <div className="mt-3 text-xs text-slate-400">Обращений · {order.code_requests} из {order.code_limit}
+                <button type="button" disabled={!!busy} onClick={() => act('reset_codes')} className="ml-2 underline">Сбросить</button>
+              </div>}
+            </section>
             <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4">
               <div className={LABEL}>Приложения <span className="font-normal normal-case tracking-normal text-slate-500">· установлено {installed} из {order.apps.length}</span></div>
               <ul className="mt-2 space-y-1.5">
                 {order.apps.map(a => {
                   const on = a.status === 'installed'
                   return (
-                    <li key={a.key}>
+                    <li key={a.key} className="flex items-center gap-1">
                       <button type="button" disabled={order.status === 'cancelled'} onClick={() => markApp(a.key, !on)} aria-pressed={on} data-order-app={a.bundle_id} data-installed={on ? '1' : '0'}
-                        className={`flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-sm transition disabled:opacity-60 ${on ? 'bg-emerald-500/[0.08]' : 'bg-white/[0.04] hover:bg-white/[0.07]'}`}>
+                        className={`flex min-w-0 flex-1 items-center gap-3 rounded-xl px-3 py-2 text-left text-sm transition disabled:opacity-60 ${on ? 'bg-emerald-500/[0.08]' : 'bg-white/[0.04] hover:bg-white/[0.07]'}`}>
                         <AppIcon app={viewOf(a)} size={32} />
-                        <span className="min-w-0 flex-1"><span className="block truncate text-white">{a.name}</span>{a.version ? <span className="block text-xs text-slate-500">версия {a.version}</span> : null}</span>
+                        <span className="min-w-0 flex-1"><span className="block truncate text-white">{a.staff_label || a.name}</span>{(a.purchase_name || a.name) !== (a.staff_label || a.name) && <span className="ts-real">{a.purchase_name || a.name}</span>}{a.version ? <span className="block text-xs text-slate-500">версия {a.version}</span> : null}</span>
                         <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border ${on ? 'border-emerald-400 bg-emerald-400 text-slate-950' : 'border-white/20 text-transparent'}`}><AdminIcon name="check" className="h-3.5 w-3.5" /></span>
                       </button>
+                      <button type="button" onClick={() => copyText(a.purchase_name || a.name, 'Название скопировано')} aria-label={'Скопировать ' + (a.purchase_name || a.name)} className="p-2 text-slate-400"><AdminIcon name="copy" className="h-4 w-4" /></button>
                     </li>
                   )
                 })}
@@ -538,8 +315,11 @@ export function OrderCard({ api, orderId, onClose, onChanged }: {
 // Каталог и аккаунты
 // ═════════════════════════════════════════════════════════════════════════════
 
-interface StationLite { id: string; name: string; online: boolean; state: { apple?: { logged_in?: boolean; email?: string | null; purchases_count?: number | null } | null } }
-type CatalogFilter = 'all' | 'shown' | 'hidden' | 'removed' | 'owned'
+interface StationLite { id: string; name: string; online: boolean; is_active: boolean; state: {
+  busy?: boolean
+  console?: { login?: { status?: string }; simulate?: boolean; purchases_loading?: boolean; tools_missing?: string[] }
+  apple?: { logged_in?: boolean; email?: string | null; purchases_count?: number | null } | null } }
+type CatalogFilter = 'all' | 'shown' | 'hidden' | 'removed' | 'owned' | 'renamed' | 'review'
 const PAGE = 120
 
 function maskEmail(email: string): string {
@@ -555,6 +335,7 @@ export function CatalogTab({ api, accounts, catalog, reload, goSettings }: {
   const activeIds = useMemo(() => new Set(accounts.filter(a => a.is_active).map(a => a.id)), [accounts])
   const accountsById = useMemo(() => new Map(accounts.map(a => [a.id, a])), [accounts])
   const [q, setQ] = useState('')
+  const [scope, setScope] = useState('')
   const [filter, setFilter] = useState<CatalogFilter>('all')
   const [cat, setCat] = useState('Все')
   const [shown, setShown] = useState(PAGE)
@@ -563,25 +344,29 @@ export function CatalogTab({ api, accounts, catalog, reload, goSettings }: {
   const [busy, setBusy] = useState<string | null>(null)
 
   // Одна строка на приложение — та запись, которая решает, показывается ли оно на сайте
-  const rows = useMemo(() => catalogWinners(catalog, activeIds)
+  const rows = useMemo(() => (scope ? catalog.filter(c => (c.account_id || 'pool') === scope) : catalogWinners(catalog, activeIds))
     .map(c => ({ c, r: viewOf(c) }))
-    .sort((a, b) => a.c.sort - b.c.sort || a.r.name.localeCompare(b.r.name, 'ru')), [catalog, activeIds])
+    .sort((a, b) => a.c.sort - b.c.sort || a.r.name.localeCompare(b.r.name, 'ru')), [catalog, activeIds, scope])
   const categories = useMemo(() => categoriesOf(rows.map(x => x.c)), [rows])
-  const isShown = (c: CatalogApp) => c.is_active && (c.account_id === null || activeIds.has(c.account_id))
+  const isShown = (c: CatalogApp) => c.is_active && c.in_history !== false && (c.account_id === null || activeIds.has(c.account_id))
   const counts = useMemo(() => ({
+    renamed: rows.filter(x => renamed(x.c)).length, review: rows.filter(x => needsReview(x.c)).length,
     all: rows.length, shown: rows.filter(x => isShown(x.c)).length, hidden: rows.filter(x => !isShown(x.c)).length,
-    removed: rows.filter(x => x.c.in_store === false).length, owned: rows.filter(x => x.c.account_id !== null).length,
+    removed: rows.filter(x => x.c.in_store === false).length, owned: rows.filter(x => x.c.source === 'import' && x.c.in_history === true).length,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }), [rows, activeIds])
   const visible = useMemo(() => {
-    const needle = q.trim().toLowerCase()
+    const needle = normalizeAppQuery(q)
     return rows.filter(({ c, r }) => {
-      if (needle && !`${r.name} ${c.name} ${c.bundle_id}`.toLowerCase().includes(needle)) return false
+      const lead = !c.staff_label && historicalLead(c.name)
+      if (!matchesApp(c, r.name, needle) && !(lead && normalizeAppQuery(lead.label).includes(needle))) return false
       if (cat !== 'Все' && (c.category || 'Прочее') !== cat) return false
+      if (filter === 'review') return needsReview(c)
+      if (filter === 'renamed') return renamed(c)
       if (filter === 'shown') return isShown(c)
       if (filter === 'hidden') return !isShown(c)
       if (filter === 'removed') return c.in_store === false
-      if (filter === 'owned') return c.account_id !== null
+      if (filter === 'owned') return c.source === 'import' && c.in_history === true
       return true
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -608,8 +393,8 @@ export function CatalogTab({ api, accounts, catalog, reload, goSettings }: {
   const removeApp = async (app: CatalogApp) => {
     const owned = app.account_id !== null
     if (!(await confirmDialog({
-      title: `Удалить «${app.title || app.name}» из каталога?`,
-      message: owned ? 'Запись Apple ID салона удалится. При следующем чтении его истории покупок приложение появится снова — скрытым.' : 'Приложение уйдёт из общего пула. Вернуть можно кнопкой «Добавить приложение».',
+      title: `Удалить «${staffName(app)}» из каталога?`,
+      message: owned ? 'Запись Apple ID салона удалится. При следующем импорте приложение может появиться снова без ваших заметок.' : 'Приложение уйдёт из общего пула. Вернуть можно кнопкой «Добавить приложение».',
       confirmLabel: 'Удалить', danger: true,
     }))) return
     if (await call(api, `/catalog/${app.id}`, { method: 'DELETE' })) { toast('Удалено', 'success'); reload() }
@@ -621,19 +406,25 @@ export function CatalogTab({ api, accounts, catalog, reload, goSettings }: {
       <section data-pool>
         <div className="mb-3 flex flex-wrap items-center gap-2">
           <h3 className="text-sm font-semibold uppercase tracking-wider text-slate-400">Каталог приложений</h3>
-          <span className="text-xs text-slate-500" data-pool-counts>на сайте показывается {counts.shown} из {counts.all}</span>
+          <span className="text-xs text-slate-500" data-pool-counts>активно {counts.shown} из {counts.all}</span>
           <span className="ml-auto flex flex-wrap gap-2">
             <button type="button" onClick={() => setAddAppOpen(true)} className={BTN_PRIMARY} data-add-app><AdminIcon name="plus" className="h-4 w-4" />Добавить приложение</button>
             <button type="button" disabled={busy !== null} onClick={checkStore} className={BTN_SECONDARY} data-check-store>{busy === 'check' ? 'Сверяем…' : 'Сверить с App Store'}</button>
           </span>
         </div>
-        <p className="mb-3 max-w-3xl text-sm text-slate-400">Это общий пул: его видят покупатели на странице /apps и вы во вкладке «Новый заказ». Скачать приложение получится, только если оно есть в истории покупок Apple ID салона — такие отмечены зелёным. Apple ID, пароль менеджера и страница /apps — во вкладке <button type="button" onClick={goSettings} className="text-yellow-300 underline decoration-dotted" data-go-settings>«Настройки»</button>.</p>
+        <p className="mb-3 max-w-3xl text-sm text-slate-400">В «Разобрать» можно подписать новые покупки для команды. Переключатель включает приложение в заказах и на витрине. Импорт покупок через <button type="button" onClick={goSettings} className="text-yellow-300 underline decoration-dotted" data-go-settings>настройки Apple ID</button>.</p>
 
         <div className="mb-2 flex flex-wrap items-center gap-2">
-          <input value={q} onChange={e => { setQ(e.target.value); resetPaging() }} type="search" placeholder="Поиск по названию или bundle" className={`${INPUT} sm:max-w-xs`} data-catalog-search />
-          {([['all', 'Все'], ['shown', 'На сайте'], ['hidden', 'Скрытые'], ['owned', 'Есть у Apple ID салона'], ['removed', 'Нет в App Store']] as const).map(([k, label]) => (
+          <input value={q} onChange={e => { setQ(e.target.value); resetPaging() }} type="search" placeholder="Сервис, название в покупках или ID" className={`${INPUT} sm:max-w-xs`} data-catalog-search />
+          {!!accounts.length && <select aria-label="Источник каталога" className={INPUT + ' sm:max-w-xs'} value={accounts.length ? scope : ''} onChange={e => { setScope(e.target.value); setCat('Все'); resetPaging() }}>
+            <option value="">Общий вид</option><option value="pool">Без привязки к Apple ID</option>
+            {accounts.map(a => <option key={a.id} value={a.id}>{a.label}</option>)}
+          </select>}
+          <div className="ts-manage-filters flex flex-wrap gap-2">
+          {([['all', 'Все'], ['review', 'Разобрать'], ['renamed', 'С другим именем'], ['shown', 'Активные'], ['hidden', 'Скрытые'], ['owned', 'В покупках'], ['removed', 'Нет в App Store']] as const).map(([k, label]) => (
             <Chip key={k} active={filter === k} onClick={() => { setFilter(k); resetPaging() }} testId={`catalog-filter-${k}`}>{label} · {counts[k]}</Chip>
           ))}
+          </div>
         </div>
         <div className="mb-3 flex gap-1.5 overflow-x-auto pb-1">
           {['Все', ...categories].map(c => <Chip key={c} active={cat === c} onClick={() => { setCat(c); resetPaging() }} testId={`catalog-cat-${c}`}>{c}</Chip>)}
@@ -646,28 +437,36 @@ export function CatalogTab({ api, accounts, catalog, reload, goSettings }: {
         {visible.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-white/10 p-8 text-center text-sm text-slate-500">Ничего не найдено.</div>
         ) : (
-          <ul className="divide-y divide-white/[0.06] overflow-hidden rounded-2xl border border-white/10">
+          <ul className="ts-manage">
             {visible.slice(0, shown).map(({ c, r }) => {
+              const lead = !c.staff_label && historicalLead(c.name)
               const acc = c.account_id ? accountsById.get(c.account_id) : null
               return (
-                <li key={c.id} data-catalog-row={c.bundle_id} data-active={c.is_active ? '1' : '0'} className="flex items-center gap-3 px-3 py-2">
-                  <AppIcon app={r} size={36} />
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm text-white">{r.name}{c.title && c.title !== c.name ? <span className="ml-2 text-xs text-slate-500">в покупках: {c.name}</span> : null}</span>
-                    <span className="block truncate text-xs text-slate-500">{c.category || 'Без группы'} · {c.bundle_id}{c.store_id ? ` · id ${c.store_id}` : ''}</span>
-                  </span>
-                  <span className="hidden shrink-0 flex-wrap justify-end gap-1 md:flex">
-                    {acc
-                      ? <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-xs text-emerald-300" data-owned>у Apple ID «{acc.label}»</span>
-                      : <span className="rounded-full bg-white/10 px-2 py-0.5 text-xs text-slate-400">{SOURCE_LABEL[c.source] || 'общий пул'}</span>}
-                    {c.in_store === false && <span className="rounded-full bg-yellow-400/15 px-2 py-0.5 text-xs text-yellow-300">нет в App Store</span>}
-                    {c.in_store === true && <span className="rounded-full bg-white/10 px-2 py-0.5 text-xs text-slate-400">есть в App Store</span>}
-                  </span>
-                  <button type="button" onClick={() => setEditing(c)} aria-label={`Изменить ${r.name}`} className="shrink-0 rounded-lg p-1.5 text-slate-500 hover:bg-white/10 hover:text-white"><AdminIcon name="edit" className="h-4 w-4" /></button>
-                  <button type="button" role="switch" aria-checked={c.is_active} aria-label={`${r.name}: показывать на сайте`} onClick={() => setActive(c, !c.is_active)} data-row-toggle
-                    className={`relative h-6 w-11 shrink-0 rounded-full transition ${c.is_active ? 'bg-yellow-400' : 'bg-white/15'}`}>
-                    <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all ${c.is_active ? 'left-[22px]' : 'left-0.5'}`} />
-                  </button>
+                <li key={c.id} data-catalog-row={c.bundle_id} data-active={c.is_active ? '1' : '0'}>
+                  <div className="flex items-center gap-3">
+                    <AppIcon app={r} size={46} />
+                    <div className="min-w-0 flex-1">
+                      <h4>{r.name}</h4>
+                      <small>{c.category || 'Прочее'}{c.version ? ' · ' + c.version : ''}</small>
+                    </div>
+                    <button type="button" onClick={() => setEditing(c)} aria-label={`Изменить ${r.name}`} className="rounded-lg p-2 text-slate-400 hover:bg-white/10 hover:text-white"><AdminIcon name="edit" className="h-4 w-4" /></button>
+                  </div>
+                  {renamed(c) && <button type="button" className="ts-real text-left" onClick={() => copyText(c.name, 'Название скопировано')}>В покупках · {c.name} <AdminIcon name="copy" className="inline h-3.5 w-3.5" /></button>}
+                  {lead && <button type="button" onClick={() => setEditing(c)} className="text-left text-sm text-yellow-300">Проверить совпадение · {lead.label} →</button>}
+                  {c.staff_note && <small className="ts-memo line-clamp-2">{c.staff_note}</small>}
+                  <small className="truncate" title={c.bundle_id}>{c.bundle_id}</small>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {acc ? <span data-owned>{acc.label}</span> : <span>{SOURCE_LABEL[c.source] || 'Общий каталог'}</span>}
+                    {c.source === 'import' && <span>{c.in_history === true ? 'В последней выгрузке' : c.in_history === false ? 'Нет в последней выгрузке' : 'Нужна сверка'}</span>}
+                    {c.in_store !== null && <span>{c.in_store ? 'В App Store' : 'Вне App Store'}</span>}
+                  </div>
+                  <div className="mt-auto flex items-center justify-between border-t border-white/10 pt-3 text-xs text-slate-300">
+                    {isShown(c) ? 'В каталоге' : 'Скрыто'}
+                    <button type="button" role="switch" aria-checked={c.is_active} aria-label={`${r.name}: показывать на сайте`} onClick={() => setActive(c, !c.is_active)} data-row-toggle
+                      className={`relative h-6 w-11 shrink-0 rounded-full transition ${c.is_active ? 'bg-yellow-400' : 'bg-white/15'}`}>
+                      <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all ${c.is_active ? 'left-[22px]' : 'left-0.5'}`} />
+                    </button>
+                  </div>
                 </li>
               )
             })}
@@ -676,8 +475,8 @@ export function CatalogTab({ api, accounts, catalog, reload, goSettings }: {
         {visible.length > shown && <div className="mt-2 text-center"><button type="button" onClick={() => setShown(n => n + PAGE)} className={BTN_SECONDARY}>Показать ещё {Math.min(PAGE, visible.length - shown)}</button></div>}
       </section>
 
-      {addAppOpen && <AddAppModal api={api} categories={categories} onClose={() => setAddAppOpen(false)} onAdded={async () => { setAddAppOpen(false); await reload() }} />}
-      {editing && <EditAppModal api={api} app={editing} categories={categories} onClose={() => setEditing(null)} onSaved={async () => { setEditing(null); await reload() }} onDelete={async () => { const app = editing; setEditing(null); await removeApp(app) }} />}
+      {addAppOpen && <AppEditor api={api} categories={categories} onClose={() => setAddAppOpen(false)} onSaved={async () => { setScope(accounts.length ? 'pool' : ''); setCat('Все'); setQ(''); setFilter('all'); resetPaging(); setAddAppOpen(false); await reload() }} />}
+      {editing && <AppEditor api={api} app={editing} categories={categories} onClose={() => setEditing(null)} onSaved={async () => { setEditing(null); await reload() }} onDelete={async () => { const app = editing; setEditing(null); await removeApp(app) }} />}
     </div>
   )
 }
@@ -708,8 +507,8 @@ function StaffCodeCard({ api, config, onSaved }: { api: Api; config: InstallsCon
               <span className={`h-2.5 w-2.5 rounded-full ${config.staff_code_set ? 'bg-emerald-400' : 'bg-slate-600'}`} />
               {config.staff_code_set ? 'Пароль менеджера задан' : 'Пароль менеджера не задан'}
             </div>
-            <p className="mt-1">Менеджер открывает на телефоне покупателя страницу <a href="/apps" target="_blank" rel="noreferrer" className="text-yellow-300 underline decoration-dotted">/apps</a>, выбирает приложения, нажимает внизу «Я сотрудник TakeSmart» и вводит этот пароль — дальше страница сразу ведёт к установке. У покупателей пароля нет: они могут только посмотреть каталог или оставить заявку.</p>
-            <p className="mt-1 text-xs text-slate-500">Это пароль для доступа к установке на нашем сайте, а не пароль Apple ID — его вводят на телефоне при входе, у нас он не хранится.</p>
+            <p className="mt-1">Менеджер открывает на своём устройстве страницу <a href="/apps" target="_blank" rel="noreferrer" className="text-yellow-300 underline decoration-dotted">/apps</a>, нажимает «Я сотрудник TakeSmart», вводит пароль и выбирает приложения. У покупателей пароля нет: они могут только посмотреть каталог или оставить заявку.</p>
+            <p className="mt-1 text-xs text-slate-500">Используйте отдельный пароль менеджера. Не вводите здесь пароль Apple ID.</p>
           </div>
           <form onSubmit={save} className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
             <div className="relative">
@@ -733,37 +532,75 @@ function AccountsSection({ api, accounts, catalog, reload }: { api: Api; account
   const [addOpen, setAddOpen] = useState(false)
   const [busy, setBusy] = useState(false)
 
+  const [stationId, setStationId] = useState('')
+  const [connection, setConnection] = useState<'checking' | 'ok' | 'error'>('checking')
+  const [result, setResult] = useState('')
+  const running = useRef(false)
+
   useEffect(() => {
     let alive = true
-    const load = async () => { try { const r = await api('/stations'); if (r.ok && alive) setStations(await r.json()) } catch { /* сеть */ } }
-    const first = window.setTimeout(load, 0)
-    const id = window.setInterval(load, 3000)
-    return () => { alive = false; window.clearTimeout(first); window.clearInterval(id) }
+    let timer = 0
+    const load = async () => {
+      try {
+        const r = await api('/stations')
+        if (!r.ok) throw new Error()
+        const data: StationLite[] = await r.json()
+        if (alive) { setStations(data); setConnection('ok') }
+      } catch { if (alive) setConnection('error') }
+      if (alive) timer = window.setTimeout(load, 3000)
+    }
+    void load()
+    return () => { alive = false; window.clearTimeout(timer) }
   }, [api])
 
-  const station = stations.find(s => s.online && s.state?.apple?.logged_in) || null
-  const ownedCount = account ? catalog.filter(c => c.account_id === account.id).length : 0
-  const stationMatches = Boolean(account && station && (station.state.apple?.email || '').toLowerCase() === maskEmail(account.apple_id).toLowerCase())
+  const match = (s: StationLite) => account && s.state.apple?.email?.toLowerCase() === maskEmail(account.apple_id).toLowerCase()
+  const available = stations.filter(s => s.online && s.is_active)
+  const station = stations.find(s => s.id === stationId) || available.find(match) || available[0] || stations[0]
+  const consoleState = station?.state.console
+  const status = consoleState?.login?.status
+  const online = Boolean(connection === 'ok' && station?.online && station.is_active)
+  const signedIn = Boolean(online && station?.state.apple?.logged_in)
+  const waiting = online && !signedIn && status === 'need_code'
+  const canRead = !!(signedIn && account && match(station) && !consoleState?.simulate && !consoleState?.purchases_loading && !station.state.busy && !consoleState?.tools_missing?.length)
+  const rows = account ? catalog.filter(a => a.account_id === account.id && a.source === 'import') : []
+  const latest = rows.find(a => a.history_checked_at)?.history_checked_at
+  const stateText = connection === 'checking' ? 'Проверяем связь' : connection === 'error' ? 'Нет ответа сервера'
+    : !online ? 'Mac не на связи' : consoleState?.simulate ? 'Демонстрационный режим'
+    : consoleState?.tools_missing?.length ? 'Не хватает утилит' : waiting ? 'Apple запрашивает 2FA'
+    : !signedIn ? status === 'error' ? 'Не удалось войти' : status === 'working' ? 'Идёт вход' : 'Нужен вход на Mac'
+    : !account ? 'Выберите Apple ID' : !match(station) ? 'На Mac другой Apple ID'
+    : consoleState?.purchases_loading || busy ? 'Читаем историю' : station.state.busy ? 'Mac занят' : 'Готов к сверке'
 
-  const runImport = async (force = false) => {
-    if (!account || !station) return
+  const runImport = async () => {
+    if (!account || !station || !canRead || running.current) return
+    running.current = true
     setBusy(true)
+    setResult('')
     try {
-      const res = await api(`/accounts/${account.id}/import`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ station_id: station.id, force }) })
-      if (res.status === 409) {
-        const d = await res.clone().json().catch(() => null)
-        if (d?.detail?.code === 'account_mismatch') {
-          setBusy(false)
-          if (await confirmDialog({ title: 'На помощнике другой Apple ID', message: `${d.detail.message}\n\nЗаполнить из его истории покупок всё равно?`, confirmLabel: 'Заполнить' })) runImport(true)
-          return
-        }
+      const prefix = '/accounts/' + account.id
+      const init = (after_version?: number) => ({
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ station_id: station.id, after_version }),
+      })
+      const start = await api(prefix + '/refresh', init())
+      if (!start.ok) { setResult(await errorText(start)); return }
+      const { after_version } = await start.json()
+      const deadline = Date.now() + 240000
+      while (Date.now() < deadline) {
+        await new Promise(resolve => window.setTimeout(resolve, 2000))
+        const r = await api(prefix + '/import', init(after_version))
+        if (r.status === 409 && (await r.clone().json().catch(() => null))?.detail?.code === 'reading') continue
+        if (!r.ok) { setResult(await errorText(r)); return }
+        const out = await r.json()
+        const message = 'Покупок · ' + out.total + '   /   Новых · ' + out.created + '   /   Не подтверждено · ' + out.missing
+        setResult(message)
+        toast(message, 'success')
+        await reload()
+        return
       }
-      if (!res.ok) { toast(await errorText(res), 'error'); setBusy(false); return }
-      const out: { total: number; created: number; updated: number } = await res.json()
-      toast(`История покупок прочитана: ${out.total}. Новых приложений у аккаунта: ${out.created}`, 'success')
-      await reload()
-    } catch { toast('Нет связи с сервером', 'error') }
-    setBusy(false)
+      setResult('Mac не прислал свежий список за 4 минуты. Проверьте вход и повторите сверку.')
+    } catch { setResult('Потеряна связь с сервером. Обновите страницу, чтобы проверить результат.') }
+    finally { running.current = false; setBusy(false) }
   }
   const removeAccount = async (a: InstallAccount) => {
     if (!(await confirmDialog({ title: `Удалить Apple ID «${a.label}»?`, message: `Вместе с ним удалятся его записи в каталоге (${a.apps_total}). Общий пул и закрытые заказы останутся.`, confirmLabel: 'Удалить', danger: true }))) return
@@ -774,53 +611,65 @@ function AccountsSection({ api, accounts, catalog, reload }: { api: Api; account
   return (
     <section data-accounts>
       <div className="mb-3 flex flex-wrap items-center gap-2">
-        <p className="min-w-0 flex-1 basis-72 text-sm text-slate-400">Аккаунт, с которого на самом деле скачиваются приложения: в его истории покупок должны быть банки и другие приложения из каталога.</p>
-        <button type="button" onClick={() => setAddOpen(true)} className={BTN_ROW} data-add-account><span className="inline-flex items-center gap-1.5"><AdminIcon name="plus" className="h-4 w-4" />Добавить Apple ID</span></button>
+        <p className="min-w-0 flex-1 basis-72 text-sm text-slate-400">Здесь хранится адрес для сверки покупок. Добавление адреса не выполняет вход в Apple.</p>
+        <button type="button" disabled={busy} onClick={() => setAddOpen(true)} className={BTN_ROW} data-add-account><span className="inline-flex items-center gap-1.5"><AdminIcon name="plus" className="h-4 w-4" />Добавить Apple ID</span></button>
       </div>
       {accounts.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-white/10 p-6 text-center text-sm text-slate-400" data-no-accounts>
-          Пока ни одного. Это аккаунт, с которого на самом деле скачиваются приложения: в его истории покупок должны быть банки и другие приложения из каталога.
-          <div className="mt-3"><button type="button" onClick={() => setAddOpen(true)} className={BTN_PRIMARY}>Добавить Apple ID салона</button></div>
+          Добавьте адрес аккаунта, историю которого будете сверять на Mac.
+          <div className="mt-3"><button type="button" disabled={busy} onClick={() => setAddOpen(true)} className={BTN_PRIMARY}>Добавить Apple ID салона</button></div>
         </div>
       ) : (
         <>
           <ul className="grid gap-2 md:grid-cols-2">
             {accounts.map(a => (
               <li key={a.id} data-account={a.apple_id} className={`flex items-center gap-3 rounded-2xl border px-4 py-3 ${a.id === account?.id ? 'border-yellow-400/50 bg-yellow-400/[0.05]' : 'border-white/10 bg-white/[0.03]'}`}>
-                <button type="button" onClick={() => setAccountId(a.id)} className="min-w-0 flex-1 text-left">
+                <button type="button" disabled={busy} onClick={() => { setAccountId(a.id); setResult(''); setStationId('') }} className="min-w-0 flex-1 text-left">
                   <span className="block truncate font-medium text-white">{a.label}{!a.is_active && <span className="ml-2 rounded-full bg-white/10 px-2 py-0.5 text-xs font-normal text-slate-400">выключен</span>}</span>
                   <span className="block truncate text-sm text-slate-400">{a.apple_id}</span>
-                  <span className="block text-xs text-slate-500">приложений в истории покупок: {a.apps_total}</span>
+                  <span className="block text-xs text-slate-500">Записей в каталоге · {a.apps_total ?? '—'}</span>
                 </button>
-                <button type="button" onClick={() => toggleAccount(a)} className={BTN_ROW}>{a.is_active ? 'Выключить' : 'Включить'}</button>
-                <button type="button" onClick={() => removeAccount(a)} aria-label={`Удалить ${a.label}`} className={`${BTN_ROW} text-red-300`}><AdminIcon name="trash" className="h-4 w-4" /></button>
+                <button type="button" disabled={busy} onClick={() => toggleAccount(a)} className={BTN_ROW}>{a.is_active ? 'Выключить' : 'Включить'}</button>
+                <button type="button" disabled={busy} onClick={() => removeAccount(a)} aria-label={`Удалить ${a.label}`} className={`${BTN_ROW} text-red-300`}><AdminIcon name="trash" className="h-4 w-4" /></button>
               </li>
             ))}
           </ul>
-          {account && (
-            <div className={`${CARD} mt-3`} data-import-box>
-              <div className="flex flex-wrap items-center gap-3">
-                <div className="min-w-0 flex-1 basis-64 text-sm">
-                  <div className="font-medium text-white">Проверить, какие приложения есть у «{account.label}»</div>
-                  {station ? (
-                    <div className={stationMatches ? 'text-slate-400' : 'text-yellow-200'}>
-                      Помощник «{station.name}»: введён {station.state.apple?.email || 'Apple ID'}{typeof station.state.apple?.purchases_count === 'number' ? ` · покупок: ${station.state.apple.purchases_count}` : ''}
-                      {!stationMatches && <span className="block text-xs">Это не {maskEmail(account.apple_id)}. Войдите на помощнике в этот Apple ID.</span>}
-                    </div>
-                  ) : (
-                    <div className="text-slate-400">Историю покупок читает помощник на Mac. Когда он подключён, нажмите «Прочитать историю покупок» — приложения из каталога, которые у него есть, отметятся зелёным.</div>
-                  )}
-                  {ownedCount > 0 && <div className="mt-1 text-xs text-emerald-300">Уже известно приложений у этого Apple ID: {ownedCount}</div>}
-                </div>
-                {station
-                  ? <button type="button" disabled={busy} onClick={() => runImport(false)} className={BTN_PRIMARY} data-import-btn><AdminIcon name="refresh" className="h-4 w-4" />{busy ? 'Читаем…' : 'Прочитать историю покупок'}</button>
-                  : <span className="text-sm text-slate-500">Помощник на Mac не подключён</span>}
-              </div>
-            </div>
-          )}
         </>
       )}
-      {addOpen && <AddAccountModal api={api} onClose={() => setAddOpen(false)} onAdded={async a => { setAddOpen(false); await reload(); setAccountId(a.id) }} />}
+      <div className="ts-station" data-import-box>
+        <div className="ts-line">
+          <div className="flex items-center gap-3">
+            <span className="ts-station-icon"><AdminIcon name="layers" className="h-5 w-5" /></span>
+            <div><strong>{station?.name || 'Помощник на Mac'}</strong>
+              <small>{online ? 'На связи' : 'Нет связи'}{signedIn && ' · ' + (station.state.apple?.email || 'Apple ID')}</small>
+            </div>
+          </div>
+          <span className="ts-station-tag" data-ready={canRead && !busy} data-station-status role="status">{stateText}</span>
+        </div>
+        {stations.length > 1 && <select className={INPUT} disabled={busy} aria-label="Помощник на Mac" value={station?.id || ''} onChange={e => { setStationId(e.target.value); setResult('') }}>
+          {stations.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+        </select>}
+        <div className="ts-station-info" data-apple-confirm>
+          <h4>Подтверждение Apple · 2FA</h4>
+          <p>{waiting ? 'Помощник ждёт подтверждения входа. Проверьте доверенное устройство или номер телефона.' :
+            signedIn ? 'Помощник сообщает о входе на Mac. Запросы входа с другого iPhone Apple показывает на доверенных устройствах.' :
+            'Откройте помощник на том Mac, где он установлен. Проверьте аккаунт перед синхронизацией.'}
+            {' '}Не передавайте код клиенту. На сайте он не отображается.</p>
+          {signedIn && account && !match(station) && <p className="text-yellow-300">Выберите аккаунт с адресом {station.state.apple?.email} или смените аккаунт на Mac.</p>}
+          {!!consoleState?.tools_missing?.length && <p>Не установлены · {consoleState.tools_missing.join(', ')}</p>}
+        </div>
+        <div className="ts-line">
+          <div><strong>История покупок</strong>
+            <small>{latest ? 'Сверено ' + timeAgo(latest) + ' · Покупок ' + rows.filter(a => a.in_history).length : 'Список ещё не сверяли'}</small>
+          </div>
+          <button type="button" disabled={busy || !canRead} onClick={runImport} className={BTN_PRIMARY} data-import-btn>
+            <AdminIcon name="refresh" className={busy ? 'h-4 w-4 animate-spin' : 'h-4 w-4'} />{busy ? 'Читаем покупки…' : 'Обновить покупки'}
+          </button>
+        </div>
+        {result && <p role="status" data-sync-result>{result}</p>}
+        <small>Все покупки доступны в «Каталог → В покупках». Новые скрытые приложения можно подписать в «Разобрать». Повторную загрузку проверяйте в App Store.</small>
+      </div>
+      {addOpen && <AddAccountModal api={api} onClose={() => setAddOpen(false)} onAdded={async a => { setAddOpen(false); await reload(); setResult(''); setAccountId(a.id) }} />}
     </section>
   )
 }
@@ -834,13 +683,13 @@ function Memo({ open }: { open: boolean }) {
       </summary>
       <div className="grid gap-4 border-t border-white/10 px-5 py-4 text-sm text-slate-300 md:grid-cols-2">
         <ul className="list-disc space-y-2 pl-5">
-          <li>Приложение, которого больше нет в App Store, можно скачать заново только с того Apple ID, который успел его получить. Поэтому нужен Apple ID салона с такими приложениями в истории покупок.</li>
+          <li>История показывает прежние покупки. Возможность повторной загрузки проверяйте в App Store на устройстве.</li>
           <li>На телефоне покупателя этот Apple ID вводится только в «Контент и покупки». Из iCloud покупатель не выходит: фото, контакты и пароли остаются на месте.</li>
           <li>Приложения скачиваются в App Store: значок профиля → «Приложения и история покупок» → «Мои приложения» → «Не на этом iPhone».</li>
           <li>Пароль Apple ID салона вводит сотрудник. На сайте он не хранится и странице заказа неизвестен.</li>
         </ul>
         <ul className="list-disc space-y-2 pl-5">
-          <li>После возврата своего аккаунта приложение работает дальше, но через App Store не обновляется: обновление — это повторная установка у вас.</li>
+          <li>Для обновления может потребоваться аккаунт, на который приложение было получено.</li>
           <li>С одним Apple ID для покупок можно связать до 10 устройств. Телефоны покупателей попадают в этот список — удаляйте их: на Mac в приложении «Музыка» → «Учётная запись» → «Настройки учётной записи» → «Управление устройствами». <a href="https://support.apple.com/ru-ru/118412" target="_blank" rel="noreferrer" className="text-yellow-300 underline decoration-dotted">Статья Apple</a></li>
           <li>По правилам Apple устройство меняет привязку к аккаунту раз в 90 дней. Возможно, после установки покупатель какое-то время не сможет заново скачивать свои старые покупки. Проверьте это на своём телефоне до первого покупателя.</li>
           <li>Apple разрешает аккаунт только для личного использования. Массовая установка — на ваш риск: аккаунт могут ограничить. Не держите на нём покупки, подписки и iCloud.</li>
@@ -888,118 +737,124 @@ function CategoryField({ value, onChange, categories }: { value: string; onChang
   )
 }
 
-function EditAppModal({ api, app, categories, onClose, onSaved, onDelete }: { api: Api; app: CatalogApp; categories: string[]; onClose: () => void; onSaved: () => void; onDelete: () => void }) {
-  const [title, setTitle] = useState(app.title || '')
-  const [icon, setIcon] = useState(app.icon_url || '')
-  const [storeId, setStoreId] = useState(app.store_id ? String(app.store_id) : '')
-  const [category, setCategory] = useState(app.category || '')
-  const [isBank, setIsBank] = useState(app.is_bank)
-  const [bundle, setBundle] = useState(app.bundle_id)
+function AppEditor({ api, app, categories, onClose, onSaved, onDelete }: {
+  api: Api; app?: CatalogApp; categories: string[]; onClose: () => void; onSaved: () => void; onDelete?: () => void
+}) {
+  const [name, setName] = useState(app?.name || '')
+  const [label, setLabel] = useState(app?.staff_label || '')
+  const [aliases, setAliases] = useState(app?.search_aliases || '')
+  const [note, setNote] = useState(app?.staff_note || '')
+  const [title, setTitle] = useState(app?.title || '')
+  const [icon, setIcon] = useState(app?.icon_url || '')
+  const [storeId, setStoreId] = useState(app?.store_id ? String(app.store_id) : '')
+  const [category, setCategory] = useState(app?.category || '')
+  const [isBank, setIsBank] = useState(app?.is_bank || false)
+  const [active, setActive] = useState(app?.is_active ?? false)
+  const [bundle, setBundle] = useState(app?.bundle_id || '')
   const [saving, setSaving] = useState(false)
-  const isPool = app.account_id === null
+  const imported = app?.source === 'import'
+  const lead = historicalLead(name)
+  const customer = title.trim() || name.trim()
+  const staff = label.trim() || customer
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (storeId.trim() && !/^\d+$/.test(storeId.trim())) { toast('App Store ID — только цифры', 'error'); return }
-    if (isPool && bundle.trim().length < 3) { toast('Bundle ID — минимум 3 символа', 'error'); return }
+    if (saving) return
+    if (storeId.trim() && (!/^\d+$/.test(storeId.trim()) || !Number.isSafeInteger(Number(storeId)) || Number(storeId) < 1)) {
+      toast('Проверьте App Store ID', 'error')
+      return
+    }
     setSaving(true)
-    const ok = await call(api, `/catalog/${app.id}`, {
-      method: 'PATCH',
+    const ok = await call(api, app ? '/catalog/' + app.id : '/catalog', {
+      method: app ? 'PATCH' : 'POST',
       body: {
-        title: title.trim() || null, icon_url: icon.trim() || null, store_id: storeId.trim() ? Number(storeId.trim()) : null,
-        category: category.trim() || null, is_bank: isBank, ...(isPool && bundle.trim() !== app.bundle_id ? { bundle_id: bundle.trim() } : {}),
+        ...(!imported && name.trim() !== app?.name ? { name: name.trim() } : {}),
+        ...(!app?.account_id && bundle.trim() !== app?.bundle_id ? { bundle_id: bundle.trim() } : {}),
+        staff_label: label.trim() || null, search_aliases: aliases.trim() || null, staff_note: note.trim() || null,
+        title: title.trim() || null, icon_url: icon.trim() || null, store_id: storeId.trim() ? Number(storeId) : null,
+        category: category.trim() || null, is_bank: isBank, is_active: active,
       },
     })
     setSaving(false)
-    if (ok) { toast('Сохранено', 'success'); onSaved() }
+    if (ok) { toast(active ? 'Карточка сохранена' : 'Сохранено в скрытых', 'success'); onSaved() }
   }
   return (
-    <Modal title={app.title || app.name} onClose={onClose}>
-      <form onSubmit={submit} className="space-y-3">
-        <p className="text-xs text-slate-500">{app.account_id ? 'В истории покупок' : 'В общем пуле'}: {app.name} · {app.bundle_id}</p>
-        <label className="block text-sm text-slate-300">Название в каталоге
-          <input value={title} onChange={e => setTitle(e.target.value)} maxLength={120} placeholder={app.name} className={`${INPUT} mt-1`} />
-        </label>
-        <CategoryField value={category} onChange={setCategory} categories={categories} />
-        <Toggle checked={isBank} onChange={setIsBank} label="Это банк" hint="Попадает в фильтр «Банки»" />
-        <label className="block text-sm text-slate-300">Ссылка на иконку
-          <input value={icon} onChange={e => setIcon(e.target.value)} maxLength={500} placeholder="https://… или /app-icons/sber.png" className={`${INPUT} mt-1`} />
-        </label>
-        <label className="block text-sm text-slate-300">App Store ID
-          <input value={storeId} onChange={e => setStoreId(e.target.value)} inputMode="numeric" placeholder="например 492224193" className={`${INPUT} mt-1`} />
-        </label>
-        {isPool && (
-          <label className="block text-sm text-slate-300">Bundle ID
-            <input value={bundle} onChange={e => setBundle(e.target.value)} minLength={3} maxLength={200} className={`${INPUT} mt-1 font-mono text-sm`} data-edit-bundle />
-            <span className="mt-1 block text-xs text-slate-500">Должен совпадать с настоящим — иначе после чтения истории покупок приложение задвоится. Обычно исправляется само при чтении истории.</span>
-          </label>
-        )}
-        <div className="flex items-center gap-2">
-          <button type="button" onClick={onDelete} className={`${BTN_ROW} text-red-300`}>Удалить</button>
-          <span className="ml-auto flex gap-2">
-            <button type="button" onClick={onClose} className={BTN_SECONDARY}>Отмена</button>
-            <button type="submit" disabled={saving} className={BTN_PRIMARY}>{saving ? 'Сохраняем…' : 'Сохранить'}</button>
-          </span>
+    <Modal title={app ? 'Карточка приложения' : 'Добавить приложение'} onClose={onClose} wide>
+      <form onSubmit={submit} className="ts-identity" data-add-app-form={!app || undefined}>
+        <header>
+          <AppIcon key={staff} app={resolveApp({ name: staff || 'А', icon: app?.icon_url || null, bundle_id: bundle })} size={52} />
+          <div><small>В админке</small><b>{staff || 'Название сервиса'}</b></div>
+          <AdminIcon name="arrowRight" className="h-5 w-5 text-slate-500" />
+          <div><small>На витрине</small><b>{customer || 'Как в покупках'}</b></div>
+          <span>{active ? 'Включено' : 'Скрыто'}</span>
+        </header>
+        <div className="ts-fields">
+          <section>
+            <h4><AdminIcon name="users" />Только для сотрудников</h4>
+            <label>Что это за приложение
+              <input value={label} onChange={e => setLabel(e.target.value)} maxLength={120} placeholder="Например, Т-Банк" className={INPUT} data-staff-label />
+            </label>
+            {lead && !label.trim() && <div className="ts-lead">
+              <button type="button" onClick={() => setLabel(lead.label)} data-use-lead>Указать «{lead.label}»</button>
+              <a href={lead.url} target="_blank" rel="noreferrer">{lead.source} ↗</a>
+              <p>Так назывался один из выпусков. Сверьте разработчика и ID перед выбором.</p>
+            </div>}
+            <label>Другие названия для поиска
+              <input value={aliases} onChange={e => setAliases(e.target.value)} maxLength={500} placeholder="Тинькофф, Tinkoff, T-Bank" className={INPUT} data-search-aliases />
+            </label>
+            <label>Заметка для смены
+              <textarea value={note} onChange={e => setNote(e.target.value)} rows={2} maxLength={800} placeholder="Как отличить выпуск, когда проверяли" className={INPUT} data-staff-note />
+            </label>
+            <p>Эти поля видны в админке. В заказе клиент сможет скопировать точное название из покупок.</p>
+          </section>
+          <section>
+            <h4><AdminIcon name="layers" />Покупки и витрина</h4>
+            <label>Точное название в покупках
+              <span className="relative block">
+                <input value={name} onChange={e => setName(e.target.value)} readOnly={imported} required maxLength={200} placeholder="Как указано в App Store" className={INPUT + ' pr-11'} data-new-app-name />
+                {!!name && <button type="button" aria-label="Скопировать название" onClick={() => copyText(name.trim(), 'Название скопировано')} className="absolute inset-y-0 right-0 px-3 text-slate-400"><AdminIcon name="copy" className="h-4 w-4" /></button>}
+              </span>
+            </label>
+            <label>Название на витрине
+              <input value={title} onChange={e => setTitle(e.target.value)} maxLength={120} placeholder={name || 'Как в покупках'} className={INPUT} data-public-title />
+            </label>
+            <CategoryField value={category} onChange={setCategory} categories={categories} />
+            <div className="flex flex-wrap gap-4">
+              <Toggle checked={isBank} onChange={setIsBank} label="Банк" />
+              <Toggle checked={active} onChange={setActive} label="В заказах и на витрине" testId="app-active" />
+            </div>
+          </section>
         </div>
-      </form>
-    </Modal>
-  )
-}
-
-function AddAppModal({ api, categories, onClose, onAdded }: { api: Api; categories: string[]; onClose: () => void; onAdded: () => Promise<void> }) {
-  const [name, setName] = useState('')
-  const [bundle, setBundle] = useState('')
-  const [storeId, setStoreId] = useState('')
-  const [category, setCategory] = useState('')
-  const [isBank, setIsBank] = useState(false)
-  const [icon, setIcon] = useState('')
-  const [saving, setSaving] = useState(false)
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (storeId.trim() && !/^\d+$/.test(storeId.trim())) { toast('App Store ID — только цифры', 'error'); return }
-    setSaving(true)
-    const ok = await call(api, '/catalog', {
-      method: 'POST',
-      body: { name: name.trim(), bundle_id: bundle.trim(), store_id: storeId.trim() ? Number(storeId.trim()) : null, category: category.trim() || null, is_bank: isBank, icon_url: icon.trim() || null },
-    })
-    setSaving(false)
-    if (ok) { toast('Приложение добавлено в каталог', 'success'); await onAdded() }
-  }
-  return (
-    <Modal title="Добавить приложение в каталог" onClose={onClose}>
-      <form onSubmit={submit} className="space-y-3" data-add-app-form>
-        <p className="text-sm text-slate-400">Приложение попадёт в общий пул и сразу появится на /apps и во вкладке «Новый заказ». Название пишите как в App Store — по нему его ищут на телефоне.</p>
-        <label className="block text-sm text-slate-300">Название
-          <input value={name} onChange={e => setName(e.target.value)} required autoFocus maxLength={200} placeholder="Например, Сбербанк Онлайн" className={`${INPUT} mt-1`} data-new-app-name />
-        </label>
-        <label className="block text-sm text-slate-300">Bundle ID
-          <input value={bundle} onChange={e => setBundle(e.target.value)} required minLength={3} maxLength={200} placeholder="ru.sberbankmobile" className={`${INPUT} mt-1`} data-new-app-bundle />
-        </label>
-        <CategoryField value={category} onChange={setCategory} categories={categories} />
-        <Toggle checked={isBank} onChange={setIsBank} label="Это банк" hint="Попадает в фильтр «Банки»" />
-        <div className="grid gap-3 sm:grid-cols-2">
-          <label className="block text-sm text-slate-300">App Store ID (необязательно)
-            <input value={storeId} onChange={e => setStoreId(e.target.value)} inputMode="numeric" placeholder="492224193" className={`${INPUT} mt-1`} />
-          </label>
-          <label className="block text-sm text-slate-300">Иконка (необязательно)
-            <input value={icon} onChange={e => setIcon(e.target.value)} maxLength={500} placeholder="https://…" className={`${INPUT} mt-1`} />
-          </label>
-        </div>
-        <div className="flex justify-end gap-2">
+        <details open={!app}>
+          <summary>Данные App Store <span>{bundle || 'Укажите Bundle ID'}{storeId && ' · ' + storeId}</span></summary>
+          <div>
+            <label>Bundle ID
+              <input value={bundle} onChange={e => setBundle(e.target.value)} required readOnly={!!app?.account_id} minLength={3} maxLength={200} placeholder="com.example.app" className={INPUT} data-new-app-bundle data-edit-bundle />
+            </label>
+            <label>App Store ID
+              <input value={storeId} onChange={e => setStoreId(e.target.value)} inputMode="numeric" placeholder="Числовой ID" className={INPUT} />
+            </label>
+            <label>Ссылка на иконку
+              <input value={icon} onChange={e => setIcon(e.target.value)} maxLength={500} placeholder="https://…" className={INPUT} />
+            </label>
+          </div>
+        </details>
+        <footer>
+          {onDelete && <button type="button" disabled={saving} onClick={onDelete} className="mr-auto p-2 text-red-300" aria-label="Удалить"><AdminIcon name="trash" className="h-5 w-5" /></button>}
           <button type="button" onClick={onClose} className={BTN_SECONDARY}>Отмена</button>
-          <button type="submit" disabled={saving || !name.trim() || bundle.trim().length < 3} className={BTN_PRIMARY} data-new-app-save>{saving ? 'Добавляем…' : 'Добавить'}</button>
-        </div>
+          <button type="submit" disabled={saving || !name.trim() || bundle.trim().length < 3} className={BTN_PRIMARY} data-new-app-save>{saving ? 'Сохраняем…' : app ? 'Сохранить' : 'Добавить'}</button>
+        </footer>
       </form>
     </Modal>
   )
 }
 
 const SETTINGS_SECTIONS = [
+  ['set-accounts', 'Apple ID салона', 'layers'],
   ['set-staff', 'Доступ менеджера', 'zap'],
   ['set-page', 'Страница /apps', 'external'],
   ['set-prices', 'Цены', 'ruble'],
   ['set-install', 'Установка', 'clock'],
   ['set-contacts', 'Контакты и оплата', 'users'],
-  ['set-accounts', 'Apple ID салона', 'layers'],
   ['set-memo', 'Как это работает', 'alert'],
 ] as const
 
@@ -1064,6 +919,10 @@ export function SettingsTab({ api, accounts, catalog, config, reload }: {
       </nav>
 
       <div className="min-w-0 space-y-10 pb-24">
+        <SettingsBlock id="set-accounts" title="Apple ID и история покупок">
+          <AccountsSection api={api} accounts={accounts} catalog={catalog} reload={reload} />
+        </SettingsBlock>
+
         <SettingsBlock id="set-staff" title="Доступ менеджера" hint="Пароль, по которому менеджер ставит приложения прямо со страницы /apps. У покупателей его нет.">
           <StaffCodeCard api={api} config={config} onSaved={reload} />
         </SettingsBlock>
@@ -1117,8 +976,8 @@ export function SettingsTab({ api, accounts, catalog, config, reload }: {
           <div className={`${CARD} grid gap-3 sm:grid-cols-2`}>
             <label className={field}>Время на установку, мин<input value={form.window_minutes} onChange={num('window_minutes')} inputMode="numeric" className={`${INPUT} mt-1`} data-cfg="window_minutes" />
               <span className="mt-1 block text-xs text-slate-500">Столько у покупателя после «Начать установку». Потом заказ закрывается, продлить можно из карточки.</span></label>
-            <label className={field}>Запросов кода на заказ<input value={form.code_limit} onChange={num('code_limit')} inputMode="numeric" className={`${INPUT} mt-1`} data-cfg="code_limit" />
-              <span className="mt-1 block text-xs text-slate-500">Сколько раз покупатель может нажать «Получить код». Счётчик сбрасывается в карточке заказа.</span></label>
+            <label className={field}>Запросов помощи на заказ<input value={form.code_limit} onChange={num('code_limit')} inputMode="numeric" className={`${INPUT} mt-1`} data-cfg="code_limit" />
+              <span className="mt-1 block text-xs text-slate-500">Сколько раз покупатель может нажать «Позвать сотрудника». Счётчик сбрасывается в карточке заказа.</span></label>
           </div>
         </SettingsBlock>
 
@@ -1132,10 +991,6 @@ export function SettingsTab({ api, accounts, catalog, config, reload }: {
               <textarea value={form.payment_text} onChange={e => set('payment_text', e.target.value)} maxLength={600} rows={2} placeholder="Например: переводом по номеру +7 … (СБП), в комментарии укажите номер заказа" className={`${INPUT} mt-1`} data-cfg="payment_text" />
             </label>
           </div>
-        </SettingsBlock>
-
-        <SettingsBlock id="set-accounts" title="Apple ID салона">
-          <AccountsSection api={api} accounts={accounts} catalog={catalog} reload={reload} />
         </SettingsBlock>
 
         <SettingsBlock id="set-memo" title="Как это работает">

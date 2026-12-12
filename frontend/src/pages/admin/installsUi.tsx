@@ -1,5 +1,6 @@
 // Общие кирпичики раздела «Приложения на iPhone»: поля, карточки, окно, плитка приложения, QR.
 import { useEffect, useMemo, useState } from 'react'
+import { createPortal } from 'react-dom'
 import qrcode from 'qrcode-generator'
 import { resolveApp } from '../../lib/appCatalog'
 import { AdminIcon } from './AdminIcons'
@@ -30,16 +31,16 @@ export function Modal({ title, onClose, children, wide }: { title: string; onClo
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose])
-  return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-0 sm:items-center sm:p-6" onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}>
-      <div role="dialog" aria-label={title} className={`max-h-[92vh] w-full overflow-y-auto rounded-t-2xl bg-slate-900 p-5 shadow-2xl ring-1 ring-white/10 sm:rounded-2xl ${wide ? 'sm:max-w-4xl' : 'sm:max-w-xl'}`}>
+  return createPortal(
+    <div className="fixed inset-0 z-[90] flex items-end justify-center bg-black/75 p-0 sm:items-center sm:p-6" onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}>
+      <div role="dialog" aria-label={title} className={`max-h-[92vh] w-full overflow-y-auto rounded-t-2xl bg-[#14171e] text-slate-100 p-5 shadow-2xl ring-1 ring-white/10 sm:rounded-2xl ${wide ? 'sm:max-w-4xl' : 'sm:max-w-xl'}`}>
         <div className="mb-4 flex items-start justify-between gap-3">
           <h3 className="text-lg font-semibold text-white">{title}</h3>
           <button type="button" onClick={onClose} aria-label="Закрыть" className="rounded-lg p-1 text-slate-400 hover:bg-white/10 hover:text-white"><AdminIcon name="x" className="h-5 w-5" /></button>
         </div>
         {children}
       </div>
-    </div>
+    </div>, document.body
   )
 }
 
@@ -85,9 +86,9 @@ export function QrCode({ value, size = 168 }: { value: string; size?: number }) 
     for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (qr.isDark(r, c)) d += `M${c} ${r}h1v1h-1z`
     return { d, n }
   }, [value])
-  const margin = 2
+  const margin = 4
   return (
-    <svg data-qr={value} width={size} height={size} viewBox={`${-margin} ${-margin} ${path.n + margin * 2} ${path.n + margin * 2}`} role="img" aria-label="QR-код ссылки на заказ" shapeRendering="crispEdges" className="shrink-0 rounded-xl bg-white">
+    <svg data-qr={value} width={size} height={size} viewBox={`${-margin} ${-margin} ${path.n + margin * 2} ${path.n + margin * 2}`} role="img" aria-label="QR-код для iPhone" shapeRendering="crispEdges" className="shrink-0 rounded-xl bg-white">
       <rect x={-margin} y={-margin} width={path.n + margin * 2} height={path.n + margin * 2} fill="#fff" />
       <path d={path.d} fill="#000" />
     </svg>

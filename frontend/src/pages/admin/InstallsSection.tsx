@@ -2,9 +2,11 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { API_BASE_URL } from '../../lib/config'
 import { toast } from '../../lib/toast'
-import { DEFAULT_INSTALLS_CONFIG, withPoolMeta, type CatalogApp, type InstallAccount, type InstallOrder, type InstallsConfig, type OrderStats } from '../../lib/installs'
+import { DEFAULT_INSTALLS_CONFIG, catalogVisible, withPoolMeta, type CatalogApp, type InstallAccount, type InstallOrder, type InstallsConfig, type OrderStats } from '../../lib/installs'
 import { SegmentedTabs } from './AdminShell'
-import { CatalogTab, NewOrderTab, OrderCard, OrdersTab, SettingsTab } from './InstallOrders'
+import { CatalogTab, OrderCard, OrdersTab, SettingsTab } from './InstallOrders'
+import { NewOrderTab } from './InstallPicker'
+import './InstallPicker.css'
 import { CARD } from './installsUi'
 import { type Api, type AuthFetch } from './installsApi'
 
@@ -36,7 +38,7 @@ export function InstallsSection({ authFetch }: { authFetch: AuthFetch }) {
       if (a.ok) setAccounts(await a.json())
       if (c.ok) setCatalog(withPoolMeta(await c.json()))
       if (s.ok) setConfig(await s.json())
-      if (!a.ok || !s.ok) toast('Раздел загрузился не полностью — обновите страницу', 'error')
+      if (!a.ok || !c.ok || !s.ok) toast('Раздел загрузился не полностью — обновите страницу', 'error')
     } catch { toast('Нет связи с сервером', 'error') }
     // Раздел не должен зависнуть на «Загружаем…», даже если заказов ещё нет
     setAccounts(prev => prev ?? [])
@@ -49,13 +51,13 @@ export function InstallsSection({ authFetch }: { authFetch: AuthFetch }) {
       if (!o.ok) return
       const list: InstallOrder[] = await o.json()
       setOrders(list)
-      // Сигнал сотруднику: покупатель просит код или пришла заявка с сайта. Один раз на событие.
+      // Сигнал сотруднику: покупатель просит помощи или пришла заявка с сайта. Один раз на событие.
       for (const order of list) {
         const key = order.code_waiting ? `code:${order.id}:${order.code_requested_at}` : order.status === 'new' ? `new:${order.id}` : null
         if (!key || announced.current.has(key)) continue
         announced.current.add(key)
         if (!firstOrdersLoad.current || order.code_waiting) {
-          toast(order.code_waiting ? `Заказ №${order.number}: покупатель ждёт код подтверждения` : `Новая заявка с сайта: заказ №${order.number}`, 'info', 8000)
+          toast(order.code_waiting ? `Заказ №${order.number}: нужна помощь со входом` : `Новая заявка с сайта: заказ №${order.number}`, 'info', 8000)
         }
       }
       firstOrdersLoad.current = false
@@ -67,7 +69,8 @@ export function InstallsSection({ authFetch }: { authFetch: AuthFetch }) {
     return () => { window.clearTimeout(first); window.clearInterval(id) }
   }, [reload, loadOrders])
 
-  const hasCatalog = catalog.some(c => c.is_active)
+  const count = catalogVisible(catalog, new Set(accounts?.filter(a => a.is_active).map(a => a.id))).length
+  const hasCatalog = count > 0
   const openOrderId = params.get('order')
   const viewParam = params.get('view') as View | null
   // По умолчанию — «Новый заказ»; пока каталог не настроен — «Каталог», там объяснение и первые шаги
@@ -92,12 +95,13 @@ export function InstallsSection({ authFetch }: { authFetch: AuthFetch }) {
         <div className={`${CARD} flex items-center gap-3 text-slate-300`}><span className="h-2.5 w-2.5 animate-pulse rounded-full bg-yellow-400" />Загружаем раздел…</div>
       ) : (
       <>
-      <div className="flex flex-wrap items-center gap-3">
+      <div className="ts-install-head">
+        <h1>Приложения <span>на iPhone</span></h1>
         <SegmentedTabs<View>
           items={[
             { id: 'new', label: 'Новый заказ' },
             { id: 'orders', label: needAttention ? 'Заказы •' : 'Заказы', count: openCount || undefined },
-            { id: 'catalog', label: 'Каталог', count: catalog.filter(c => c.is_active).length || undefined },
+            { id: 'catalog', label: 'Каталог', count: count || undefined },
             { id: 'settings', label: config && !config.staff_code_set ? 'Настройки •' : 'Настройки' },
           ]}
           value={view}
@@ -108,7 +112,7 @@ export function InstallsSection({ authFetch }: { authFetch: AuthFetch }) {
       {accounts === null || config === null ? (
         <div className={`${CARD} flex items-center gap-3 text-slate-300`}><span className="h-2.5 w-2.5 animate-pulse rounded-full bg-yellow-400" />Загружаем раздел…</div>
       ) : view === 'new' ? (
-        <NewOrderTab api={api} accounts={accounts} catalog={catalog} config={config} goCatalog={() => go('catalog')} goSettings={() => go('settings')}
+        <NewOrderTab api={api} reload={reload} accounts={accounts} catalog={catalog} config={config} goCatalog={() => go('catalog')} goSettings={() => go('settings')}
           onCreated={order => { loadOrders(); openOrder(order.id) }} />
       ) : view === 'orders' ? (
         <OrdersTab orders={orders} stats={stats} onOpen={openOrder} goNew={() => go('new')} />
