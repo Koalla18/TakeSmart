@@ -47,12 +47,12 @@ function StoreCodes({ items, close }: { items: Item[]; close: () => void }) {
   )
 }
 
-export function NewOrderTab({ api, accounts, catalog, config, reload, onCreated, goCatalog, goSettings }: {
-  api: Api; accounts: InstallAccount[]; catalog: CatalogApp[]; config: InstallsConfig
+export function NewOrderTab({ initialAccount, api, accounts, catalog, config, reload, onCreated, goCatalog, goSettings }: {
+  initialAccount?: string; api: Api; accounts: InstallAccount[]; catalog: CatalogApp[]; config: InstallsConfig
   reload: () => Promise<void>; onCreated: (order: InstallOrder) => void; goCatalog: () => void; goSettings: () => void
 }) {
   const active = accounts.filter(a => a.is_active)
-  const [accountId, setAccountId] = useState('')
+  const [accountId, setAccountId] = useState(initialAccount || '')
   const account = active.find(a => a.id === accountId) ?? active[0]
   const [q, setQ] = useState('')
   const [category, setCategory] = useState('')

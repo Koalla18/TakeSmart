@@ -329,14 +329,15 @@ function maskEmail(email: string): string {
 
 const SOURCE_LABEL: Record<string, string> = { seed: 'стандартный набор', manual: 'добавлено вручную', import: 'из истории покупок' }
 
-export function CatalogTab({ api, accounts, catalog, reload, goSettings }: {
+export function CatalogTab({ api, accounts, catalog, reload, goSettings, initialAccount }: {
+  initialAccount?: string
   api: Api; accounts: InstallAccount[]; catalog: CatalogApp[]; reload: () => Promise<void>; goSettings: () => void
 }) {
   const activeIds = useMemo(() => new Set(accounts.filter(a => a.is_active).map(a => a.id)), [accounts])
   const accountsById = useMemo(() => new Map(accounts.map(a => [a.id, a])), [accounts])
   const [q, setQ] = useState('')
-  const [scope, setScope] = useState('')
-  const [filter, setFilter] = useState<CatalogFilter>('all')
+  const [scope, setScope] = useState(initialAccount || '')
+  const [filter, setFilter] = useState<CatalogFilter>(initialAccount ? 'owned' : 'all')
   const [cat, setCat] = useState('Все')
   const [shown, setShown] = useState(PAGE)
   const [editing, setEditing] = useState<CatalogApp | null>(null)
@@ -525,9 +526,12 @@ function StaffCodeCard({ api, config, onSaved }: { api: Api; config: InstallsCon
 }
 
 // ── Apple ID салона: с них на самом деле скачиваются приложения ──────────────
-function AccountsSection({ api, accounts, catalog, reload }: { api: Api; accounts: InstallAccount[]; catalog: CatalogApp[]; reload: () => Promise<void> }) {
-  const [accountId, setAccountId] = useState<string | null>(null)
-  const account = accounts.find(a => a.id === accountId) || accounts[0] || null
+type OpenView = (view: 'new' | 'catalog', accountId?: string) => void
+
+function AccountsSection({ api, accounts, catalog, reload, onView, children, initialAccount }: { onView: OpenView; children: React.ReactNode; initialAccount?: string; api: Api; accounts: InstallAccount[]; catalog: CatalogApp[]; reload: () => Promise<void> }) {
+  const [accountId, setAccountId] = useState<string | null>(initialAccount ?? null)
+  const [choosing, setChoosing] = useState(false)
+  const account = accounts.find(a => a.id === accountId) || accounts.find(a => a.is_active) || accounts[0] || null
   const [stations, setStations] = useState<StationLite[]>([])
   const [addOpen, setAddOpen] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -572,7 +576,7 @@ function AccountsSection({ api, accounts, catalog, reload }: { api: Api; account
     : consoleState?.purchases_loading || busy ? 'Читаем историю' : station.state.busy ? 'Mac занят' : 'Готов к сверке'
 
   const runImport = async () => {
-    if (!account || !station || !canRead || running.current) return
+    if (!account?.is_active || !station || !canRead || ambiguous || running.current) return
     running.current = true
     setBusy(true)
     setResult('')
@@ -592,7 +596,7 @@ function AccountsSection({ api, accounts, catalog, reload }: { api: Api; account
         if (r.status === 409 && (await r.clone().json().catch(() => null))?.detail?.code === 'reading') continue
         if (!r.ok) { setResult(await errorText(r)); return }
         const out = await r.json()
-        const message = 'Покупок · ' + out.total + '   /   Новых · ' + out.created + '   /   Не подтверждено · ' + out.missing
+        const message = 'Сверка завершена. Покупок — ' + out.total + ', новых — ' + out.created + ', не подтверждено — ' + out.missing + '.'
         setResult(message)
         toast(message, 'success')
         await reload()
@@ -602,100 +606,181 @@ function AccountsSection({ api, accounts, catalog, reload }: { api: Api; account
     } catch { setResult('Потеряна связь с сервером. Обновите страницу, чтобы проверить результат.') }
     finally { running.current = false; setBusy(false) }
   }
-  const removeAccount = async (a: InstallAccount) => {
-    if (!(await confirmDialog({ title: `Удалить Apple ID «${a.label}»?`, message: `Вместе с ним удалятся его записи в каталоге (${a.apps_total}). Общий пул и закрытые заказы останутся.`, confirmLabel: 'Удалить', danger: true }))) return
-    if (await call(api, `/accounts/${a.id}`, { method: 'DELETE' })) { toast('Apple ID удалён', 'success'); setAccountId(null); reload() }
+  const [preview, setPreview] = useState<number | null>(null) // null — автошаг, -1 — всё свёрнуто
+  const [editing, setEditing] = useState(false)
+  const [managing, setManaging] = useState(false)
+  const [more, setMore] = useState(false)
+  const purchases = rows.filter(a => a.in_history === true)
+  const enabled = purchases.filter(a => a.is_active)
+  const ambiguous = !!account && accounts.some(a => a.id !== account.id && maskEmail(a.apple_id).toLowerCase() === maskEmail(account.apple_id).toLowerCase())
+  const current = !account?.is_active ? 0 : busy ? 2 : purchases.length ? (enabled.length ? 4 : 3) : canRead && !ambiguous ? 2 : 1
+  const step = preview ?? Math.min(3, current)
+  const ready = current === 4
+  const selectAccount = (id: string) => {
+    setAccountId(id)
+    setStationId('')
+    setResult('')
+    setPreview(null)
+    setManaging(false)
   }
-  const toggleAccount = async (a: InstallAccount) => { if (await call(api, `/accounts/${a.id}`, { method: 'PATCH', body: { is_active: !a.is_active } })) reload() }
-
+  const stationHint = !account?.is_active ? 'Сначала добавьте или включите Apple ID в первом шаге.'
+    : connection === 'checking' ? 'Проверяем связь с помощником…'
+    : connection === 'error' ? 'Не удалось проверить подключение. Проверьте интернет. Повторим автоматически.'
+    : !online ? 'Откройте TakeSmart Station на рабочем Mac. Проверьте интернет и оставьте Mac включённым.'
+    : consoleState?.simulate ? 'На Mac запущена демонстрация. Запустите помощник в обычном режиме.'
+    : consoleState?.tools_missing?.length ? 'На Mac не установлены ' + consoleState.tools_missing.join(', ') + '. Завершите настройку помощника.'
+    : ambiguous ? 'Две записи совпадают по скрытому адресу. Проверьте список аккаунтов перед обновлением.'
+    : waiting ? 'Проверьте запрос Apple на доверенном устройстве. Подтвердите свой вход в помощнике на Mac. В TakeSmart виден только статус.'
+    : signedIn && account && !match(station) ? 'В помощнике другой аккаунт. Откройте его на Mac, выйдите из текущей записи и выберите ' + account.apple_id + '.'
+    : status === 'error' && !signedIn ? 'Не удалось войти. Откройте помощник на Mac и проверьте сообщение об ошибке.'
+    : !signedIn && status === 'working' ? 'Дождитесь ответа Apple. Статус обновится автоматически.'
+    : !signedIn ? 'На рабочем Mac откройте TakeSmart Station. В блоке «Apple ID покупателя» для сверки укажите ' + account.apple_id + ' и нажмите «Войти». Затем вернитесь сюда.'
+    : consoleState?.purchases_loading || busy ? 'Mac читает покупки. Дождитесь окончания загрузки.'
+    : station.state.busy ? 'На Mac выполняется другая операция. Дождитесь её окончания.'
+    : 'Адрес в помощнике совпадает с выбранной записью. Можно обновить покупки.'
+  const helper = <a className="ts-main" href="http://127.0.0.1:8765/" target="_blank" rel="noreferrer" data-open-helper>
+    Открыть помощник на Mac <AdminIcon name="external" />
+  </a>
+  const sync = <button type="button" disabled={busy || !canRead || ambiguous || !account?.is_active}
+    className="ts-main" onClick={() => { setPreview(null); void runImport() }} data-import-btn>
+    <AdminIcon name="refresh" className={busy ? 'animate-spin' : ''} />{busy ? 'Обновляем…' : 'Обновить покупки'}
+  </button>
+  const add = <button type="button" disabled={busy || editing} onClick={() => setAddOpen(true)} className="ts-main" data-add-account>
+    <AdminIcon name="plus" />Добавить Apple ID
+  </button>
+  const remove = async (a: InstallAccount) => {
+    if (!(await confirmDialog({
+      title: 'Удалить «' + a.label + '» из TakeSmart?',
+      message: a.apple_id + '. Удалятся записи приложений этого аккаунта (' + a.apps_total + ') и заметки к ним. Сам аккаунт Apple, общий каталог и закрытые заказы сохранятся.',
+      confirmLabel: 'Удалить из TakeSmart', danger: true,
+    }))) return
+    setEditing(true)
+    try {
+      if (await call(api, '/accounts/' + a.id, { method: 'DELETE' })) {
+        await reload()
+        selectAccount('')
+        toast('Запись удалена из TakeSmart', 'success')
+      }
+    } finally { setEditing(false) }
+  }
+  const toggle = async (a: InstallAccount) => {
+    setEditing(true)
+    try {
+      if (await call(api, '/accounts/' + a.id, { method: 'PATCH', body: { is_active: !a.is_active } })) {
+        await reload()
+        setPreview(null)
+      }
+    } finally { setEditing(false) }
+  }
+  const steps = [
+    ['Добавьте Apple ID', account ? account.apple_id : 'Укажите почту аккаунта с покупками'],
+    ['Войдите в помощник на Mac', online ? stateText : 'Проверьте подключение компьютера'],
+    ['Загрузите покупки', latest ? 'Последняя сверка · ' + timeAgo(latest) : 'Получите список приложений из истории'],
+    ['Выберите приложения для заказов', purchases.length ? 'Включено ' + enabled.length + ' из ' + purchases.length : 'Отметьте нужные в каталоге'],
+  ]
   return (
-    <section data-accounts>
-      <div className="mb-3 flex flex-wrap items-center gap-2">
-        <p className="min-w-0 flex-1 basis-72 text-sm text-slate-400">Здесь хранится адрес для сверки покупок. Добавление адреса не выполняет вход в Apple.</p>
-        <button type="button" disabled={busy} onClick={() => setAddOpen(true)} className={BTN_ROW} data-add-account><span className="inline-flex items-center gap-1.5"><AdminIcon name="plus" className="h-4 w-4" />Добавить Apple ID</span></button>
-      </div>
-      {accounts.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-white/10 p-6 text-center text-sm text-slate-400" data-no-accounts>
-          Добавьте адрес аккаунта, историю которого будете сверять на Mac.
-          <div className="mt-3"><button type="button" disabled={busy} onClick={() => setAddOpen(true)} className={BTN_PRIMARY}>Добавить Apple ID салона</button></div>
-        </div>
-      ) : (
-        <>
-          <ul className="grid gap-2 md:grid-cols-2">
-            {accounts.map(a => (
-              <li key={a.id} data-account={a.apple_id} className={`flex items-center gap-3 rounded-2xl border px-4 py-3 ${a.id === account?.id ? 'border-yellow-400/50 bg-yellow-400/[0.05]' : 'border-white/10 bg-white/[0.03]'}`}>
-                <button type="button" disabled={busy} onClick={() => { setAccountId(a.id); setResult(''); setStationId('') }} className="min-w-0 flex-1 text-left">
-                  <span className="block truncate font-medium text-white">{a.label}{!a.is_active && <span className="ml-2 rounded-full bg-white/10 px-2 py-0.5 text-xs font-normal text-slate-400">выключен</span>}</span>
-                  <span className="block truncate text-sm text-slate-400">{a.apple_id}</span>
-                  <span className="block text-xs text-slate-500">Записей в каталоге · {a.apps_total ?? '—'}</span>
-                </button>
-                <button type="button" disabled={busy} onClick={() => toggleAccount(a)} className={BTN_ROW}>{a.is_active ? 'Выключить' : 'Включить'}</button>
-                <button type="button" disabled={busy} onClick={() => removeAccount(a)} aria-label={`Удалить ${a.label}`} className={`${BTN_ROW} text-red-300`}><AdminIcon name="trash" className="h-4 w-4" /></button>
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
-      <div className="ts-station" data-import-box>
-        <div className="ts-line">
-          <div className="flex items-center gap-3">
-            <span className="ts-station-icon"><AdminIcon name="layers" className="h-5 w-5" /></span>
-            <div><strong>{station?.name || 'Помощник на Mac'}</strong>
-              <small>{online ? 'На связи' : 'Нет связи'}{signedIn && ' · ' + (station.state.apple?.email || 'Apple ID')}</small>
-            </div>
+    <div className="ts-onboard" data-accounts data-setup-guide>
+      <div className="ts-guide-panel" data-no-accounts={!account || undefined}>
+        <header>
+          <div><h2>{ready ? 'Можно оформить заказ' : 'Настройка приложений'}</h2>
+            <p>{ready ? 'Выберите приложения из покупок и покажите клиенту QR-код.' : 'Подключите покупки, чтобы оформлять заказы.'}</p>
           </div>
-          <span className="ts-station-tag" data-ready={canRead && !busy} data-station-status role="status">{stateText}</span>
-        </div>
-        {stations.length > 1 && <select className={INPUT} disabled={busy} aria-label="Помощник на Mac" value={station?.id || ''} onChange={e => { setStationId(e.target.value); setResult('') }}>
-          {stations.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
-        </select>}
-        <div className="ts-station-info" data-apple-confirm>
-          <h4>Подтверждение Apple · 2FA</h4>
-          <p>{waiting ? 'Помощник ждёт подтверждения входа. Проверьте доверенное устройство или номер телефона.' :
-            signedIn ? 'Помощник сообщает о входе на Mac. Запросы входа с другого iPhone Apple показывает на доверенных устройствах.' :
-            'Откройте помощник на том Mac, где он установлен. Проверьте аккаунт перед синхронизацией.'}
-            {' '}Не передавайте код клиенту. На сайте он не отображается.</p>
-          {signedIn && account && !match(station) && <p className="text-yellow-300">Выберите аккаунт с адресом {station.state.apple?.email} или смените аккаунт на Mac.</p>}
-          {!!consoleState?.tools_missing?.length && <p>Не установлены · {consoleState.tools_missing.join(', ')}</p>}
-        </div>
-        <div className="ts-line">
-          <div><strong>История покупок</strong>
-            <small>{latest ? 'Сверено ' + timeAgo(latest) + ' · Покупок ' + rows.filter(a => a.in_history).length : 'Список ещё не сверяли'}</small>
+          <div className="ts-meter" aria-label={'Выполнено шагов ' + current + ' из 4'}>
+            <b>{current} из 4</b><span>{steps.map(([name], i) => <i key={name} data-done={i < current} />)}</span>
           </div>
-          <button type="button" disabled={busy || !canRead} onClick={runImport} className={BTN_PRIMARY} data-import-btn>
-            <AdminIcon name="refresh" className={busy ? 'h-4 w-4 animate-spin' : 'h-4 w-4'} />{busy ? 'Читаем покупки…' : 'Обновить покупки'}
-          </button>
-        </div>
+        </header>
+        <ol className="ts-guide-steps">
+          {steps.map(([name, hint], i) => (
+            <li key={name} data-done={i < current} data-open={step === i}>
+              <button type="button" aria-expanded={step === i} aria-current={current === i ? 'step' : undefined}
+                onClick={() => setPreview(step === i ? -1 : i === Math.min(current, 3) ? null : i)} disabled={busy} data-setup-step={i + 1}>
+                <span className="ts-step-num">{i < current ? <AdminIcon name="check" /> : i + 1}</span>
+                <span><b>{name}</b>{step !== i && <small>{hint}</small>}</span>
+                <AdminIcon name="chevronRight" />
+              </button>
+              {step === i && <div className="ts-step-body">
+                {i === 0 && <>
+                  {!account ? <>
+                    <p>Нужен аккаунт Apple, с которого уже скачивали нужные приложения. В TakeSmart добавьте только его почту.</p>
+                    <div className="ts-actions">{add}<button type="button" className="ts-guide-link" onClick={() => setMore(!more)} aria-expanded={more}>Где взять Apple ID?</button></div>
+                    {more && <p className="ts-inline-help">На iPhone откройте App Store → фото профиля → «Приложения и история покупок» → «Мои приложения». Проверьте список. Если аккаунта салона ещё нет, <a target="_blank" rel="noreferrer" href="https://account.apple.com/">создайте его у Apple ↗</a>. У нового аккаунта история будет пустой. Для заказов используйте отдельную почту салона, её увидит клиент.</p>}
+                  </> : <>
+                    <p>{account.apple_id} · {account.is_active ? 'Адрес сохранён в TakeSmart. Вход в Apple выполняется отдельно на Mac.' : 'Эта запись выключена. Включите её или выберите другую.'}</p>
+                    <div className="ts-actions">
+                      {!account.is_active ? <button type="button" className="ts-main" disabled={editing} onClick={() => toggle(account)}>Включить аккаунт</button> :
+                        <button type="button" className="ts-alt" onClick={() => setPreview(null)}>К текущему шагу</button>}
+                      <button type="button" onClick={() => setAddOpen(true)} className="ts-guide-link" disabled={busy}>Добавить другой Apple ID</button>
+                    </div>
+                  </>}
+                </>}
+                {i === 1 && <>
+                  <p data-apple-confirm>{stationHint}</p>
+                  <div className="ts-actions">{helper}{canRead && !ambiguous && <button type="button" className="ts-alt" onClick={() => setPreview(2)}>К покупкам</button>}</div>
+                  <small>Для сверки нужен аккаунт салона. Адрес помощника на Mac — <code>127.0.0.1:8765</code>.</small>
+                </>}
+                {i === 2 && <>
+                  <p>{canRead && !ambiguous ? 'Нажмите «Обновить покупки» и оставьте страницу открытой. После сверки проверьте в каталоге раздел «Разобрать».' : stationHint}</p>
+                  <div className="ts-actions">{sync}{(!canRead || ambiguous) && <button type="button" className="ts-guide-link" onClick={() => setPreview(account ? 1 : 0)}>Как подключить?</button>}</div>
+                </>}
+                {i === 3 && <>
+                  <p>{purchases.length ? 'В разделе «В покупках» нажмите карандаш рядом с приложением. Укажите название для сотрудников и включите «В заказах и на витрине». Сайт настраивается отдельно.' : 'После загрузки покупок выберите нужные приложения. В карточке можно указать знакомое название для сотрудников.'}</p>
+                  <div className="ts-actions">
+                    {ready && <button type="button" className="ts-main" onClick={() => account && onView('new', account.id)} data-start-order>Новый заказ <AdminIcon name="arrowRight" /></button>}
+                    <button type="button" className={ready ? 'ts-alt' : 'ts-main'} onClick={() => onView('catalog', purchases.length ? account?.id : undefined)} data-view-purchases>{purchases.length ? 'Открыть покупки' : 'Открыть каталог'}</button>
+                  </div>
+                </>}
+                {step !== Math.min(current, 3) && i > current && <button type="button" className="ts-guide-link" onClick={() => setPreview(null)}>Вернуться к шагу {current + 1}</button>}
+              </div>}
+            </li>
+          ))}
+        </ol>
         {result && <p role="status" data-sync-result>{result}</p>}
-        <small>Все покупки доступны в «Каталог → В покупках». Новые скрытые приложения можно подписать в «Разобрать». Повторную загрузку проверяйте в App Store.</small>
       </div>
-      {addOpen && <AddAccountModal api={api} onClose={() => setAddOpen(false)} onAdded={async a => { setAddOpen(false); await reload(); setResult(''); setAccountId(a.id) }} />}
-    </section>
-  )
-}
-
-function Memo({ open }: { open: boolean }) {
-  return (
-    <details className="group rounded-2xl border border-white/10 bg-white/[0.03]" open={open} data-memo>
-      <summary className="flex cursor-pointer list-none items-center gap-2 px-5 py-3 text-sm font-semibold text-white">
-        <AdminIcon name="alert" className="h-4 w-4 text-yellow-300" />Как это работает и что важно знать
-        <span className="ml-auto text-xs font-normal text-slate-500 group-open:hidden">показать</span>
-      </summary>
-      <div className="grid gap-4 border-t border-white/10 px-5 py-4 text-sm text-slate-300 md:grid-cols-2">
-        <ul className="list-disc space-y-2 pl-5">
-          <li>История показывает прежние покупки. Возможность повторной загрузки проверяйте в App Store на устройстве.</li>
-          <li>На телефоне покупателя этот Apple ID вводится только в «Контент и покупки». Из iCloud покупатель не выходит: фото, контакты и пароли остаются на месте.</li>
-          <li>Приложения скачиваются в App Store: значок профиля → «Приложения и история покупок» → «Мои приложения» → «Не на этом iPhone».</li>
-          <li>Пароль Apple ID салона вводит сотрудник. На сайте он не хранится и странице заказа неизвестен.</li>
-        </ul>
-        <ul className="list-disc space-y-2 pl-5">
-          <li>Для обновления может потребоваться аккаунт, на который приложение было получено.</li>
-          <li>С одним Apple ID для покупок можно связать до 10 устройств. Телефоны покупателей попадают в этот список — удаляйте их: на Mac в приложении «Музыка» → «Учётная запись» → «Настройки учётной записи» → «Управление устройствами». <a href="https://support.apple.com/ru-ru/118412" target="_blank" rel="noreferrer" className="text-yellow-300 underline decoration-dotted">Статья Apple</a></li>
-          <li>По правилам Apple устройство меняет привязку к аккаунту раз в 90 дней. Возможно, после установки покупатель какое-то время не сможет заново скачивать свои старые покупки. Проверьте это на своём телефоне до первого покупателя.</li>
-          <li>Apple разрешает аккаунт только для личного использования. Массовая установка — на ваш риск: аккаунт могут ограничить. Не держите на нём покупки, подписки и iCloud.</li>
-        </ul>
-      </div>
-    </details>
+      <aside className="ts-guide-side">
+        <section className="ts-guide-panel" data-import-box>
+          <h3>Подключения</h3>
+          <div className="ts-line ts-connection">
+            <span className="ts-symbol"><AdminIcon name="users" /></span>
+            <div><strong>{account?.label || 'Apple ID'}</strong><small>{account?.apple_id || 'Почта не добавлена'}</small></div>
+            {account ? <button type="button" onClick={() => setManaging(!managing)} className="ts-guide-link" aria-expanded={managing} data-manage-accounts>{managing ? 'Свернуть' : accounts.length > 1 ? 'Выбрать · ' + accounts.length : 'Управлять'}</button>
+              : <button type="button" className="ts-guide-link" onClick={() => setAddOpen(true)}>Добавить</button>}
+          </div>
+          {managing && account && <div className="ts-manage-accounts">
+            {accounts.map(a => <div key={a.id} data-account={a.id}>
+              <button type="button" className="ts-account-choice" aria-pressed={account.id === a.id} disabled={busy || editing} onClick={() => selectAccount(a.id)}>
+                {a.label} {a.is_active ? '' : '· выключен'} {a.id === account.id && '✓'}<small>{a.apple_id}</small>
+              </button>
+              <div className="ts-actions">
+                <button type="button" disabled={busy || editing} onClick={() => toggle(a)}>{a.is_active ? 'Выключить' : 'Включить'}</button>
+                <button type="button" disabled={busy || editing} onClick={() => remove(a)} aria-label={'Удалить ' + a.label} className="text-rose-300">Удалить</button>
+              </div>
+            </div>)}
+            <button type="button" className="ts-guide-link" disabled={busy || editing} onClick={() => setAddOpen(true)}>+ Добавить Apple ID</button>
+          </div>}
+          <div className="ts-line ts-connection">
+            <span className="ts-symbol"><AdminIcon name="dock" /></span>
+            <div><strong>{station?.name || 'Помощник на Mac'}</strong>
+              <small role="status" data-station-status data-online={online && signedIn && !!match(station)}>{online ? 'На связи' : stateText}{online && (' · ' + (!signedIn ? waiting ? 'Нужен код на Mac' : 'Нет входа' : station.state.apple?.email || 'Вход выполнен'))}</small></div>
+            {stations.length > 1 && <button type="button" className="ts-guide-link" disabled={busy} onClick={() => setChoosing(!choosing)} aria-expanded={choosing}>Сменить</button>}
+          </div>
+          {choosing && stations.length > 1 && <select className={INPUT} disabled={busy} aria-label="Выбрать Mac" value={station?.id || ''} onChange={e => { setStationId(e.target.value); setResult(''); setChoosing(false); setPreview(null) }}>
+            {stations.map(s => <option key={s.id} value={s.id}>{s.name} · {s.online ? 'на связи' : 'нет связи'}</option>)}
+          </select>}
+          <div className="ts-line ts-connection">
+            <span className="ts-symbol"><AdminIcon name="layers" /></span>
+            <div><strong>Покупки · {purchases.length}</strong><small>{latest ? 'Сверено ' + timeAgo(latest) : 'История ещё не загружена'}</small></div>
+            {account && <button type="button" className="ts-guide-link" disabled={busy} onClick={() => {
+              const target = !account.is_active ? 0 : canRead && !ambiguous ? 2 : 1
+              setPreview(target === current ? null : target)
+              document.querySelector<HTMLElement>('[data-setup-step="' + (target + 1) + '"]')?.focus()
+            }}>{latest ? 'Обновить' : 'Настроить'}</button>}
+          </div>
+          <p className="ts-catalog-note">Карточек в общем каталоге — {catalog.filter(a => !a.account_id).length}. Покупки выбранного Apple ID считаются отдельно.</p>
+        </section>
+        {children}
+      </aside>
+      {addOpen && <AddAccountModal api={api} onClose={() => setAddOpen(false)} onAdded={async a => { setAddOpen(false); await reload(); selectAccount(a.id) }} />}
+    </div>
   )
 }
 
@@ -712,12 +797,18 @@ function AddAccountModal({ api, onClose, onAdded }: { api: Api; onClose: () => v
     if (a) { toast('Аккаунт добавлен', 'success'); onAdded(a) }
   }
   return (
-    <Modal title="Apple ID салона" onClose={onClose}>
+    <Modal title="Добавить Apple ID в TakeSmart" onClose={onClose}>
       <form onSubmit={submit} className="space-y-3" data-account-form>
-        <p className="text-sm text-slate-400">Только почта аккаунта — чтобы сотрудники и страница заказа знали, какой Apple ID вводить. Пароль сюда не вносится.</p>
-        <input value={appleId} onChange={e => setAppleId(e.target.value)} type="email" required autoFocus autoComplete="off" placeholder="Apple ID (почта)" className={INPUT} data-account-email />
-        <input value={label} onChange={e => setLabel(e.target.value)} required minLength={2} maxLength={80} placeholder="Как называть у себя: Салон, Банки…" className={INPUT} data-account-label />
-        <input value={note} onChange={e => setNote(e.target.value)} maxLength={300} placeholder="Пометка: у кого доверенное устройство" className={INPUT} />
+        <p className="text-sm text-slate-400">Укажите существующий аккаунт с покупками. Клиент увидит его почту во время установки. Пароль и коды здесь не нужны.</p>
+        <label className="block text-sm text-slate-300">Почта Apple ID
+          <input value={appleId} onChange={e => setAppleId(e.target.value)} type="email" required maxLength={160} autoFocus autoComplete="off" placeholder="name@example.com" className={INPUT + ' mt-1'} data-account-email />
+        </label>
+        <label className="block text-sm text-slate-300">Название для сотрудников
+          <input value={label} onChange={e => setLabel(e.target.value)} required minLength={2} maxLength={80} placeholder="Например, Салон" className={INPUT + ' mt-1'} data-account-label />
+        </label>
+        <label className="block text-sm text-slate-300">Заметка для смены · по желанию
+          <input value={note} onChange={e => setNote(e.target.value)} maxLength={300} placeholder="Где лежит доверенный iPhone" className={INPUT + ' mt-1'} />
+        </label>
         <div className="flex justify-end gap-2">
           <button type="button" onClick={onClose} className={BTN_SECONDARY}>Отмена</button>
           <button type="submit" disabled={saving || !appleId.trim() || label.trim().length < 2} className={BTN_PRIMARY} data-account-save>{saving ? 'Сохраняем…' : 'Добавить'}</button>
@@ -849,19 +940,18 @@ function AppEditor({ api, app, categories, onClose, onSaved, onDelete }: {
 }
 
 const SETTINGS_SECTIONS = [
-  ['set-accounts', 'Apple ID салона', 'layers'],
   ['set-staff', 'Доступ менеджера', 'zap'],
-  ['set-page', 'Страница /apps', 'external'],
+  ['set-page', 'Витрина для клиентов', 'external'],
   ['set-prices', 'Цены', 'ruble'],
-  ['set-install', 'Установка', 'clock'],
+  ['set-install', 'Время и помощь', 'clock'],
   ['set-contacts', 'Контакты и оплата', 'users'],
-  ['set-memo', 'Как это работает', 'alert'],
+  ['set-memo', 'Частые вопросы', 'chat'],
 ] as const
 
 function SettingsBlock({ id, title, hint, children }: { id: string; title: string; hint?: string; children: React.ReactNode }) {
   return (
     <section id={id} className="scroll-mt-6" data-settings-block={id}>
-      <h3 className="text-base font-semibold text-white">{title}</h3>
+      <h3 className="sr-only">{title}</h3>
       {hint && <p className="mt-0.5 max-w-3xl text-sm text-slate-400">{hint}</p>}
       <div className="mt-3">{children}</div>
     </section>
@@ -870,9 +960,11 @@ function SettingsBlock({ id, title, hint, children }: { id: string; title: strin
 
 const escapeHtml = (v: string) => v.replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch] as string))
 
-export function SettingsTab({ api, accounts, catalog, config, reload }: {
+export function SettingsTab({ api, accounts, catalog, config, reload, onView, initialAccount }: {
+  onView: OpenView; initialAccount?: string
   api: Api; accounts: InstallAccount[]; catalog: CatalogApp[]; config: InstallsConfig; reload: () => Promise<void>
 }) {
+  const [panel, setPanel] = useState<typeof SETTINGS_SECTIONS[number][0] | null>(null)
   const [draft, setDraft] = useState<InstallsConfig | null>(null)
   const [saving, setSaving] = useState(false)
   const qrBox = useRef<HTMLDivElement>(null)
@@ -888,7 +980,7 @@ export function SettingsTab({ api, accounts, catalog, config, reload }: {
     setSaving(true)
     const ok = await call<InstallsConfig>(api, '/settings', { method: 'PUT', body: form })
     setSaving(false)
-    if (ok) { await reload(); setDraft(null); toast('Настройки сохранены', 'success') }
+    if (ok) { await reload(); setDraft(null); setPanel(null); toast('Настройки сохранены', 'success') }
   }
   const printQr = () => {
     const svg = qrBox.current?.innerHTML || ''
@@ -900,7 +992,7 @@ export function SettingsTab({ api, accounts, catalog, config, reload }: {
       h1{font-size:30px;margin:0 0 8px}p{font-size:18px;margin:6px 0;color:#333}.qr svg{width:360px;height:360px;margin:28px auto}
       .url{font-size:14px;color:#777}</style></head><body>
       <h1>${title}</h1><p>Банки и сервисы, которых нет в App Store</p>
-      <div class="qr">${svg}</div><p>Наведите камеру iPhone — откроется каталог</p><p class="url">${escapeHtml(appsUrl)}</p>
+      <div class="qr">${svg}</div><p>Наведите камеру iPhone, чтобы открыть страницу услуги</p><p class="url">${escapeHtml(appsUrl)}</p>
       <script>window.onload=function(){window.print()}</script></body></html>`)
     w.document.close()
   }
@@ -908,26 +1000,33 @@ export function SettingsTab({ api, accounts, catalog, config, reload }: {
   const field = 'block text-sm text-slate-300'
   const one = form.price, three = form.bulk_min <= 3 ? 3 * form.bulk_price : 3 * form.price
 
+  const closePanel = () => {
+    if (saving || (dirty && !window.confirm('Закрыть без сохранения изменений?'))) return
+    setDraft(null)
+    setPanel(null)
+  }
   return (
-    <div className="grid gap-8 lg:grid-cols-[200px_1fr]" data-installs-settings>
-      <nav className="hidden lg:block" aria-label="Разделы настроек">
-        <ul className="sticky top-4 space-y-0.5">
-          {SETTINGS_SECTIONS.map(([id, label, icon]) => (
-            <li key={id}><a href={`#${id}`} className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-sm text-slate-400 transition hover:bg-white/[0.05] hover:text-white"><AdminIcon name={icon} className="h-4 w-4 shrink-0" />{label}</a></li>
-          ))}
-        </ul>
-      </nav>
-
-      <div className="min-w-0 space-y-10 pb-24">
-        <SettingsBlock id="set-accounts" title="Apple ID и история покупок">
-          <AccountsSection api={api} accounts={accounts} catalog={catalog} reload={reload} />
-        </SettingsBlock>
-
-        <SettingsBlock id="set-staff" title="Доступ менеджера" hint="Пароль, по которому менеджер ставит приложения прямо со страницы /apps. У покупателей его нет.">
+    <div data-installs-settings>
+      <AccountsSection api={api} accounts={accounts} catalog={catalog} reload={reload} onView={onView} initialAccount={initialAccount}>
+        <section className="ts-guide-panel ts-options">
+          <h3>Другие настройки</h3>
+          {SETTINGS_SECTIONS.map(([id, label, icon]) =>
+            <button type="button" key={id} onClick={() => setPanel(id)} data-setting-open={id}>
+              <AdminIcon name={icon} />{label}
+              <small>{id === 'set-page' ? (config.storefront_enabled ? 'Открыта' : 'Закрыта') :
+                id === 'set-staff' ? (config.staff_code_set ? 'Пароль задан' : 'По желанию') :
+                id === 'set-prices' ? rub(config.price) : id === 'set-install' ? config.window_minutes + ' мин' : ''}</small>
+              <AdminIcon name="chevronRight" />
+            </button>)}
+        </section>
+      </AccountsSection>
+      {panel && <Modal title={SETTINGS_SECTIONS.find(([id]) => id === panel)?.[1] || 'Настройки'} onClose={closePanel} wide={panel === 'set-page'}>
+        <div className="ts-config">
+        {panel === 'set-staff' && <SettingsBlock id="set-staff" title="Доступ менеджера" hint="Пароль, по которому менеджер ставит приложения прямо со страницы /apps. У покупателей его нет.">
           <StaffCodeCard api={api} config={config} onSaved={reload} />
-        </SettingsBlock>
+        </SettingsBlock>}
 
-        <SettingsBlock id="set-page" title="Страница /apps" hint="Что видят покупатели на сайте.">
+        {panel === 'set-page' && <SettingsBlock id="set-page" title="Страница /apps" hint="Что видят покупатели на сайте.">
           <div className="grid gap-4 xl:grid-cols-[1fr_260px]">
             <div className={`${CARD} space-y-4`}>
               <Toggle checked={form.storefront_enabled} onChange={v => set('storefront_enabled', v)} testId="cfg-storefront"
@@ -959,29 +1058,29 @@ export function SettingsTab({ api, accounts, catalog, config, reload }: {
               </div>
             </div>
           </div>
-        </SettingsBlock>
+        </SettingsBlock>}
 
-        <SettingsBlock id="set-prices" title="Цены" hint="Цена за одно приложение и скидка, когда ставят сразу несколько.">
+        {panel === 'set-prices' && <SettingsBlock id="set-prices" title="Цены" hint="Цена за одно приложение и скидка, когда ставят сразу несколько.">
           <div className={`${CARD} space-y-3`}>
             <div className="grid gap-3 sm:grid-cols-3">
               <label className={field}>За приложение, ₽<input value={form.price} onChange={num('price')} inputMode="numeric" className={`${INPUT} mt-1`} data-cfg="price" /></label>
-              <label className={field}>От нескольких — за каждое, ₽<input value={form.bulk_price} onChange={num('bulk_price')} inputMode="numeric" className={`${INPUT} mt-1`} data-cfg="bulk_price" /></label>
-              <label className={field}>«Несколько» — это от, шт.<input value={form.bulk_min} onChange={num('bulk_min')} inputMode="numeric" className={`${INPUT} mt-1`} data-cfg="bulk_min" /></label>
+              <label className={field}>Цена со скидкой, ₽<input value={form.bulk_price} onChange={num('bulk_price')} inputMode="numeric" className={`${INPUT} mt-1`} data-cfg="bulk_price" /></label>
+              <label className={field}>Скидка от, шт.<input value={form.bulk_min} onChange={num('bulk_min')} inputMode="numeric" className={`${INPUT} mt-1`} data-cfg="bulk_min" /></label>
             </div>
             <p className="text-sm text-slate-400" data-price-preview>Пример: 1 приложение — {rub(one)}, 3 приложения — {rub(three)}.</p>
           </div>
-        </SettingsBlock>
+        </SettingsBlock>}
 
-        <SettingsBlock id="set-install" title="Установка" hint="Правила для страницы заказа, по которой покупатель ставит приложения.">
+        {panel === 'set-install' && <SettingsBlock id="set-install" title="Установка" hint="Правила для страницы заказа, по которой покупатель ставит приложения.">
           <div className={`${CARD} grid gap-3 sm:grid-cols-2`}>
             <label className={field}>Время на установку, мин<input value={form.window_minutes} onChange={num('window_minutes')} inputMode="numeric" className={`${INPUT} mt-1`} data-cfg="window_minutes" />
               <span className="mt-1 block text-xs text-slate-500">Столько у покупателя после «Начать установку». Потом заказ закрывается, продлить можно из карточки.</span></label>
             <label className={field}>Запросов помощи на заказ<input value={form.code_limit} onChange={num('code_limit')} inputMode="numeric" className={`${INPUT} mt-1`} data-cfg="code_limit" />
-              <span className="mt-1 block text-xs text-slate-500">Сколько раз покупатель может нажать «Позвать сотрудника». Счётчик сбрасывается в карточке заказа.</span></label>
+              <span className="mt-1 block text-xs text-slate-500">Лимит нажатий «Позвать сотрудника». Сбросить его можно в заказе.</span></label>
           </div>
-        </SettingsBlock>
+        </SettingsBlock>}
 
-        <SettingsBlock id="set-contacts" title="Контакты и оплата" hint="Показываются покупателю на /apps и на странице заказа.">
+        {panel === 'set-contacts' && <SettingsBlock id="set-contacts" title="Контакты и оплата" hint="Показываются покупателю на /apps и на странице заказа.">
           <div className={`${CARD} space-y-3`}>
             <div className="grid gap-3 sm:grid-cols-2">
               <label className={field}>Телефон<input value={form.support_phone} onChange={e => set('support_phone', e.target.value)} maxLength={40} placeholder="+7 …" className={`${INPUT} mt-1`} data-cfg="support_phone" /></label>
@@ -991,22 +1090,34 @@ export function SettingsTab({ api, accounts, catalog, config, reload }: {
               <textarea value={form.payment_text} onChange={e => set('payment_text', e.target.value)} maxLength={600} rows={2} placeholder="Например: переводом по номеру +7 … (СБП), в комментарии укажите номер заказа" className={`${INPUT} mt-1`} data-cfg="payment_text" />
             </label>
           </div>
-        </SettingsBlock>
+        </SettingsBlock>}
 
-        <SettingsBlock id="set-memo" title="Как это работает">
-          <Memo open={false} />
-        </SettingsBlock>
-      </div>
-
-      {dirty && (
-        <div className="fixed inset-x-0 bottom-0 z-40 border-t border-white/10 bg-slate-950/95 px-4 py-3 backdrop-blur lg:left-auto lg:right-6 lg:bottom-6 lg:w-auto lg:rounded-2xl lg:border" data-settings-bar>
-          <div className="mx-auto flex max-w-xl items-center gap-3">
-            <span className="text-sm text-yellow-200">Есть несохранённые изменения</span>
-            <button type="button" onClick={() => setDraft(null)} disabled={saving} className={`${BTN_ROW} ml-auto`} data-cfg-reset>Отменить</button>
-            <button type="button" onClick={save} disabled={saving} className={BTN_PRIMARY} data-cfg-save>{saving ? 'Сохраняем…' : 'Сохранить'}</button>
+        {panel === 'set-memo' && <SettingsBlock id="set-memo" title="Как это работает">
+          <div className="ts-help">
+            <details open><summary>Какой аккаунт выбрать?</summary>
+              <p>Откройте App Store на iPhone → профиль → «Приложения и история покупок» → «Мои приложения». Нужен аккаунт, где уже есть нужные приложения. Новая почта не переносит покупки. <a href="https://support.apple.com/ru-ru/102417" target="_blank" rel="noreferrer">Инструкция Apple ↗</a></p>
+            </details>
+            <details><summary>Что делать, если помощник не открывается?</summary>
+              <p>На Mac с установленным TakeSmart Station откройте в браузере http://127.0.0.1:8765. На другом устройстве этот адрес ведёт к нему самому. Проверьте, запущен ли помощник, и выберите нужный Mac в «Подключениях». Если на Mac уже установлен ~/takesmart_station.py, его можно запустить из Терминала командой <code>python3 ~/takesmart_station.py</code>.</p>
+            </details>
+            <details><summary>Зачем нужен пароль менеджера?</summary>
+              <p>Только для кнопки «Я сотрудник TakeSmart» на странице /apps. Для работы в админке этот пароль не нужен. Используйте отдельный пароль, отличный от Apple ID.</p>
+            </details>
+            <details><summary>Куда приходит код Apple?</summary>
+              <p>На доверенное устройство или номер телефона владельца Apple ID. Подтверждайте только свой вход. В админке отображается статус входа на Mac, сами коды здесь не показываются.</p>
+            </details>
+            <details><summary>Как проверить установку?</summary>
+              <p>После сверки выйдите из Apple ID в помощнике, если закончили работу с ним. Откройте «Новый заказ», выберите приложение с отметкой «В покупках» и нажмите «На свой iPhone без оплаты». Проверьте точное название. Наличие в истории не гарантирует повторную загрузку.</p>
+              <p>При предложении изменить привязку устройства остановитесь. Смена аккаунта для покупок может занять до 90 дней. Не выходите из iCloud клиента и не передавайте пароль или коды.</p>
+            </details>
           </div>
+        </SettingsBlock>}
         </div>
-      )}
+        {dirty && <div className="mt-4 flex flex-wrap justify-end gap-2 border-t border-white/10 pt-4">
+          <button type="button" onClick={() => setDraft(null)} disabled={saving} className={BTN_ROW} data-cfg-reset>Отменить</button>
+          <button type="button" onClick={save} disabled={saving} className={BTN_PRIMARY} data-cfg-save>{saving ? 'Сохраняем…' : 'Сохранить'}</button>
+        </div>}
+      </Modal>}
     </div>
   )
 }
