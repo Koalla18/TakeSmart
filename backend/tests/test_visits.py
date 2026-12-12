@@ -1,0 +1,138 @@
+"""Exercise the staff API without a running database or application workers."""
+from unittest.mock import AsyncMock
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
+
+from src.app import create_app
+from src.app.api.admin.endpoints import get_current_admin
+from src.app.database.models.trade_in_offer import TradeInOffer
+from src.app.database.models.visit import Visit
+from src.app.database.session import get_db
+
+BASE = "/api/v1/admin/visits"
+DATA = {"model": " iPhone 17 Pro ", "price": "89900.50", "phone": "0042"}
+
+
+@pytest.fixture
+def client():
+    app = create_app()
+    engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
+    Visit.__table__.create(engine)
+    TradeInOffer.__table__.create(engine)
+    with engine.begin() as conn:
+        # Only the projected catalogue columns are needed. The full products table uses JSONB.
+        conn.exec_driver_sql("CREATE TABLE products (id, name, price, discount_price, is_active)")
+        conn.exec_driver_sql("CREATE TABLE product_variants (product_id, name, price, discount_price, is_active)")
+        conn.exec_driver_sql("""INSERT INTO products VALUES
+            (1, 'iPhone 17 Pro', 95000, 94000, 1), (2, 'iPhone 17 Pro Max', 99000, NULL, 0),
+            (3, 'iPad Air', 40000, 39000, 1)""")
+        conn.exec_driver_sql("""INSERT INTO product_variants VALUES
+            (1, '256 GB', 90000, 89900, 1), (1, '512 GB', 99000, NULL, 1),
+            (1, '1 TB', 110000, NULL, 0)""")
+    with Session(engine) as session:
+        session.add(TradeInOffer(name="iPhone 12", device_type="phone", device_label="Телефон",
+                                 min_price=5000, max_price=10000))
+        session.commit()
+
+    async def database():
+        with Session(engine, expire_on_commit=False) as db:
+            for name in ("execute", "scalars", "scalar", "commit"):
+                setattr(db, name, AsyncMock(wraps=getattr(db, name)))
+            yield db
+
+    app.dependency_overrides[get_db] = database
+    app.dependency_overrides[get_current_admin] = lambda: object()
+    try:
+        yield TestClient(app, base_url="http://localhost")
+    finally:
+        engine.dispose()
+
+
+def test_only_static_files_are_public():
+    public = TestClient(create_app())
+    for path, mime in [("", "text/html"), ("/script", "text/javascript"), ("/style", "text/css")]:
+        response = public.get(BASE + path)
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith(mime)
+    url = BASE + "/entries/" + str(uuid4())
+    for response in (
+        public.get(BASE + "/suggest?q=iphone"),
+        public.post(BASE + "/search", json={}),
+        public.post(BASE + "/entries", json=DATA),
+        public.put(url, json=dict(DATA, version=1)),
+        public.patch(url + "/status", json={"completed": True, "version": 1}),
+    ):
+        assert response.status_code == 401
+
+
+def test_suggestions(client):
+    def suggest(q, trade=False):
+        response = client.get(BASE + "/suggest", params={"q": q, "trade_in": trade})
+        assert response.status_code == 200
+        return response.json()
+
+    assert suggest("айфон 17 про") == [
+        {"name": "iPhone 17 Pro — 256 GB", "price": "89900.00"},
+        {"name": "iPhone 17 Pro — 512 GB", "price": "99000.00"},
+    ]
+    assert suggest("айпад эйр") == [{"name": "iPad Air", "price": "39000.00"}]
+    assert suggest("айфон 12", True) == [{"name": "iPhone 12", "price": None}]
+    assert suggest("%") == []
+
+
+def test_visit_lifecycle(client):
+    def search(query="", **options):
+        page = client.post(BASE + "/search", json=dict(query=query, **options))
+        assert page.status_code == 200
+        assert "no-store" in page.headers["cache-control"]
+        return page.json()
+
+    response = client.post(BASE + "/entries", json=DATA)
+    assert response.status_code == 201
+    row = response.json()
+    assert row["phone"] == "0042" and row["model"] == "iPhone 17 Pro"
+    url = BASE + "/entries/" + row["id"]
+    changes = dict(DATA, version=1, price="89000.00", visitor="Max", trade_in_model="iPhone 12",
+                   phone="+7 (900) 123-00-42", visit_date="2026-12-13", visit_time="14:30")
+    updated = client.put(url, json=changes).json()
+    assert updated["phone"] == "79001230042" and updated["version"] == 2
+    assert updated["price"] == "89000.00"
+    assert search("9001")["active"] == 0
+    for query in ("0042", "8 900 123-00-42", "Max", "iphone 12"):
+        assert search(query)["items"] == [updated]
+
+    status = {"completed": True, "version": 2}
+    done = client.patch(url + "/status", json=status).json()
+    assert done["completed_at"] and done["version"] == 3
+    assert client.patch(url + "/status", json=status).status_code == 409
+    assert client.put(url, json=changes).status_code == 409
+    assert search() == {"active": 0, "completed": 1, "items": []}
+    assert search(completed=True)["items"][0]["id"] == row["id"]
+    restored = client.patch(url + "/status", json={"version": 3, "completed": False}).json()
+    assert restored["completed_at"] is None and restored["version"] == 4
+    assert search()["items"][0]["trade_in_model"] == "iPhone 12"
+    assert client.put(BASE + "/entries/" + str(uuid4()), json=changes).status_code == 404
+
+
+def test_schedule_and_pages(client):
+    for extra in ({}, {"visit_date": "2026-12-13"}, {"visit_date": "2026-12-13", "visit_time": "12:10"}):
+        assert client.post(BASE + "/entries", json=dict(DATA, **extra)).status_code == 201
+    first = client.post(BASE + "/search", json={"limit": 2}).json()
+    assert first["active"] == 3
+    assert [item["visit_time"] for item in first["items"]] == ["12:10:00", None]
+    last = client.post(BASE + "/search", json={"offset": 2}).json()
+    assert len(last["items"]) == 1 and last["items"][0]["visit_date"] is None
+
+
+@pytest.mark.parametrize("invalid", [
+    {"phone": "12345"}, {"price": 0}, {"model": " "}, {"trade_in_model": "  "},
+    {"visit_time": "12:30"}, {"visit_date": "2026-12-13", "visit_time": "14:30:00+03:00"},
+    {"completed_at": "2026-12-13T12:00:00Z"},
+])
+def test_invalid_visit(client, invalid):
+    assert client.post(BASE + "/entries", json=dict(DATA, **invalid)).status_code == 422

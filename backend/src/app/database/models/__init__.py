@@ -7,6 +7,7 @@ from src.app.database.models.weekly_slide import WeeklySlide
 from src.app.database.models.hero_banner import HeroBanner
 from src.app.database.models.order import Order, OrderItem, OrderComment
 from src.app.database.models.admin import Admin
+from src.app.database.models.visit import Visit
 from src.app.database.models.push_subscription import PushSubscription
 from src.app.database.models.brand import Brand
 from src.app.database.models.trade_in_offer import TradeInOffer
@@ -17,6 +18,7 @@ from src.app.database.models.install_order import InstallAccount, InstallApp, In
 from src.app.database.models.avito_bot import AvitoBotEvent, AvitoBotExample, AvitoBroadcast, AvitoBroadcastRecipient, AvitoBotLlmUsage, AvitoBotRule, AvitoChat, AvitoItemLink, AvitoMessage
 
 __all__ = [
+    "Visit",
     "Category", "Product", "ProductSpec",
     "ProductImage", "ProductVariant", "ProductGroup",
     "WeeklySlide", "HeroBanner", "Order", "OrderItem", "OrderComment", "Admin", "PushSubscription",

@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b0d11">
+  <title>Заявки · TakeSmart</title>
+  <link rel="stylesheet" href="/api/v1/admin/visits/style">
+  <script src="/api/v1/admin/visits/script" defer></script>
+</head>
+<body>
+  <header>
+    <div class="wrap bar">
+      <div class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M18 3 6 18h9l-1 11 12-15h-9z"/></svg>TakeSmart</div>
+      <nav id="nav" hidden>
+        <a href="/app">Заказы</a>
+        <a href="/admin">Админка</a>
+        <button id="logout">Выйти</button>
+      </nav>
+    </div>
+  </header>
+  <form id="login" class="panel" hidden method="post" action="/api/v1/admin/token">
+    <h1>Заявки</h1>
+    <p>Вход для сотрудников TakeSmart</p>
+    <label>Логин<input name="username" autocomplete="username" required></label>
+    <label>Пароль<input name="password" type="password" autocomplete="current-password" required></label>
+    <div class="error" role="alert"></div>
+    <button class="primary">Войти</button>
+  </form>
+  <main id="board" class="wrap" hidden>
+    <section>
+      <div class="bar heading">
+        <h1>Заявки</h1>
+        <button id="reload" aria-label="Обновить список" title="Обновить список">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11a9 9 0 1 0-2 7M21 4v7h-7"/></svg>
+        </button>
+        <button id="new" class="primary">＋ Новая</button>
+      </div>
+      <div class="tabs">
+        <button id="active" aria-pressed="true">Активные <span></span></button>
+        <button id="completed" aria-pressed="false">Завершённые <span></span></button>
+      </div>
+      <div class="search">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+        <input type="search" id="query" aria-label="Поиск по заявкам" placeholder="Модель, имя, телефон или заметка" maxlength="120" autocomplete="off">
+      </div>
+      <div class="error" id="listError" role="alert"></div>
+      <div id="list" aria-live="polite"></div>
+      <div id="pages" class="bar" hidden>
+        <button id="prev">← Назад</button><span></span><button id="next">Далее →</button>
+      </div>
+    </section>
+    <aside id="side">
+      <form class="panel" id="editor" autocomplete="off" method="post">
+        <div class="bar">
+          <h2 id="title">Новая заявка</h2>
+          <button id="cancel" type="button">Закрыть</button>
+        </div>
+        <div class="fields">
+          <div class="combo wide">
+            <label for="model">Модель</label>
+            <input id="model" placeholder="Например, iPhone 17 Pro" maxlength="600" required>
+            <div class="options" id="models" hidden></div>
+          </div>
+          <label>Цена, ₽<input inputmode="decimal" placeholder="0" id="price" required maxlength="18"></label>
+          <label class="switch">Трейд-ин<input type="checkbox" id="exchange" role="switch"></label>
+          <div class="combo wide" id="tradeField" hidden>
+            <label for="trade">Что сдаёт клиент</label>
+            <input id="trade" placeholder="Модель и память" maxlength="600">
+            <div class="options" id="trades" hidden></div>
+          </div>
+        </div>
+        <div class="fields">
+          <label class="wide">Кто приедет<input id="visitor" maxlength="120" placeholder="Имя или ник, если известны"></label>
+          <label class="wide">Телефон или последние 4 цифры<input type="tel" id="phone" required maxlength="28" placeholder="+7 900 000-00-00 или 0042"></label>
+          <div class="wide">
+            <div class="bar">
+              <label for="day">Когда приедет</label>
+              <small>По Москве</small>
+            </div>
+            <div class="dates">
+              <button type="button" id="today">Сегодня</button>
+              <button type="button" id="tomorrow">Завтра</button>
+              <button type="button" id="unknown">Уточним</button>
+            </div>
+          </div>
+          <input id="day" type="date" aria-label="Дата визита">
+          <input id="time" type="time" aria-label="Время визита">
+          <label class="wide">Заметка<textarea id="note" rows="2" maxlength="2000" placeholder="Цвет, комплектация, условия обмена…"></textarea></label>
+        </div>
+        <div class="error" role="alert"></div>
+        <button class="primary" id="save">Создать заявку</button>
+      </form>
+    </aside>
+  </main>
+  <dialog aria-labelledby="title" id="modal"></dialog>
+  <div id="toast" role="status" hidden></div>
+</body>
+</html>
