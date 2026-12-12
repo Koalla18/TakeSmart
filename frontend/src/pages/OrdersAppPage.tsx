@@ -1002,7 +1002,7 @@ function AppTabBar({ tab, onTab, pricesBadge, phoneConnected }: { tab: AppTab; o
   ]
   return (
     <nav aria-label="Разделы приложения" className="fixed inset-x-0 bottom-0 z-40 border-t border-white/10 bg-slate-950/90 backdrop-blur-xl" style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}>
-      <div className="mx-auto grid max-w-xl grid-cols-3">
+      <div className="mx-auto grid max-w-xl grid-cols-4">
         {tabs.map((t) => {
           const active = tab === t.key
           return (
@@ -1021,6 +1021,11 @@ function AppTabBar({ tab, onTab, pricesBadge, phoneConnected }: { tab: AppTab; o
             </button>
           )
         })}
+        <a href="/api/v1/admin/visits" target="_blank" rel="noopener"
+          className="flex flex-col items-center gap-0.5 py-2 text-[11px] font-medium text-slate-400 hover:text-slate-200 focus-visible:ring-2 focus-visible:ring-yellow-400/70">
+          <span aria-hidden="true" className="text-xl leading-none">📅</span>
+          Заявки
+        </a>
       </div>
     </nav>
   )

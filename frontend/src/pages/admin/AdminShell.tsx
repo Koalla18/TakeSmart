@@ -201,7 +201,10 @@ function PageHero({ title, eyebrow, description, live, actions }: Pick<AdminShel
           </div>
         )}
       </div>
-      {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
+      <div className="flex flex-wrap items-center gap-2">
+        <a className={BTN_SECONDARY} href="/api/v1/admin/visits" target="_blank" rel="noopener">Заявки</a>
+        {actions}
+      </div>
     </div>
   )
 }
