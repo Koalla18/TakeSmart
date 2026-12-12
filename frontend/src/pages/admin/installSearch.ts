@@ -2,24 +2,36 @@ import { findCatalogEntry } from '../../lib/appCatalog'
 import type { CatalogApp } from '../../lib/installs'
 
 export function normalizeAppQuery(value: string) {
-  return value.toLowerCase().replaceAll('ё', 'е').replace(/[^\p{L}\p{N}]/gu, '')
+  return (value.match(/apps\.apple\.com\/[^?#]*\/id(\d+)/i)?.[1] || value).toLowerCase().replaceAll('ё', 'е').replace(/[^\p{L}\p{N}]/gu, '')
 }
 
 const aliases: Record<string, string> = {
-  tbank: 'тинькофф тинькоф tinkoff тбанк tbank', sber: 'сбер сбербанк sber', alfa: 'альфа alfa alpha',
+  tbank: 'тинькофф тинькоф тиньков tinkoff тбанк tbank', sber: 'сбер сбербанк sber', alfa: 'альфа альфабанк алфабанк alfa alfabank alpha alphabank',
   vtb: 'втб vtb', wb: 'вб вайлдберриз wildberries', ozon: 'озон ozon', avito: 'авито avito',
   vk: 'вк вконтакте vk', '2gis': 'дубльгис 2гис 2gis', gosuslugi: 'госуслуги gosuslugi',
+}
+
+// Search hints only. Do not replace the name printed in the purchase history.
+const bankByStoreId = new Map([[353127685, 'alfa'], [455652438, 'tbank'], [492224193, 'sber']])
+
+export function bankKeywords(id: number | null) {
+  return aliases[bankByStoreId.get(id || 0) || ''] || ''
 }
 
 export function matchesApp(app: CatalogApp, title: string, needle: string) {
   if (!needle) return true
   const entry = findCatalogEntry({ name: title, bundle_id: app.bundle_id })
-  return [title, app.staff_label, app.title, app.name, ...(app.search_aliases || "").split(/[,;\n]/), app.bundle_id, app.store_id?.toString(), entry?.name, entry?.key, aliases[entry?.key || '']]
+  const suggestion = !app.staff_label && historicalLead(app.name)
+  const leadKey = suggestion && findCatalogEntry({ name: suggestion.label, bundle_id: '' })?.key
+  return [bankKeywords(app.store_id), suggestion && suggestion.label, leadKey && aliases[leadKey], title, app.staff_label, app.title, app.name, ...(app.search_aliases || "").split(/[,;\n]/), app.bundle_id, app.store_id?.toString(), entry?.name, entry?.key, aliases[entry?.key || '']]
     .some(value => value && normalizeAppQuery(value).includes(needle))
 }
 
 // Historical release names are leads for staff review, never proof of identity.
 const leads = new Map([
+  ['room assist', { label: 'Банк ДОМ.РФ', source: 'Проверить у банка', url: 'https://domrfbank.ru/ios/' }],
+  ['деньги пришли', { label: 'Альфа-Банк', source: 'Клуб DNS', url: 'https://club.dns-shop.ru/digest/78173-v-app-store-vernulsya-alfa-bank-teper-nazyivaetsya-dengi-pr/' }],
+  ['anero: ваш онлайн помощник', { label: 'Авито', source: 'Leon Apple', url: 'https://leon-apple.ru/blog/tehnologies/prilozhenie-avito-snova-poyavilos-v-app-store-pod-novym-nazvaniem-anero/' }],
   ['toastmas', { label: 'Т-Банк', source: 'Т-Банк', url: 'https://t.me/s/tbank/10843' }],
   ['patrolkit', { label: 'Авито', source: 'AppleInsider', url: 'https://appleinsider.ru/tips-tricks/kak-skachat-novoe-prilozhenie-avito-na-iphone.html' }],
 ])
@@ -27,4 +39,8 @@ const leads = new Map([
 export const historicalLead = (name: string) => leads.get(name.trim().toLowerCase())
 export const staffName = (a: CatalogApp) => a.staff_label || a.title || a.name
 export const renamed = (a: CatalogApp) => staffName(a) !== a.name
-export const needsReview = (a: CatalogApp) => !a.staff_label && (Boolean(historicalLead(a.name)) || (a.source === 'import' && !a.is_active))
+export const needsReview = (a: CatalogApp) => !a.staff_label && (Boolean(historicalLead(a.name)) || (hasPurchaseRecord(a) && !a.is_active))
+
+// Imported rows can be used for a single admin order independently of storefront visibility.
+export const hasPurchaseRecord = (a: CatalogApp) =>
+  a.account_id !== null && ((a.source === 'import' && a.in_history === true) || (a.source === 'archive' && a.in_history !== false))

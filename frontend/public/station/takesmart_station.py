@@ -39,7 +39,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-VERSION = "0.3.9"
+VERSION = "0.3.10"
 CONFIG_DIR = Path.home() / "Library" / "Application Support" / "TakeSmart Station"
 CONFIG_PATH = CONFIG_DIR / "config.json"
 LOG_PATH = CONFIG_DIR / "station.log"
@@ -436,7 +436,7 @@ class StoreTools:
         """→ {status: ok|need_code|error, message}"""
         if self.simulate:
             if code is None and not password.startswith("nocode"):
-                return {"status": "need_code", "message": "Введите код, который Apple прислала на устройства покупателя"}
+                return {"status": "need_code", "message": "Введите код, который Apple прислала на доверенное устройство"}
             self._sim_logged_in, self._sim_email = True, email
             return {"status": "ok", "message": "Вход выполнен (эмуляция)"}
         args = ["auth", "login", "--email", email, "--password", password]
@@ -454,7 +454,7 @@ class StoreTools:
         if any(k in low for k in ("could not resolve", "no such host", "socket is not connected", "timeout", "timed out", "connection refused", "network")):
             return {"status": "error", "message": "Mac не достучался до Apple — проверьте интернет и VPN на Mac и повторите"}
         if any(k in low for k in ("2fa", "auth code", "two-factor", "verification code", "authcode")):
-            return {"status": "need_code", "message": "Введите код, который Apple прислала на устройства покупателя"}
+            return {"status": "need_code", "message": "Введите код, который Apple прислала на доверенное устройство"}
         if any(k in low for k in ("password", "credentials", "invalid", "incorrect", "unexpected status")):
             if code:
                 return {"status": "error", "message": "Apple не приняла пароль или код. Если код не приходил, ошибка была в почте или пароле — проверьте и войдите заново"}
@@ -472,7 +472,7 @@ class StoreTools:
             except OSError:
                 pass
 
-    def purchases(self) -> list[dict]:
+    def purchases(self, excluded: list[dict] | None = None) -> list[dict]:
         """Вся история покупок аккаунта: [{bundle_id, name, id, version, purchase_date, icon, genre}].
         ipatool отдаёт не больше 100 записей за вызов, а каждый вызов заново читает всю историю у Apple —
         поэтому страницы после первой читаем параллельно."""
@@ -490,33 +490,44 @@ class StoreTools:
             return rc, data, (apps if isinstance(apps, list) else []), out, err
 
         rc, data, first, out, err = fetch(1)
-        if rc != 0:
-            log(f"list-purchases (стр. 1): {error_text(data, out, err)}")
-            return []
+        if rc != 0 or data.get("success") is False or not isinstance(data.get("apps"), list):
+            raise RuntimeError("Страница 1 не загрузилась. Повторите сверку.")
         if first and not self._logged_purchases_shape:
             self._logged_purchases_shape = True
             log(f"list-purchases keys: {sorted(first[0].keys())}")
-        total = int(data.get("totalCount") or len(first))
+        if data.get("totalCount") is None and len(first) == page_size:
+            raise RuntimeError("Не удалось проверить число страниц.")
+        total = int(data.get("totalCount", len(first)))
+        if len(first) != min(total, page_size):
+            raise RuntimeError("Неполная первая страница. Повторите сверку.")
         batches = [first]
         pages = list(range(2, (total + page_size - 1) // page_size + 1)) if len(first) >= page_size else []
         if pages:
             from concurrent.futures import ThreadPoolExecutor
             with ThreadPoolExecutor(max_workers=4) as ex:
-                for prc, pdata, papps, pout, perr in ex.map(fetch, pages):
-                    if prc != 0:
-                        log(f"list-purchases (стр. {pdata.get('page', '?')}): {error_text(pdata, pout, perr)}")
-                        continue
+                for page, (prc, pdata, papps, _, _) in zip(pages, ex.map(fetch, pages)):
+                    expected = min(page_size, total - (page - 1) * page_size)
+                    if (prc != 0 or pdata.get("success") is False or len(papps) != expected
+                            or int(pdata.get("totalCount", total)) != total
+                            or int(pdata.get("page", page)) != page or papps in batches):
+                        raise RuntimeError(f"Не удалось проверить страницу {page}. Повторите сверку.")
                     batches.append(papps)
         result: list[dict] = []
         seen: set[str] = set()
         for apps in batches:
             for a in apps:
-                bundle = pick(a, "bundleID", "bundleId", "bundle_id") or ""
-                if not bundle or bundle in seen:
+                bundle = str(pick(a, "bundleID", "bundleId", "bundle_id") or "").strip()
+                raw = a.get("platforms") or []
+                platforms = {str(x).strip().lower() for x in (raw if isinstance(raw, list) else [raw])}
+                other = {"mac", "macos", "osx", "ipad", "ipados", "appletv", "tvos", "visionos", "watchos"}
+                reason = ("Нет Bundle ID" if not bundle else "Повторный Bundle ID" if bundle in seen else
+                          "Другая платформа" if platforms and platforms <= other else None)
+                if reason:
+                    if excluded is not None:
+                        excluded.append({"name": pick(a, "name", "trackName") or bundle or "Без названия",
+                                         "bundle_id": bundle, "id": pick(a, "id", "trackId"),
+                                         "reason": reason, "platforms": ", ".join(sorted(platforms))})
                     continue
-                platforms = [str(x).lower() for x in (a.get("platforms") or [])]
-                if platforms and not any(x in ("iphone", "unknown", "ios") for x in platforms):
-                    continue  # только Mac / Apple TV / Vision / iPad — на iPhone не встанет
                 seen.add(bundle)
                 result.append({"bundle_id": bundle, "name": pick(a, "name", "trackName") or bundle,
                                "id": pick(a, "id", "trackId"), "version": pick(a, "version"),
@@ -695,12 +706,14 @@ class Station:
             "version": VERSION, "backend_url": cfg.backend_url, "simulate": cfg.simulate,
             "connected": False, "station_name": None, "last_error": None,
             "device": None, "installed": {}, "apple": {"logged_in": False, "email": None, "name": None},
-            "purchases": None, "purchases_loading": False, "login": {"status": "idle", "message": None, "pending": False},
+            "excluded": [], "purchase_error": None, "purchases": None, "purchases_loading": False, "login": {"status": "idle", "message": None, "pending": False},
             "session": None, "history": [], "events": [], "auto_logout": cfg.auto_logout,
             "tools_missing": self.devices.missing + self.store.missing,
             "host_name": host_name(), "backend_configured": self.backend.configured, "station_id": None,
             "ui_port": cfg.ui_port, "purchases_version": 0, "notice": None, "owners": [],
         }
+        self._read_lock = threading.Lock()
+        self._account_epoch = 0
         self._server_purchases_version: int | None = None
         self.commands: "queue.Queue[dict]" = queue.Queue()
         self.watched = False
@@ -753,7 +766,7 @@ class Station:
     def self_update(self) -> None:
         """Скачивает свежий файл помощника с сайта админки, проверяет, что он компилируется,
         подменяет себя и перезапускается. Пока идёт установка — откладывает."""
-        if self.cfg.simulate or not self.cfg.backend_url or self.busy:
+        if self.cfg.simulate or not self.cfg.backend_url or self.busy or self.state.get('purchases_loading'):
             return
         url = f"{self.cfg.backend_url.rstrip('/')}/station/takesmart_station.py"
         code, out, _ = run(["curl", "-fsSL", "--max-time", "40", url], timeout=50)
@@ -804,8 +817,8 @@ class Station:
                             self.cancel_requested = True
                             self.event("iPhone отключён — установка прервана")
                 self.set(device=device)
-                if not self.busy:
-                    self.set(apple=self.store.info())
+                if not self.busy and not self.state.get("purchases_loading"):
+                    self.update_apple(self.store.info())
                 apple = self.state["apple"]
                 if apple.get("logged_in") and self.state.get("purchases") is None and not self.state.get("purchases_loading") and not self.busy:
                     self.set(purchases_loading=True)
@@ -822,6 +835,8 @@ class Station:
 
     def heartbeat_once(self, device: dict | None, apple: dict, purchases: list | None) -> None:
         snap = self.snapshot()
+        # Counts and rows must refer to the same refresh.
+        purchases, apple = snap.get("purchases"), snap["apple"]
         payload = {
             "version": VERSION, "busy": self.busy, "device": device, "host_name": snap.get("host_name"),
             "apple": {"logged_in": bool(apple.get("logged_in")), "email": apple.get("email"), "name": apple.get("name"),
@@ -830,6 +845,8 @@ class Station:
                                                   "simulate", "purchases_loading", "notice", "last_error")},
             "purchases_version": snap.get("purchases_version", 0),
         }
+        payload["console"]["excluded_count"] = len(snap.get("excluded") or [])
+        payload["console"]["purchase_error"] = snap.get("purchase_error")
         payload["console"]["history"] = (snap.get("history") or [])[:10]
         payload["console"]["events"] = (snap.get("events") or [])[-15:]
         if self._server_purchases_version != snap.get("purchases_version", 0):
@@ -925,7 +942,7 @@ class Station:
         self._pending_login = (email, password) if result["status"] == "need_code" else None
         self.set(login={"status": result["status"], "message": result["message"], "pending": result["status"] == "need_code"})
         if result["status"] == "ok":
-            self.set(apple=self.store.info())
+            self.update_apple(self.store.info(), reset=True)
             self.event("Вход в Apple ID выполнен")
             self.refresh_purchases()
 
@@ -933,27 +950,50 @@ class Station:
         self._pending_login = None
         self.set(login={"status": "idle", "message": None, "pending": False})
 
+    def update_apple(self, apple: dict, reset: bool = False) -> None:
+        with self.lock:
+            old = self.state.get("apple") or {}
+            if reset or any(old.get(k) != apple.get(k) for k in ("logged_in", "email")):
+                self._account_epoch += 1
+                self.state.update(purchases=None, excluded=[], purchase_error=None, purchases_loading=False)
+                self.state["purchases_version"] += 1
+            self.state["apple"] = apple
+
     def logout(self) -> None:
         self.store.revoke()
         self._pending_login = None
-        with self.lock:
-            self.state["purchases_version"] += 1
-        self.set(apple={"logged_in": False, "email": None, "name": None}, purchases=None,
-                 login={"status": "idle", "message": None, "pending": False})
+        self.update_apple({"logged_in": False, "email": None, "name": None}, reset=True)
+        self.set(login={"status": "idle", "message": None, "pending": False})
         self.event("Вышли из Apple ID, данные аккаунта удалены со станции")
 
     def refresh_purchases(self) -> None:
-        self.set(purchases_loading=True)
-        try:
-            purchases = self.store.purchases()
+        with self.lock:
+            epoch = self._account_epoch
+        with self._read_lock:
             with self.lock:
-                self.state["purchases"] = purchases
+                if epoch != self._account_epoch:
+                    return
+                if not self.state["apple"].get("logged_in"):
+                    self.state["purchases_loading"] = False
+                    return
+                self.state.update(purchases_loading=True, purchase_error=None)
+            excluded: list[dict] = []
+            error = None
+            try:
+                purchases = self.store.purchases(excluded)
+                if not purchases:
+                    raise RuntimeError("Нет покупок для iPhone. Проверьте аккаунт и скрытые покупки.")
+                if len(purchases) > 3000:
+                    raise RuntimeError("Более 3000 покупок. Импорт такого списка не поддерживается.")
+            except Exception as exc:
+                error = str(exc) if isinstance(exc, RuntimeError) else "Не удалось загрузить историю. Повторите сверку."
+                purchases = []  # An empty result cancels the import, never mark other apps missing.
+            with self.lock:
+                if epoch != self._account_epoch:
+                    return
+                self.state.update(purchases=purchases, excluded=excluded, purchase_error=error, purchases_loading=False)
                 self.state["purchases_version"] += 1
-            self.event(f"В истории покупок аккаунта {len(purchases)} приложений для iPhone")
-        except Exception as exc:  # noqa: BLE001
-            self.event(f"Не удалось прочитать покупки: {exc}")
-        finally:
-            self.set(purchases_loading=False)
+            self.event(error or f"Для iPhone {len(purchases)} · пропущено {len(excluded)}")
 
     # ── установка ────────────────────────────────────────────────────────
 
@@ -964,7 +1004,7 @@ class Station:
         if not device or not device.get("paired"):
             return False, "Подключите iPhone и подтвердите «Доверять» на телефоне"
         if not self.state["apple"].get("logged_in"):
-            return False, "Сначала войдите в Apple ID покупателя"
+            return False, "Сначала войдите в Apple ID"
         clean = []
         for it in items:
             bundle = (it.get("bundle_id") or "").strip()
@@ -1084,17 +1124,24 @@ button{padding:10px 16px;border:0;border-radius:12px;font-weight:700;font-size:1
 .apps li{display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-top:1px solid rgba(255,255,255,.07)}.apps{list-style:none;margin:8px 0 0;padding:0}
 .switch{display:flex;align-items:center;gap:8px;font-size:13px;color:#94a3b8;cursor:pointer}.switch input{width:16px;height:16px}
 .hist{font-size:13px;color:#cbd5e1}.hist div{padding:6px 0;border-top:1px solid rgba(255,255,255,.07)}
+.sync-intro{max-width:1136px;width:calc(100% - 44px);margin:18px auto 0;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;padding:16px 20px;background:#181d29;border:1px solid #ffffff1a;border-radius:18px}.sync-intro a{padding:11px 16px;border-radius:10px;text-decoration:none;color:#171409;background:#ffcf2f;font-weight:600}.sync-intro .muted{margin-top:6px;max-width:72ch}#report{overflow-wrap:anywhere;font-size:13px;color:#c6d0df;margin:6px 0 10px}#report summary{color:#ffd641;cursor:pointer}#report li{margin-top:6px}
+body{background:#0a0b10}.top{background:#111319}.top,.chips,.bar{flex-wrap:wrap}
+.wrap>div,.row .n{min-width:0}.card{background:#151820}.bar{background:#1c202b}.chip.on{background:#ffcf2f}
+details.card{margin-top:12px;padding-block:14px}details.card summary{color:#d5d9e2;cursor:pointer}details.card[open] summary{margin-bottom:12px}
+#report{line-height:1.65}#report ul{max-height:180px;overflow:auto}.row .n small{overflow-wrap:anywhere;white-space:normal}
+@media(max-width:600px){.wrap{padding:12px}.card{padding:14px}.sync-intro{width:calc(100% - 24px);margin-top:12px}.top{position:static;padding:12px}.sync-intro a{text-align:center;width:100%}}
 </style></head><body>
-<div class="top"><h1><span>TakeSmart</span> · Станция установки</h1><div class="muted" id="hdr"></div></div>
+<div class="top"><h1><span>TakeSmart</span> · Помощник на Mac</h1><div class="muted" id="hdr"></div></div>
+<div class="sync-intro"><div><b>Сверка покупок с TakeSmart</b><div class="muted">Войдите здесь один раз, затем нажмите «Обновить покупки» в админке. Заказы по QR оформляются без кабеля.</div></div><a href="https://takesmart.ru/admin?tab=installs&amp;view=settings" target="_blank" rel="noreferrer">К настройкам ↗</a></div>
 <div class="wrap">
   <div>
-    <div class="card"><div class="eyebrow">iPhone по кабелю</div><div id="device"></div></div>
-    <div class="card" style="margin-top:16px"><div class="eyebrow">Apple ID покупателя</div><div id="apple"></div></div>
-    <div class="card" style="margin-top:16px"><div class="eyebrow">Журнал</div><div class="events" id="events"></div></div>
+    <div class="card"><div class="eyebrow">Аккаунт для сверки</div><div id="apple"></div></div>
+    <details id="wired" class="card"><summary>Установка по кабелю</summary><div id="device"></div></details>
+    <details class="card"><summary>Журнал сверки</summary><div class="events" id="events"></div></details>
   </div>
   <div>
     <div class="card" id="main"></div>
-    <div class="card" style="margin-top:16px"><div class="eyebrow">Сегодня на этой станции</div><div class="hist" id="hist"></div></div>
+    <details class="card"><summary>Установки за сегодня</summary><div class="hist" id="hist"></div></details>
   </div>
 </div>
 <script>
@@ -1106,20 +1153,22 @@ const L={pending:'в очереди',downloading:'скачиваем',installing
 function render(){if(!st)return;
 $('#hdr').innerHTML=`<span class="dot ${st.connected?'on':(st.backend_configured?'off':'warn')}"></span>${st.connected?'Админка: связь есть · '+esc(st.station_name||''):(st.backend_configured?'Нет связи с админкой'+(st.last_error?': '+esc(st.last_error):''):'Не привязан к админке — откройте раздел «Приложения» в админке на этом Mac')} · v${st.version}${st.simulate?' · <b style="color:#fde68a">ЭМУЛЯЦИЯ</b>':''}`;
 const d=st.device,have=st.installed||{},n=Object.keys(have).length;
+if(d&&!$('#wired').dataset.connected)$('#wired').open=true;
+$('#wired').dataset.connected=d?'1':'';
 $('#device').innerHTML=d?(d.paired?`<div class="big">${esc(d.model)}</div><div class="muted">iOS ${esc(d.ios_version||'?')} · ${esc(d.name||'')}</div><div class="muted" style="margin-top:6px">На телефоне ${n} приложений</div>`:`<div class="big" style="color:#fde68a">Подтвердите доверие</div><div class="muted">На iPhone нажмите «Доверять» и введите код-пароль</div>`):`<div class="big" style="color:#94a3b8">Не подключён</div><div class="muted">Подключите iPhone кабелем и разблокируйте его</div>`;
 if(st.tools_missing&&st.tools_missing.length)$('#device').innerHTML+=`<div class="note err">Не найдены утилиты: ${st.tools_missing.join(', ')}. Установите: brew tap majd/repo && brew install ipatool libimobiledevice ideviceinstaller</div>`;
 const a=st.apple,l=st.login;let h='';
 if(a.logged_in){h=`<div class="big"><span class="dot on"></span>${esc(a.name||'Вход выполнен')}</div><div class="muted">${esc(a.email||'')}</div><div class="muted" style="margin-top:6px">${st.purchases_loading?'Читаем историю покупок…':(st.purchases?'В истории покупок: '+st.purchases.length:'')}</div><div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap"><button class="sec" onclick="api('/api/purchases',{}).then(load)">Обновить список</button><button class="sec" onclick="api('/api/logout',{}).then(()=>{sel.clear();load()})">Выйти из Apple ID</button></div>`;}
-else if(l.status==='need_code'||(l.status==='working'&&l.pending)){h=`<div class="muted">Apple прислала код на устройства покупателя (или по SMS). Почту и пароль повторять не нужно.</div>
+else if(l.status==='need_code'||(l.status==='working'&&l.pending)){h=`<div class="muted">Apple прислала код на доверенное устройство (или по SMS). Почту и пароль повторять не нужно.</div>
 <label>Код подтверждения</label><input type="text" id="cd" inputmode="numeric" autocomplete="one-time-code" placeholder="6 цифр" onkeydown="if(event.key==='Enter')sendCode()">
 <div style="margin-top:12px;display:flex;gap:8px;align-items:center"><button onclick="sendCode()" ${l.status==='working'?'disabled':''}>${l.status==='working'?'Проверяем код…':'Подтвердить код'}</button><button class="ghost" onclick="api('/api/login',{reset:true}).then(load)">Другой Apple ID</button></div>
 ${l.message&&l.status!=='working'?`<div class="note">${esc(l.message)}</div>`:''}`;}
-else{h=`<div class="muted">Покупатель вводит свой Apple ID здесь. Пароль и код уходят напрямую в Apple с этого Mac, у нас не сохраняются.</div>
+else{h=`<div class="muted">Для сверки войдите в аккаунт салона. Не меняйте iCloud на Mac. Пароль и код уходят напрямую в Apple с этого Mac, у нас не сохраняются.</div>
 <label>Apple ID (почта)</label><input type="text" id="em" autocomplete="off" placeholder="name@icloud.com" value="${esc(lastEmail)}">
 <label>Пароль</label><input type="password" id="pw" autocomplete="off" onkeydown="if(event.key==='Enter')login()">
 <div style="margin-top:12px"><button id="lg" onclick="login()" ${l.status==='working'?'disabled':''}>${l.status==='working'?'Связываемся с Apple…':'Войти'}</button></div>
 ${l.message?`<div class="note ${l.status==='error'?'err':''}">${esc(l.message)}</div>`:''}`;}
-const mode=(a.logged_in?'in':'out')+l.status+(l.pending?'P':'')+(l.message||'')+(st.purchases?st.purchases.length:0)+(st.purchases_loading?'L':'');
+const mode=(a.email||'')+(a.logged_in?'in':'out')+l.status+(l.pending?'P':'')+(l.message||'')+(st.purchases?st.purchases.length:0)+(st.purchases_loading?'L':'');
 if($('#apple').dataset.mode!==mode){$('#apple').innerHTML=h;$('#apple').dataset.mode=mode;}
 renderMain();
 $('#events').innerHTML=(st.events||[]).slice().reverse().map(e=>`<div>${e.t} ${esc(e.msg)}</div>`).join('');
@@ -1127,26 +1176,49 @@ $('#hist').innerHTML=(st.history||[]).length?st.history.map(s=>`<div><b>${s.t}</
 let mainMode=null,lastSig='';
 function renderMain(){const s=st.session,a=st.apple,d=st.device,have=st.installed||{};
 const mode=s?'session':(!a.logged_in?'nologin':'purchases');
+if(!a.logged_in){sel.clear();q='';lastSig='';}
 if(mode==='session'){$('#main').innerHTML=`<div class="eyebrow">Установка</div><div class="big">${s.status==='running'?'Идёт установка…':'Готово'}</div><ul class="apps">${s.apps.map(x=>`<li><span>${esc(x.name)} <span class="muted">${esc(x.version||'')}</span>${x.error?`<div class="muted err">${esc(x.error)}</div>`:''}</span><span class="st ${x.status}">${L[x.status]||x.status}</span></li>`).join('')}</ul>${s.status==='running'?'<div style="margin-top:12px"><button class="sec" onclick="api(\'/api/cancel\',{}).then(load)">Остановить после текущего</button></div>':''}`;mainMode=mode;return;}
-if(mode==='nologin'){if(mainMode!==mode){$('#main').innerHTML=`<div class="eyebrow">Что ставим</div><div class="big" style="color:#94a3b8">Войдите в Apple ID покупателя</div><div class="muted" style="margin-top:6px">После входа здесь появится всё, что когда-либо было на его аккаунте: банки, соцсети, мессенджеры. Отметьте нужное и нажмите «Установить».</div>`;mainMode=mode;}return;}
-if(mainMode!==mode){$('#main').innerHTML=`<div class="eyebrow">История покупок аккаунта</div>
-<input type="search" id="q" placeholder="Поиск: Сбер, Т-Банк, ВК…" oninput="q=this.value;renderList()">
+if(mode==='nologin'){if(mainMode!==mode){$('#main').innerHTML=`<div class="eyebrow">Что ставим</div><div class="big" style="color:#94a3b8">Войдите для сверки покупок</div><div class="muted" style="margin-top:6px">После входа вернитесь в настройки TakeSmart и нажмите «Обновить покупки». Для заказа по QR кабель не нужен.</div>`;mainMode=mode;}return;}
+if(mainMode!==mode){q='';filter='all';hideHave=false;lastSig='';sel.clear();$('#main').innerHTML=`<div class="eyebrow">История покупок аккаунта</div>
+<input type="search" id="q" placeholder="Банк, название, App Store ID или Bundle ID" oninput="q=this.value;renderList()">
 <div class="chips"><button class="chip" id="chip-all" onclick="filter='all';renderList()">Все</button><button class="chip" id="chip-bank" onclick="filter='bank';renderList()">Банки</button><button class="chip" id="chip-hide" onclick="hideHave=!hideHave;renderList()">Скрыть уже установленные</button><span class="muted" style="align-self:center" id="cnt"></span></div>
-<div class="list" id="plist"></div>
+<div id="report" role="status"></div><div class="list" id="plist"></div>
 <div class="bar"><span class="muted" id="barinfo"></span><button id="barbtn" onclick="install()">Установить выбранные</button></div>
-<details style="margin-top:12px"><summary class="muted" style="cursor:pointer">Поставить по App Store ID или Bundle ID</summary><div style="display:flex;gap:8px;margin-top:8px"><input type="text" id="byid" placeholder="например 492224193 или ru.sberbankmobile"><button class="sec" onclick="byId()">Поставить</button></div><div class="muted" style="margin-top:6px">Сработает, только если приложение есть в истории покупок этого Apple ID или ещё доступно в App Store.</div></details>`;mainMode=mode;lastSig='';$('#q').value=q;}
-const sig=JSON.stringify([(st.purchases||[]).length,Object.keys(have).sort().join(),!!(d&&d.paired),st.purchases_loading]);
-if(sig!==lastSig){lastSig=sig;renderList();}}
+<details style="margin-top:12px"><summary class="muted" style="cursor:pointer">По кабелю · установить по ID</summary><div style="display:flex;gap:8px;margin-top:8px"><input type="text" id="byid" placeholder="например 492224193 или ru.sberbankmobile"><button class="sec" onclick="byId()">Поставить</button></div><div class="muted" style="margin-top:6px">Сработает, только если приложение есть в истории покупок этого Apple ID или ещё доступно в App Store.</div></details>`;mainMode=mode;lastSig='';$('#q').value=q;}
+const sig=JSON.stringify([st.purchases_version,st.purchase_error,(st.purchases||[]).length,Object.keys(have).sort().join(),!!(d&&d.paired),st.purchases_loading]);
+if(sig!==lastSig){lastSig=sig;const ids=new Set((st.purchases||[]).map(p=>p.bundle_id));sel.forEach(id=>{if(!ids.has(id))sel.delete(id)});renderList();}}
+function norm(t){return String(t||'').toLowerCase().replace(/ё/g,'е').replace(/[^\p{L}\p{N}]/gu,'')}
+function hint(p){
+ const title=norm(p.name)
+ if(title==='roomassist'&&String(p.id)==='6798219417')return 'Банк ДОМ.РФ'
+ if(title==='деньгипришли')return 'Альфа-Банк'
+ if(title==='toastmas')return 'Т-Банк'
+ if(['aneroвашонлайнпомощник','patrolkit'].includes(title))return 'Авито'
+ return ''
+}
+function searchText(p){
+ const original={353127685:'Альфа-Банк',455652438:'Тинькофф',492224193:'СберБанк'}[p.id]
+ const t=[p.name,p.store_name,p.bundle_id,p.id,hint(p),original].join(' ')
+ const groups=[/альфа|alfabank|alfa.bank|alpha.bank|^alfa\b/i,/тиньк|tinkoff|т-банк|t-bank/i,/авито|avito/i,/сбер|sber/i]
+ return t+' '+groups.map((re,i)=>re.test(t)?['альфабанк алфабанк alfa bank alpha bank','тинькофф тиньков тбанк tinkoff tbank','авито avito','сбербанк sber'][i]:'').join(' ')
+}
 function renderList(){const d=st.device,have=st.installed||{};
-const list=(st.purchases||[]).filter(p=>{const t=(p.name+' '+p.bundle_id).toLowerCase();if(q&&!t.includes(q.toLowerCase()))return false;if(filter==='bank'&&!BANK.test(p.name+' '+p.bundle_id))return false;if(hideHave&&have[p.bundle_id])return false;return true;});
+const needle=norm(q.match(/\/id(\d+)/)?.[1]||q)
+const matches=p=>!needle||(/^\d{6,}$/.test(needle)?String(p.id)===needle:norm(searchText(p)).includes(needle))
+const list=(st.purchases||[]).filter(p=>matches(p)&&(filter!=='bank'||BANK.test(searchText(p)))&&(!hideHave||!have[p.bundle_id]))
+const skipped=st.excluded||[],found=skipped.filter(matches);
+const details=found.map(p=>'<li>'+esc(p.name)+' · '+esc(p.id||'')+' · '+esc(p.bundle_id)+' — '+esc(p.reason)+' '+esc(p.platforms)+'</li>').join('')
+$('#report').innerHTML=st.purchases_loading?'Читаем покупки…':st.purchase_error?esc(st.purchase_error):
+  'Получено '+((st.purchases||[]).length+skipped.length)+' · для iPhone '+(st.purchases||[]).length+
+  (skipped.length?'<details '+(needle&&found.length?'open':'')+'><summary>Исключено '+skipped.length+(needle?' · найдено '+found.length:'')+'</summary><ul>'+details+'</ul></details>':'')
 $('#chip-all').classList.toggle('on',filter==='all');$('#chip-bank').classList.toggle('on',filter==='bank');$('#chip-hide').classList.toggle('on',hideHave);
 $('#cnt').textContent=`${list.length} из ${(st.purchases||[]).length}`;
 const el=$('#plist'),top=el.scrollTop;
-el.innerHTML=list.length?list.map(p=>{const hv=have[p.bundle_id];return `<label class="row"><input type="checkbox" ${sel.has(p.bundle_id)?'checked':''} onchange="tog('${esc(p.bundle_id)}',this.checked)">${p.icon?`<img src="${esc(p.icon)}" alt="" style="width:34px;height:34px;border-radius:9px;flex:none">`:`<span style="width:34px;height:34px;border-radius:9px;flex:none;display:flex;align-items:center;justify-content:center;background:rgba(255,255,255,.1);font-weight:700">${esc((p.name||'?')[0])}</span>`}<span class="n"><b>${esc(p.name)}</b><small>${esc(p.bundle_id)}${p.version?' · '+esc(p.version):''}</small></span>${hv?`<span class="st have">стоит ${esc(hv.version||'')}</span>`:''}</label>`}).join(''):`<div class="muted" style="padding:16px">${st.purchases_loading?'Читаем историю покупок…':'Ничего не найдено'}</div>`;
+el.innerHTML=list.length?list.map(p=>{const hv=have[p.bundle_id];return `<label class="row"><input type="checkbox" ${sel.has(p.bundle_id)?'checked':''} value="${esc(p.bundle_id)}" onchange="tog(this.value,this.checked)">${p.icon?`<img src="${esc(p.icon)}" alt="" style="width:34px;height:34px;border-radius:9px;flex:none">`:`<span style="width:34px;height:34px;border-radius:9px;flex:none;display:flex;align-items:center;justify-content:center;background:rgba(255,255,255,.1);font-weight:700">${esc((p.name||'?')[0])}</span>`}<span class="n"><b>${esc(p.name)}</b><small>${hint(p)?'Возможно, '+esc(hint(p))+' · проверьте издателя · ':''}${esc(p.bundle_id)}${p.id?' · ID '+esc(p.id):''}${p.version?' · '+esc(p.version):''}</small></span>${hv?`<span class="st have">стоит ${esc(hv.version||'')}</span>`:''}</label>`}).join(''):`<div class="muted" style="padding:16px">${st.purchases_loading?'Читаем историю покупок…':'Нет совпадений среди приложений для iPhone. Сверьте ID в IPA Downloader, список исключений и скрытые покупки.'}</div>`;
 el.scrollTop=top;renderBar();}
-function renderBar(){const d=st.device;const canInstall=d&&d.paired&&sel.size>0;
+function renderBar(){const d=st.device;const canInstall=d&&d.paired&&sel.size>0&&!st.purchases_loading&&!st.purchase_error;
 $('#barinfo').textContent=(sel.size?`Выбрано ${sel.size}`:'Отметьте приложения')+(!d||!d.paired?' · подключите iPhone':'');
-const b=$('#barbtn');b.disabled=!canInstall;b.textContent='Установить выбранные'+(sel.size?' ('+sel.size+')':'');}
+$('#barinfo').parentElement.style.display=d||sel.size?'flex':'none';const b=$('#barbtn');b.disabled=!canInstall;b.textContent='Установить выбранные'+(sel.size?' ('+sel.size+')':'');}
 function tog(b,on){if(on)sel.add(b);else sel.delete(b);renderBar()}
 async function load(){try{st=await api('/api/state');render()}catch(e){}}
 async function login(){const em=$('#em').value.trim(),pw=$('#pw').value;if(!em||!pw)return;lastEmail=em;await api('/api/login',{email:em,password:pw});setTimeout(load,300)}

@@ -316,3 +316,11 @@
   .ts-guide-side .ts-guide-panel {padding:16px}
   .ts-guide-steps small {font-size:12px;margin-top:3px}
 }
+
+.ts-add-purchase,.ts-ownership {display:flex;align-items:center;gap:8px;border-radius:12px}
+.ts-add-purchase {min-height:40px;justify-content:center;color:#ffda58;background:#ffcf2914;font-size:14px;font-weight:600}
+.ts-add-purchase:hover {background:#ffcf2924}
+.ts-ownership {background:#14221f;color:#a9e3ce;font-size:13px;padding:10px 13px;margin-bottom:14px}
+.ts-ownership button {margin-left:auto;flex:none;color:#f3faf7;font-weight:550}
+.ts-ownership button:hover {text-decoration:underline}
+@media(max-width:650px){.ts-ownership{flex-wrap:wrap}.ts-ownership span{flex:1}.ts-ownership button{width:100%;text-align:left;padding-left:24px}}

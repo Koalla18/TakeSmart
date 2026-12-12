@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { API_BASE_URL } from '../../lib/config'
 import { toast } from '../../lib/toast'
-import { catalogVisible, withPoolMeta, type CatalogApp, type InstallAccount, type InstallOrder, type InstallsConfig, type OrderStats } from '../../lib/installs'
+import { catalogWinners, withPoolMeta, type CatalogApp, type InstallAccount, type InstallOrder, type InstallsConfig, type OrderStats } from '../../lib/installs'
 import { SegmentedTabs } from './AdminShell'
 import { CatalogTab, OrderCard, OrdersTab, SettingsTab } from './InstallOrders'
 import { NewOrderTab } from './InstallPicker'
@@ -29,6 +29,7 @@ export function InstallsSection({ authFetch }: { authFetch: AuthFetch }) {
   const [config, setConfig] = useState<InstallsConfig | null>(null)
   const [loadFailed, setLoadFailed] = useState(false)
   const [startedEmpty, setStartedEmpty] = useState<boolean>()
+  const [fromCatalog, setFromCatalog] = useState<string>()
   const [selectedAccount, setSelectedAccount] = useState<string>()
   const [orders, setOrders] = useState<InstallOrder[] | null>(null)
   const [stats, setStats] = useState<OrderStats | null>(null)
@@ -43,7 +44,7 @@ export function InstallsSection({ authFetch }: { authFetch: AuthFetch }) {
       setCatalog(withPoolMeta(apps))
       setAccounts(list)
       // При добавлении первого адреса остаёмся в мастере до явного перехода.
-      setStartedEmpty(previous => previous ?? !list.length)
+      setStartedEmpty(previous => previous ?? !apps.some((app: CatalogApp) => app.in_history === true))
       setConfig(settings)
       setLoadFailed(false)
     } catch { setLoadFailed(true) }
@@ -73,13 +74,14 @@ export function InstallsSection({ authFetch }: { authFetch: AuthFetch }) {
     return () => { window.clearTimeout(first); window.clearInterval(id) }
   }, [reload, loadOrders])
 
-  const count = catalogVisible(catalog, new Set(accounts?.filter(a => a.is_active).map(a => a.id))).length
-  const hasCatalog = count > 0
+  const activeIds = new Set(accounts?.filter(a => a.is_active).map(a => a.id))
+  const count = catalogWinners(catalog, activeIds).length
+  const hasCatalog = catalog.some(a => a.account_id && activeIds.has(a.account_id) && a.in_history === true)
   const selected = accounts?.find(a => a.id === selectedAccount)?.id
   const openOrderId = params.get('order')
   const viewParam = params.get('view') as View | null
   // Пустой список аккаунтов открывает мастер подключения.
-  const view: View | null = openOrderId ? 'orders' : viewParam && VIEWS.includes(viewParam) ? viewParam : accounts === null ? null : startedEmpty || !accounts.length ? 'settings' : hasCatalog ? 'new' : 'catalog'
+  const view: View | null = openOrderId ? 'orders' : viewParam && VIEWS.includes(viewParam) ? viewParam : accounts === null ? null : startedEmpty || !accounts.length || !hasCatalog ? 'settings' : 'new'
   const patchParams = useCallback((patch: Record<string, string | null>) => {
     setParams(prev => {
       const next = new URLSearchParams(prev)
@@ -87,7 +89,10 @@ export function InstallsSection({ authFetch }: { authFetch: AuthFetch }) {
       return next
     }, { replace: true })
   }, [setParams])
-  const go = useCallback((v: View) => patchParams({ view: v, order: null }), [patchParams])
+  const go = useCallback((v: View) => {
+    setFromCatalog(undefined)
+    patchParams({ view: v, order: null })
+  }, [patchParams])
   const openOrder = useCallback((id: string | null) => patchParams({ view: 'orders', order: id }), [patchParams])
 
   // Установки на свой iPhone — не работа с покупателями: в счётчик вкладки не идут
@@ -122,14 +127,18 @@ export function InstallsSection({ authFetch }: { authFetch: AuthFetch }) {
       {accounts === null || config === null ? (
         <div className={`${CARD} flex items-center gap-3 text-slate-300`}><span className="h-2.5 w-2.5 animate-pulse rounded-full bg-yellow-400" />Загружаем раздел…</div>
       ) : view === 'new' ? (
-        <NewOrderTab initialAccount={selected} api={api} reload={reload} accounts={accounts} catalog={catalog} config={config} goCatalog={() => go('catalog')} goSettings={() => go('settings')}
-          onCreated={order => { loadOrders(); openOrder(order.id) }} />
+        <NewOrderTab initialApp={fromCatalog} initialAccount={selected} api={api} reload={reload} accounts={accounts} catalog={catalog} config={config} goCatalog={() => go('catalog')} goSettings={() => go('settings')}
+          onCreated={order => { setFromCatalog(undefined); loadOrders(); openOrder(order.id) }} />
       ) : view === 'orders' ? (
         <OrdersTab orders={orders} stats={stats} onOpen={openOrder} goNew={() => go('new')} />
       ) : view === 'settings' ? (
         <SettingsTab initialAccount={selected} onView={(next, id) => { setSelectedAccount(id); go(next) }} api={api} accounts={accounts} catalog={catalog} config={config} reload={reload} />
       ) : (
-        <CatalogTab initialAccount={selected} api={api} accounts={accounts} catalog={catalog} reload={reload} goSettings={() => go('settings')} />
+        <CatalogTab pickApp={(id, owner) => {
+          go('new')
+          setSelectedAccount(owner)
+          setFromCatalog(id)
+        }} initialAccount={selected} api={api} accounts={accounts} catalog={catalog} reload={reload} goSettings={() => go('settings')} />
       )}
       </>
       )}

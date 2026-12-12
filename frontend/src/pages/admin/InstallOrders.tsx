@@ -1,4 +1,5 @@
-import { matchesApp, normalizeAppQuery, needsReview, historicalLead, renamed, staffName } from './installSearch'
+import { PurchaseArchiveDialog } from './PurchaseArchiveDialog'
+import { matchesApp, normalizeAppQuery, needsReview, historicalLead, renamed, staffName, hasPurchaseRecord } from './installSearch'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from '../../lib/toast'
 import { confirmDialog } from '../../lib/confirm'
@@ -317,9 +318,9 @@ export function OrderCard({ api, orderId, onClose, onChanged }: {
 
 interface StationLite { id: string; name: string; online: boolean; is_active: boolean; state: {
   busy?: boolean
-  console?: { login?: { status?: string }; simulate?: boolean; purchases_loading?: boolean; tools_missing?: string[] }
+  console?: { login?: { status?: string }; simulate?: boolean; purchases_loading?: boolean; excluded_count?: number; purchase_error?: string | null; tools_missing?: string[] }
   apple?: { logged_in?: boolean; email?: string | null; purchases_count?: number | null } | null } }
-type CatalogFilter = 'all' | 'shown' | 'hidden' | 'removed' | 'owned' | 'renamed' | 'review'
+type CatalogFilter = 'archive' | 'all' | 'shown' | 'hidden' | 'removed' | 'owned' | 'renamed' | 'review'
 const PAGE = 120
 
 function maskEmail(email: string): string {
@@ -329,7 +330,8 @@ function maskEmail(email: string): string {
 
 const SOURCE_LABEL: Record<string, string> = { seed: 'стандартный набор', manual: 'добавлено вручную', import: 'из истории покупок' }
 
-export function CatalogTab({ api, accounts, catalog, reload, goSettings, initialAccount }: {
+export function CatalogTab({ api, accounts, catalog, reload, goSettings, initialAccount, pickApp }: {
+  pickApp: (id: string, account: string) => void
   initialAccount?: string
   api: Api; accounts: InstallAccount[]; catalog: CatalogApp[]; reload: () => Promise<void>; goSettings: () => void
 }) {
@@ -341,6 +343,7 @@ export function CatalogTab({ api, accounts, catalog, reload, goSettings, initial
   const [cat, setCat] = useState('Все')
   const [shown, setShown] = useState(PAGE)
   const [editing, setEditing] = useState<CatalogApp | null>(null)
+  const [archiveOpen, setArchiveOpen] = useState(false)
   const [addAppOpen, setAddAppOpen] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
 
@@ -351,28 +354,29 @@ export function CatalogTab({ api, accounts, catalog, reload, goSettings, initial
   const categories = useMemo(() => categoriesOf(rows.map(x => x.c)), [rows])
   const isShown = (c: CatalogApp) => c.is_active && c.in_history !== false && (c.account_id === null || activeIds.has(c.account_id))
   const counts = useMemo(() => ({
+    archive: rows.filter(x => x.c.source === 'archive' && hasPurchaseRecord(x.c)).length,
     renamed: rows.filter(x => renamed(x.c)).length, review: rows.filter(x => needsReview(x.c)).length,
     all: rows.length, shown: rows.filter(x => isShown(x.c)).length, hidden: rows.filter(x => !isShown(x.c)).length,
-    removed: rows.filter(x => x.c.in_store === false).length, owned: rows.filter(x => x.c.source === 'import' && x.c.in_history === true).length,
+    removed: rows.filter(x => x.c.in_store === false).length, owned: rows.filter(x => hasPurchaseRecord(x.c)).length,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }), [rows, activeIds])
   const visible = useMemo(() => {
     const needle = normalizeAppQuery(q)
     return rows.filter(({ c, r }) => {
-      const lead = !c.staff_label && historicalLead(c.name)
-      if (!matchesApp(c, r.name, needle) && !(lead && normalizeAppQuery(lead.label).includes(needle))) return false
+      if (!matchesApp(c, r.name, needle)) return false
       if (cat !== 'Все' && (c.category || 'Прочее') !== cat) return false
       if (filter === 'review') return needsReview(c)
       if (filter === 'renamed') return renamed(c)
       if (filter === 'shown') return isShown(c)
       if (filter === 'hidden') return !isShown(c)
       if (filter === 'removed') return c.in_store === false
-      if (filter === 'owned') return c.source === 'import' && c.in_history === true
+      if (filter === 'archive') return c.source === 'archive' && hasPurchaseRecord(c)
+      if (filter === 'owned') return hasPurchaseRecord(c)
       return true
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rows, q, filter, cat, activeIds])
-  const hiddenInView = visible.filter(x => !x.c.is_active)
+  const hiddenInView = visible.filter(x => !x.c.is_active && x.c.source !== 'archive')
   const shownInView = visible.filter(x => x.c.is_active)
 
   const checkStore = async () => {
@@ -404,16 +408,22 @@ export function CatalogTab({ api, accounts, catalog, reload, goSettings, initial
 
   return (
     <div className="space-y-8" data-catalog-tab>
+      {archiveOpen && <PurchaseArchiveDialog accounts={accounts} catalog={catalog} api={api} close={() => setArchiveOpen(false)}
+        saved={async id => {
+          await reload()
+          setArchiveOpen(false); setScope(id); setFilter('archive'); setCat('Все'); setQ(''); resetPaging()
+        }} />}
       <section data-pool>
         <div className="mb-3 flex flex-wrap items-center gap-2">
           <h3 className="text-sm font-semibold uppercase tracking-wider text-slate-400">Каталог приложений</h3>
           <span className="text-xs text-slate-500" data-pool-counts>активно {counts.shown} из {counts.all}</span>
           <span className="ml-auto flex flex-wrap gap-2">
+            <button type="button" className={BTN_SECONDARY} onClick={() => setArchiveOpen(true)} data-import-archive>Из IPA Downloader</button>
             <button type="button" onClick={() => setAddAppOpen(true)} className={BTN_PRIMARY} data-add-app><AdminIcon name="plus" className="h-4 w-4" />Добавить приложение</button>
             <button type="button" disabled={busy !== null} onClick={checkStore} className={BTN_SECONDARY} data-check-store>{busy === 'check' ? 'Сверяем…' : 'Сверить с App Store'}</button>
           </span>
         </div>
-        <p className="mb-3 max-w-3xl text-sm text-slate-400">В «Разобрать» можно подписать новые покупки для команды. Переключатель включает приложение в заказах и на витрине. Импорт покупок через <button type="button" onClick={goSettings} className="text-yellow-300 underline decoration-dotted" data-go-settings>настройки Apple ID</button>.</p>
+        <p className="mb-3 max-w-3xl text-sm text-slate-400">Нажмите «В заказ» на нужной покупке. Скрытые приложения можно выбрать здесь, не открывая их на витрине. Для второго названия нажмите карандаш. Обновить покупки можно через <button type="button" onClick={goSettings} className="text-yellow-300 underline decoration-dotted" data-go-settings>настройки Apple ID</button>.</p>
 
         <div className="mb-2 flex flex-wrap items-center gap-2">
           <input value={q} onChange={e => { setQ(e.target.value); resetPaging() }} type="search" placeholder="Сервис, название в покупках или ID" className={`${INPUT} sm:max-w-xs`} data-catalog-search />
@@ -422,8 +432,8 @@ export function CatalogTab({ api, accounts, catalog, reload, goSettings, initial
             {accounts.map(a => <option key={a.id} value={a.id}>{a.label}</option>)}
           </select>}
           <div className="ts-manage-filters flex flex-wrap gap-2">
-          {([['all', 'Все'], ['review', 'Разобрать'], ['renamed', 'С другим именем'], ['shown', 'Активные'], ['hidden', 'Скрытые'], ['owned', 'В покупках'], ['removed', 'Нет в App Store']] as const).map(([k, label]) => (
-            <Chip key={k} active={filter === k} onClick={() => { setFilter(k); resetPaging() }} testId={`catalog-filter-${k}`}>{label} · {counts[k]}</Chip>
+          {([['all', 'Все'], ['review', 'Разобрать'], ['renamed', 'С другим именем'], ['shown', 'Активные'], ['hidden', 'Скрытые'], ['owned', 'В покупках'], ['archive', 'Из файла'], ['removed', 'Нет в App Store']] as const).map(([k, label]) => (
+            <Chip key={k} active={filter === k} onClick={() => { setFilter(k); setCat('Все'); resetPaging() }} testId={`catalog-filter-${k}`}>{label} · {counts[k]}</Chip>
           ))}
           </div>
         </div>
@@ -432,11 +442,15 @@ export function CatalogTab({ api, accounts, catalog, reload, goSettings, initial
         </div>
         <div className="mb-2 flex flex-wrap items-center gap-2 text-sm text-slate-400">
           Найдено {visible.length}.
-          {hiddenInView.length > 0 && <button type="button" disabled={busy !== null} onClick={() => bulk(hiddenInView.map(x => x.c.id), true)} className={BTN_ROW} data-bulk-show>Показать все {hiddenInView.length}</button>}
-          {shownInView.length > 0 && <button type="button" disabled={busy !== null} onClick={() => bulk(shownInView.map(x => x.c.id), false)} className={BTN_ROW} data-bulk-hide>Скрыть все {shownInView.length}</button>}
+          {hiddenInView.length > 0 && <button type="button" disabled={busy !== null} onClick={() => bulk(hiddenInView.map(x => x.c.id), true)} className={BTN_ROW} data-bulk-show>Добавить на витрину · {hiddenInView.length}</button>}
+          {shownInView.length > 0 && <button type="button" disabled={busy !== null} onClick={() => bulk(shownInView.map(x => x.c.id), false)} className={BTN_ROW} data-bulk-hide>Скрыть с витрины · {shownInView.length}</button>}
         </div>
         {visible.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-white/10 p-8 text-center text-sm text-slate-500">Ничего не найдено.</div>
+          <div className="rounded-2xl border border-dashed border-white/10 p-8 text-center text-sm text-slate-300">
+            <p>Ничего не найдено.</p>
+            {(cat !== 'Все' || filter !== 'all') && <button className="ts-guide-link mt-3" type="button" onClick={() => { setCat('Все'); setFilter('all'); resetPaging() }}>Искать во всех категориях этого источника</button>}
+            {q.trim() && <p className="mx-auto mt-2 max-w-lg">Вставьте в поиск App Store ID или ссылку из IPA Downloader. Если записи нет, нажмите «Из IPA Downloader» и выберите файл покупок.</p>}
+          </div>
         ) : (
           <ul className="ts-manage">
             {visible.slice(0, shown).map(({ c, r }) => {
@@ -455,18 +469,21 @@ export function CatalogTab({ api, accounts, catalog, reload, goSettings, initial
                   {renamed(c) && <button type="button" className="ts-real text-left" onClick={() => copyText(c.name, 'Название скопировано')}>В покупках · {c.name} <AdminIcon name="copy" className="inline h-3.5 w-3.5" /></button>}
                   {lead && <button type="button" onClick={() => setEditing(c)} className="text-left text-sm text-yellow-300">Проверить совпадение · {lead.label} →</button>}
                   {c.staff_note && <small className="ts-memo line-clamp-2">{c.staff_note}</small>}
-                  <small className="truncate" title={c.bundle_id}>{c.bundle_id}</small>
+                  <small className="break-all">{c.source === 'archive' ? 'ID ' + c.store_id : c.bundle_id + (c.store_id ? ' · ID ' + c.store_id : '')}</small>
+                  {acc?.is_active && hasPurchaseRecord(c) && <button type="button" className="ts-add-purchase" data-order-purchase={c.bundle_id}
+                    onClick={() => pickApp(c.id, acc.id)}><AdminIcon name="plus" className="h-4 w-4" />В заказ</button>}
                   <div className="flex flex-wrap items-center gap-1.5">
                     {acc ? <span data-owned>{acc.label}</span> : <span>{SOURCE_LABEL[c.source] || 'Общий каталог'}</span>}
+                    {c.source === 'archive' && <span>{c.in_history === false ? 'Заменено записью Mac' : 'Из файла · проверить загрузку'}</span>}
                     {c.source === 'import' && <span>{c.in_history === true ? 'В последней выгрузке' : c.in_history === false ? 'Нет в последней выгрузке' : 'Нужна сверка'}</span>}
                     {c.in_store !== null && <span>{c.in_store ? 'В App Store' : 'Вне App Store'}</span>}
                   </div>
                   <div className="mt-auto flex items-center justify-between border-t border-white/10 pt-3 text-xs text-slate-300">
-                    {isShown(c) ? 'В каталоге' : 'Скрыто'}
-                    <button type="button" role="switch" aria-checked={c.is_active} aria-label={`${r.name}: показывать на сайте`} onClick={() => setActive(c, !c.is_active)} data-row-toggle
+                    {isShown(c) ? 'Для витрины' : 'Скрыто с витрины'}
+                    {c.source !== 'archive' && <button type="button" role="switch" aria-checked={c.is_active} aria-label={`${r.name}: показывать на сайте`} onClick={() => setActive(c, !c.is_active)} data-row-toggle
                       className={`relative h-6 w-11 shrink-0 rounded-full transition ${c.is_active ? 'bg-yellow-400' : 'bg-white/15'}`}>
                       <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all ${c.is_active ? 'left-[22px]' : 'left-0.5'}`} />
-                    </button>
+                    </button>}
                   </div>
                 </li>
               )
@@ -597,8 +614,15 @@ function AccountsSection({ api, accounts, catalog, reload, onView, children, ini
         if (!r.ok) { setResult(await errorText(r)); return }
         const out = await r.json()
         const message = 'Сверка завершена. Покупок — ' + out.total + ', новых — ' + out.created + ', не подтверждено — ' + out.missing + '.'
-        setResult(message)
-        toast(message, 'success')
+        setResult(message + ' Проверяем российский App Store…')
+        const store = await call<{ removed: number; failed: number }>(api, '/catalog/check-store', {
+          method: 'POST', body: { account_id: account.id },
+        })
+        const detail = !store ? 'Доступность не проверена. Повторите сверку в каталоге.'
+          : 'Вне российского App Store в каталоге аккаунта — ' + store.removed + '.' +
+            (store.failed ? ' Не удалось проверить — ' + store.failed + '.' : '')
+        setResult(message + ' ' + detail)
+        toast(message + ' ' + detail, !store || store.failed ? 'info' : 'success')
         await reload()
         return
       }
@@ -611,9 +635,8 @@ function AccountsSection({ api, accounts, catalog, reload, onView, children, ini
   const [managing, setManaging] = useState(false)
   const [more, setMore] = useState(false)
   const purchases = rows.filter(a => a.in_history === true)
-  const enabled = purchases.filter(a => a.is_active)
   const ambiguous = !!account && accounts.some(a => a.id !== account.id && maskEmail(a.apple_id).toLowerCase() === maskEmail(account.apple_id).toLowerCase())
-  const current = !account?.is_active ? 0 : busy ? 2 : purchases.length ? (enabled.length ? 4 : 3) : canRead && !ambiguous ? 2 : 1
+  const current = !account?.is_active ? 0 : busy ? 2 : purchases.length ? 4 : canRead && !ambiguous ? 2 : 1
   const step = preview ?? Math.min(3, current)
   const ready = current === 4
   const selectAccount = (id: string) => {
@@ -634,7 +657,7 @@ function AccountsSection({ api, accounts, catalog, reload, onView, children, ini
     : signedIn && account && !match(station) ? 'В помощнике другой аккаунт. Откройте его на Mac, выйдите из текущей записи и выберите ' + account.apple_id + '.'
     : status === 'error' && !signedIn ? 'Не удалось войти. Откройте помощник на Mac и проверьте сообщение об ошибке.'
     : !signedIn && status === 'working' ? 'Дождитесь ответа Apple. Статус обновится автоматически.'
-    : !signedIn ? 'На рабочем Mac откройте TakeSmart Station. В блоке «Apple ID покупателя» для сверки укажите ' + account.apple_id + ' и нажмите «Войти». Затем вернитесь сюда.'
+    : !signedIn ? 'На рабочем Mac откройте помощник для сверки. Укажите ' + account.apple_id + ' и нажмите «Войти». Затем вернитесь сюда.'
     : consoleState?.purchases_loading || busy ? 'Mac читает покупки. Дождитесь окончания загрузки.'
     : station.state.busy ? 'На Mac выполняется другая операция. Дождитесь её окончания.'
     : 'Адрес в помощнике совпадает с выбранной записью. Можно обновить покупки.'
@@ -676,14 +699,14 @@ function AccountsSection({ api, accounts, catalog, reload, onView, children, ini
     ['Добавьте Apple ID', account ? account.apple_id : 'Укажите почту аккаунта с покупками'],
     ['Войдите в помощник на Mac', online ? stateText : 'Проверьте подключение компьютера'],
     ['Загрузите покупки', latest ? 'Последняя сверка · ' + timeAgo(latest) : 'Получите список приложений из истории'],
-    ['Выберите приложения для заказов', purchases.length ? 'Включено ' + enabled.length + ' из ' + purchases.length : 'Отметьте нужные в каталоге'],
+    ['Выберите приложения для заказов', purchases.length ? 'В покупках · ' + purchases.length : 'Отметьте нужные в каталоге'],
   ]
   return (
     <div className="ts-onboard" data-accounts data-setup-guide>
       <div className="ts-guide-panel" data-no-accounts={!account || undefined}>
         <header>
           <div><h2>{ready ? 'Можно оформить заказ' : 'Настройка приложений'}</h2>
-            <p>{ready ? 'Выберите приложения из покупок и покажите клиенту QR-код.' : 'Подключите покупки, чтобы оформлять заказы.'}</p>
+            <p>{ready ? 'Выберите приложения из покупок и покажите клиенту QR-код.' : 'Mac нужен только для сверки. Установка по QR проходит на iPhone.'}</p>
           </div>
           <div className="ts-meter" aria-label={'Выполнено шагов ' + current + ' из 4'}>
             <b>{current} из 4</b><span>{steps.map(([name], i) => <i key={name} data-done={i < current} />)}</span>
@@ -719,11 +742,12 @@ function AccountsSection({ api, accounts, catalog, reload, onView, children, ini
                   <small>Для сверки нужен аккаунт салона. Адрес помощника на Mac — <code>127.0.0.1:8765</code>.</small>
                 </>}
                 {i === 2 && <>
-                  <p>{canRead && !ambiguous ? 'Нажмите «Обновить покупки» и оставьте страницу открытой. После сверки проверьте в каталоге раздел «Разобрать».' : stationHint}</p>
+                  <p>{canRead && !ambiguous ? 'Загрузите список с Mac в закрытый каталог. Дождитесь результата на этой странице. Повторять перед каждым заказом не нужно.' : stationHint}</p>
+                  {canRead && !ambiguous && <small>На Mac · {station.state.apple?.purchases_count ?? '—'}   /   В админке · {purchases.length}</small>}
                   <div className="ts-actions">{sync}{(!canRead || ambiguous) && <button type="button" className="ts-guide-link" onClick={() => setPreview(account ? 1 : 0)}>Как подключить?</button>}</div>
                 </>}
                 {i === 3 && <>
-                  <p>{purchases.length ? 'В разделе «В покупках» нажмите карандаш рядом с приложением. Укажите название для сотрудников и включите «В заказах и на витрине». Сайт настраивается отдельно.' : 'После загрузки покупок выберите нужные приложения. В карточке можно указать знакомое название для сотрудников.'}</p>
+                  <p>{purchases.length ? 'Все покупки уже в админке. Можно выйти из Apple ID на Mac. Для клиента выберите карточки в «Новом заказе» и покажите QR-код. Кабель не нужен.' : 'После загрузки покупок выберите нужные приложения. В карточке можно указать знакомое название для сотрудников.'}</p>
                   <div className="ts-actions">
                     {ready && <button type="button" className="ts-main" onClick={() => account && onView('new', account.id)} data-start-order>Новый заказ <AdminIcon name="arrowRight" /></button>}
                     <button type="button" className={ready ? 'ts-alt' : 'ts-main'} onClick={() => onView('catalog', purchases.length ? account?.id : undefined)} data-view-purchases>{purchases.length ? 'Открыть покупки' : 'Открыть каталог'}</button>
@@ -775,7 +799,13 @@ function AccountsSection({ api, accounts, catalog, reload, onView, children, ini
               document.querySelector<HTMLElement>('[data-setup-step="' + (target + 1) + '"]')?.focus()
             }}>{latest ? 'Обновить' : 'Настроить'}</button>}
           </div>
-          <p className="ts-catalog-note">Карточек в общем каталоге — {catalog.filter(a => !a.account_id).length}. Покупки выбранного Apple ID считаются отдельно.</p>
+          {signedIn && account && match(station) && !ambiguous && <div className="ts-catalog-note" data-station-summary>
+            {consoleState?.purchase_error ? <span role="alert" className="text-amber-300">{consoleState.purchase_error} Каталог сохранён.</span> :
+              <>На Mac · {station.state.apple?.purchases_count ?? '—'} для iPhone
+                {Boolean(consoleState?.excluded_count) && <> · исключено {consoleState?.excluded_count}. <a href="http://127.0.0.1:8765/" target="_blank" rel="noreferrer" className="ts-guide-link">Причины на Mac ↗</a></>}
+              </>}
+          </div>}
+          <p className="ts-catalog-note">Базовых карточек — {catalog.filter(a => !a.account_id).length}. Все подтверждённые покупки доступны в «Новом заказе».</p>
         </section>
         {children}
       </aside>
@@ -843,7 +873,8 @@ function AppEditor({ api, app, categories, onClose, onSaved, onDelete }: {
   const [active, setActive] = useState(app?.is_active ?? false)
   const [bundle, setBundle] = useState(app?.bundle_id || '')
   const [saving, setSaving] = useState(false)
-  const imported = app?.source === 'import'
+  const archive = app?.source === 'archive'
+  const imported = archive || app?.source === 'import'
   const lead = historicalLead(name)
   const customer = title.trim() || name.trim()
   const staff = label.trim() || customer
@@ -911,18 +942,18 @@ function AppEditor({ api, app, categories, onClose, onSaved, onDelete }: {
             <CategoryField value={category} onChange={setCategory} categories={categories} />
             <div className="flex flex-wrap gap-4">
               <Toggle checked={isBank} onChange={setIsBank} label="Банк" />
-              <Toggle checked={active} onChange={setActive} label="В заказах и на витрине" testId="app-active" />
+              {archive ? <span>Только в админке</span> : <Toggle checked={active} onChange={setActive} label={imported ? "Включить для витрины" : "В заказах и на витрине"} testId="app-active" />}
             </div>
           </section>
         </div>
         <details open={!app}>
-          <summary>Данные App Store <span>{bundle || 'Укажите Bundle ID'}{storeId && ' · ' + storeId}</span></summary>
+          <summary>Данные App Store <span>{archive ? 'Из файла' : bundle || 'Укажите Bundle ID'}{storeId && ' · ' + storeId}</span></summary>
           <div>
-            <label>Bundle ID
+            {!archive && <label>Bundle ID
               <input value={bundle} onChange={e => setBundle(e.target.value)} required readOnly={!!app?.account_id} minLength={3} maxLength={200} placeholder="com.example.app" className={INPUT} data-new-app-bundle data-edit-bundle />
-            </label>
+            </label>}
             <label>App Store ID
-              <input value={storeId} onChange={e => setStoreId(e.target.value)} inputMode="numeric" placeholder="Числовой ID" className={INPUT} />
+              <input readOnly={archive} value={storeId} onChange={e => setStoreId(e.target.value)} inputMode="numeric" placeholder="Числовой ID" className={INPUT} />
             </label>
             <label>Ссылка на иконку
               <input value={icon} onChange={e => setIcon(e.target.value)} maxLength={500} placeholder="https://…" className={INPUT} />
@@ -1094,7 +1125,13 @@ export function SettingsTab({ api, accounts, catalog, config, reload, onView, in
 
         {panel === 'set-memo' && <SettingsBlock id="set-memo" title="Как это работает">
           <div className="ts-help">
-            <details open><summary>Какой аккаунт выбрать?</summary>
+            <details open><summary>Зачем нужен Mac?</summary>
+              <p>Помощник получает названия приложений. После сверки закройте сессию Apple на Mac. Для заказа откройте «Новый заказ», выберите приложения и покажите QR. Загрузку подтверждают на iPhone в App Store. Проверьте, что в конце в App Store снова аккаунт клиента.</p>
+            </details>
+            <details><summary>Почему в IPA Downloader больше приложений?</summary>
+              <p>Сверьте аккаунт, номер App Store и Bundle ID. Проверьте скрытые покупки и список исключений на Mac. В каталоге можно искать по номеру, даже если название изменилось. История покупок не гарантирует доступную загрузку.</p>
+            </details>
+            <details><summary>Какой аккаунт выбрать?</summary>
               <p>Откройте App Store на iPhone → профиль → «Приложения и история покупок» → «Мои приложения». Нужен аккаунт, где уже есть нужные приложения. Новая почта не переносит покупки. <a href="https://support.apple.com/ru-ru/102417" target="_blank" rel="noreferrer">Инструкция Apple ↗</a></p>
             </details>
             <details><summary>Что делать, если помощник не открывается?</summary>
