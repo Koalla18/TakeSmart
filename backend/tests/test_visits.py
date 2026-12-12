@@ -81,7 +81,7 @@ def test_suggestions(client):
         {"name": "iPhone 17 Pro — 512 GB", "price": "99000.00"},
     ]
     assert suggest("айпад эйр") == [{"name": "iPad Air", "price": "39000.00"}]
-    assert suggest("айфон 12", True) == [{"name": "iPhone 12", "price": None}]
+    assert suggest("айфон 12", True) == [{"name": "iPhone 12", "price": None, "min_price": "5000.00", "max_price": "10000.00"}]
     assert suggest("%") == []
 
 
@@ -135,4 +135,41 @@ def test_schedule_and_pages(client):
     {"completed_at": "2026-12-13T12:00:00Z"},
 ])
 def test_invalid_visit(client, invalid):
+    assert client.post(BASE + "/entries", json=dict(DATA, **invalid)).status_code == 422
+
+
+def test_embedded_view_only_allows_same_origin():
+    with_embed = TestClient(create_app())
+    for path, rule in [("", "'none'"), ("/embedded", "'self'")]:
+        response = with_embed.get(BASE + path)
+        assert response.status_code == 200
+        assert f"frame-ancestors {rule}" in response.headers["Content-Security-Policy"]
+
+
+def test_estimate_lifecycle_and_legacy_edit(client):
+    item = dict(DATA, trade_in_model="iPhone 12", trade_in_estimate="32000.75")
+    created = client.post(BASE + "/entries", json=item)
+    assert created.status_code == 201
+    url = BASE + "/entries/" + created.json()["id"]
+    assert created.json()["trade_in_estimate"] == "32000.75"
+    done = client.patch(url + "/status", json={"completed": True, "version": 1})
+    assert done.json()["trade_in_estimate"] == "32000.75"
+    archived = client.post(BASE + "/search", json={"completed": True}).json()
+    assert archived["items"][0]["trade_in_estimate"] == "32000.75"
+    restored = client.patch(url + "/status", json={"completed": False, "version": 2})
+    assert restored.json()["trade_in_estimate"] == "32000.75"
+    legacy = dict(DATA, version=3, trade_in_model="iPhone 12", visitor="Test")
+    assert client.put(url, json=legacy).json()["trade_in_estimate"] == "32000.75"
+    changed = dict(legacy, version=4, trade_in_estimate="92000.00")
+    assert client.put(url, json=changed).json()["trade_in_estimate"] == "92000.00"
+    assert client.put(url, json=dict(legacy, version=5, trade_in_model="Other")).json()["trade_in_estimate"] is None
+    assert client.put(url, json=dict(changed, version=6, trade_in_estimate=None)).json()["trade_in_estimate"] is None
+
+
+@pytest.mark.parametrize("invalid", [
+    {"trade_in_estimate": "12000"},
+    {"trade_in_estimate": "-1", "trade_in_model": "iPhone 12"},
+    {"trade_in_estimate": "0.001", "trade_in_model": "iPhone 12"},
+])
+def test_invalid_trade_estimate(client, invalid):
     assert client.post(BASE + "/entries", json=dict(DATA, **invalid)).status_code == 422

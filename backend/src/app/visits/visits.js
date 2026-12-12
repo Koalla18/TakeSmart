@@ -2,6 +2,7 @@
 
 const $ = id => document.getElementById(id);
 const editor = $('editor');
+if (location.pathname.endsWith('/embedded')) document.body.classList.add('embedded');
 const login = $('login');
 const modal = $('modal');
 const mobile = matchMedia('(max-width: 840px)');
@@ -113,6 +114,51 @@ window.addEventListener('storage', event => {
 });
 
 const money = value => Number(value).toLocaleString('ru-RU', { maximumFractionDigits: 2 }) + ' ₽';
+const amount = id => $(id).value.replace(/\s/g, '').replace(',', '.');
+const validAmount = value => /^\d{1,10}(\.\d{1,2})?$/.test(value);
+const formatted = value => Number(value).toLocaleString('ru-RU', { maximumFractionDigits: 2 });
+
+function difference(price, estimate) {
+  const cents = Math.round(Number(price) * 100) - Math.round(Number(estimate) * 100);
+  return {
+    label: cents < 0 ? 'В пользу клиента' : cents > 0 ? 'К доплате' : 'Без доплаты',
+    value: money(Math.abs(cents) / 100),
+  };
+}
+
+function updateBalance() {
+  const price = amount('price');
+  const estimate = amount('estimate');
+  const box = $('balance');
+  box.hidden = !$('exchange').checked || !validAmount(price) || Number(price) <= 0;
+  if (box.hidden) return;
+  const pending = !validAmount(estimate) || !$('trade').value.trim();
+  const result = pending ? { label: 'Доплата', value: 'После оценки' } : difference(price, estimate);
+  box.classList.toggle('pending', pending);
+  box.querySelector('span').textContent = result.label;
+  box.querySelector('strong').textContent = result.value;
+}
+
+for (const id of ['price', 'estimate']) {
+  $(id).onblur = () => {
+    if (validAmount(amount(id))) $(id).value = formatted(amount(id));
+  };
+}
+
+function rangeLabel(offer) {
+  if (offer.min_price == null || offer.max_price == null) return '';
+  if (Number(offer.min_price) === Number(offer.max_price)) return money(offer.min_price);
+  return formatted(offer.min_price) + '–' + money(offer.max_price);
+}
+
+function fitModel() {
+  const field = $('model');
+  if (!field.clientWidth) return;
+  field.style.height = 'auto';
+  field.style.height = (field.scrollHeight + 2) + 'px';
+}
+window.addEventListener('resize', fitModel);
+
 const zone = 'Europe/Moscow';
 function dayKey(date = new Date()) {
   return date.toLocaleDateString('sv-SE', { timeZone: zone });
@@ -150,7 +196,20 @@ function card(item) {
     contact.append(phone);
   }
   row.append(line, contact);
-  if (item.trade_in_model) row.append(element('div', 'Трейд-ин · ' + item.trade_in_model, 'trade'));
+  if (item.trade_in_model) {
+    const trade = element('div', '', 'trade');
+    trade.append(element('div', 'Трейд-ин · ' + item.trade_in_model));
+    if (item.trade_in_estimate != null) {
+      const delta = difference(item.price, item.trade_in_estimate);
+      const total = element('div', '', 'bar');
+      total.append(element('small', 'Оценка ≈ ' + money(item.trade_in_estimate)),
+        element('b', delta.label + ' · ' + delta.value));
+      trade.append(total);
+    } else {
+      trade.append(element('small', 'Оценка уточняется'));
+    }
+    row.append(trade);
+  }
   if (item.note) row.append(element('p', item.note, 'note'));
 
   const actions = element('div', '', 'actions');
@@ -272,6 +331,13 @@ function autocomplete(input, list, isTrade) {
   input.onblur = close;
   input.oninput = () => {
     close();
+    if (isTrade) {
+      $('range').hidden = true;
+      // При смене устройства нельзя переносить на него оценку предыдущего.
+      if ($('estimate').value) $('estimate').value = '';
+    } else {
+      fitModel();
+    }
     if (!isTrade && suggestedPrice !== null) {
       if ($('price').value === suggestedPrice) $('price').value = '';
       suggestedPrice = null;
@@ -290,17 +356,27 @@ function autocomplete(input, list, isTrade) {
           option.tabIndex = -1;
           option.id = list.id + '-' + i;
           option.setAttribute('role', 'option');
-          if (result.price) option.append(element('strong', money(result.price)));
+          const hint = isTrade ? rangeLabel(result) : result.price ? money(result.price) : '';
+          if (hint) option.append(element('strong', hint));
           option.onmousedown = e => e.preventDefault();
           option.onclick = () => {
+            if (isTrade && input.value.trim() !== result.name) $('estimate').value = '';
             input.value = result.name;
             if (!isTrade) {
-              suggestedPrice = Number(result.price) > 0 ? String(Number(result.price)).replace('.', ',') : '';
+              suggestedPrice = Number(result.price) > 0 ? formatted(result.price) : '';
               $('price').value = suggestedPrice;
             }
             dirty = true;
             close();
-            if (!isTrade) $('price').select();
+            if (isTrade) {
+              $('range').hidden = !hint;
+              $('range').textContent = hint ? 'По справочнику · ' + hint : '';
+              $('estimate').focus();
+            } else {
+              fitModel();
+              $('price').select();
+            }
+            updateBalance();
           };
           list.append(option);
         }
@@ -314,6 +390,12 @@ function autocomplete(input, list, isTrade) {
     }, 170);
   };
   input.onkeydown = event => {
+    if (!isTrade && event.key === 'Enter' && (list.hidden || index < 0)) {
+      event.preventDefault();
+      close();
+      $('price').focus();
+      return;
+    }
     if (list.hidden) return;
     if (event.key === 'Escape') { event.preventDefault(); close(); return; }
     const options = list.querySelectorAll('button');
@@ -342,6 +424,7 @@ autocomplete($('trade'), $('trades'), true);
 function updateTrade() {
   $('tradeField').hidden = !$('exchange').checked;
   $('trade').required = $('exchange').checked;
+  updateBalance();
 }
 $('exchange').onchange = () => {
   updateTrade();
@@ -365,11 +448,26 @@ $('today').onclick = () => chooseDay(dayKey());
 $('tomorrow').onclick = () => chooseDay(tomorrow());
 $('unknown').onclick = () => chooseDay('');
 
+for (const button of document.querySelectorAll('[data-minutes]')) {
+  button.onclick = () => {
+    const next = new Date(Date.now() + Number(button.dataset.minutes) * 60000);
+    setDay(dayKey(next));
+    $('time').value = next.toLocaleTimeString('en-GB', { timeZone: zone, hour: '2-digit', minute: '2-digit' });
+    dirty = true;
+  };
+}
+
 let dirty = false;
-editor.oninput = () => { dirty = true; };
+editor.oninput = () => {
+  dirty = true;
+  editor.querySelector('.error').textContent = '';
+  updateBalance();
+};
 function resetForm() {
   editor.reset();
   editor.scrollTop = 0;
+  $('range').hidden = true;
+  $('model').style.height = '';
   editing = null;
   dirty = false;
   editor.querySelector('.error').textContent = '';
@@ -391,12 +489,13 @@ function openForm(item) {
     $('save').textContent = 'Сохранить изменения';
     $('cancel').hidden = false;
     $('model').value = item.model;
-    $('price').value = String(Number(item.price)).replace('.', ',');
+    $('price').value = formatted(item.price);
     $('visitor').value = item.visitor || '';
     $('phone').value = item.phone;
     $('note').value = item.note || '';
     $('exchange').checked = Boolean(item.trade_in_model);
     $('trade').value = item.trade_in_model || '';
+    if (item.trade_in_estimate != null) $('estimate').value = formatted(item.trade_in_estimate);
     updateTrade();
     setDay(item.visit_date || '');
     $('time').value = item.visit_time?.slice(0, 5) || '';
@@ -408,7 +507,9 @@ function openForm(item) {
   } else {
     editor.scrollIntoView({ block: 'nearest' });
   }
-  $('model').focus();
+  fitModel();
+  if (!mobile.matches || !item) $('model').focus();
+  if (item) $('model').setSelectionRange(0, 0);
 }
 $('new').onclick = () => openForm(null);
 $('cancel').onclick = () => {
@@ -426,15 +527,22 @@ mobile.onchange = () => {
     modal.showModal();
   }
   $('cancel').hidden = !editing && !mobile.matches;
+  fitModel();
 };
 editor.onsubmit = async event => {
   event.preventDefault();
   if ($('save').disabled) return;
   const errorBox = editor.querySelector('.error');
   errorBox.textContent = '';
-  const price = $('price').value.replace(/\s/g, '').replace(',', '.');
+  const price = amount('price');
+  const estimate = $('exchange').checked ? amount('estimate') : '';
   const phone = $('phone').value.trim();
-  if (!/^\d{1,10}(\.\d{1,2})?$/.test(price) || Number(price) <= 0) {
+  if (estimate && !validAmount(estimate)) {
+    errorBox.textContent = 'Укажите оценку в рублях или оставьте поле пустым';
+    $('estimate').focus();
+    return;
+  }
+  if (!validAmount(price) || Number(price) <= 0) {
     errorBox.textContent = 'Укажите цену в рублях, например 89 900';
     return;
   }
@@ -443,7 +551,8 @@ editor.onsubmit = async event => {
     return;
   }
   const data = {
-    model: $('model').value.trim(), price, phone,
+    model: $('model').value.trim().replace(/\s+/g, ' '), price, phone,
+    trade_in_estimate: estimate || null,
     trade_in_model: $('exchange').checked ? $('trade').value.trim() : null,
     visitor: $('visitor').value.trim() || null, note: $('note').value.trim() || null,
     visit_date: $('day').value || null, visit_time: $('time').value || null,

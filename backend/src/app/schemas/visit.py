@@ -12,6 +12,7 @@ class VisitInput(BaseModel):
     model: str = Field(min_length=1, max_length=600)
     price: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
     trade_in_model: str | None = Field(None, min_length=1, max_length=600)
+    trade_in_estimate: Decimal | None = Field(None, ge=0, max_digits=12, decimal_places=2)
     visitor: str | None = Field(None, max_length=120)
     phone: str
     visit_date: date | None = None
@@ -27,7 +28,9 @@ class VisitInput(BaseModel):
         return digits.lstrip("+")
 
     @model_validator(mode="after")
-    def check_schedule(self):
+    def check_visit(self):
+        if self.trade_in_estimate is not None and not self.trade_in_model:
+            raise ValueError("Укажите модель устройства для трейд-ина")
         if self.visit_time is not None:
             if not self.visit_date:
                 raise ValueError("Выберите дату визита")
@@ -68,3 +71,5 @@ class VisitPage(BaseModel):
 class Suggestion(BaseModel):
     name: str
     price: Decimal | None = None
+    min_price: Decimal | None = None
+    max_price: Decimal | None = None

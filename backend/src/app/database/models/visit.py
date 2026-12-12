@@ -17,6 +17,7 @@ class Visit(Base):
     model: Mapped[str] = mapped_column(String(600))
     price: Mapped[Decimal] = mapped_column(Numeric(12, 2))
     trade_in_model: Mapped[str | None] = mapped_column(String(600))
+    trade_in_estimate: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     visitor: Mapped[str | None] = mapped_column(String(120))
     phone: Mapped[str] = mapped_column(String(15))
     # Местные дата и время магазина (Москва). Можно договориться только о дне.

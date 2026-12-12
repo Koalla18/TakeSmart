@@ -122,3 +122,55 @@ body:has(dialog[open]) {overflow:hidden}
   input[type=date],input[type=time] {padding-inline:6px}
   article strong {font-size:16px}
 }
+
+/* Журнал в общем меню админки */
+.embedded {background:#07090d; min-height:100dvh}
+.embedded header {display:none}
+.embedded main.wrap {width:100%; padding:0 0 16px; gap:24px}
+.embedded #side .panel {top:0; max-height:calc(100dvh - 8px)}
+.embedded h1 {font-size:30px}
+html:has(.embedded) {background:#07090d}
+
+.form-head h2 {display:flex; gap:10px; align-items:center}
+.form-head h2::before {content:''; width:4px; height:21px; border-radius:5px; background:var(--gold)}
+#editor {--pad:22px; padding:var(--pad) var(--pad) 0; scroll-padding-bottom:126px}
+#model {display:block; min-height:46px; height:46px; resize:none; overflow:hidden; line-height:22px; font-weight:550; overflow-wrap:anywhere}
+#price,#estimate {font-weight:600; font-variant-numeric:tabular-nums}
+#price::placeholder,#estimate::placeholder {font-weight:400}
+.switch:has(:checked) {border:1px solid #6e5924; background:#352e19; color:var(--gold)}
+#tradeField {background:#1b2230; border:1px solid #334157; padding:13px; border-radius:14px}
+#tradeField label {color:#c5d9fa}
+#tradeField input {background:#111722; border-color:#354259}
+#tradeField .options button {flex-wrap:wrap; gap:4px 8px}
+#range {display:block; margin-top:7px; color:#9bbcf4; font-variant-numeric:tabular-nums}
+.estimate {margin-top:12px}
+.contact-fields {grid-template-columns:minmax(0, 2fr) minmax(0, 3fr)}
+.offsets {display:flex; gap:6px; justify-content:space-between; margin-top:-4px}
+.offsets button {flex:1; font-size:13px; padding:6px 1px; color:#c5cede; background:transparent; border-color:#343b46; border-radius:9px}
+.offsets button:hover {color:var(--gold); border-color:#766431}
+#note {min-height:46px; line-height:22px}
+#editor footer {position:sticky; bottom:0; margin:0 calc(-1 * var(--pad)); padding:12px var(--pad) var(--pad); background:var(--panel); border-top:1px solid var(--line); border-radius:0 0 20px 20px}
+#balance {flex-wrap:wrap; margin-bottom:12px; color:var(--text); font-size:15px; font-weight:550; gap:4px}
+#balance strong {color:var(--green); font-size:21px; font-variant-numeric:tabular-nums; letter-spacing:-.4px}
+#balance.pending strong {font-size:14px; color:var(--sub); font-weight:500}
+.trade {padding:11px 13px; border-radius:11px; background:#1c2432; color:#c1d9ff; margin-top:12px}
+.trade .bar {flex-wrap:wrap; gap:4px 10px; margin-top:4px}
+.trade b {color:var(--green); font-weight:600}
+.trade small {color:#afbdd3}
+@media (max-width:1000px), (max-height:900px) {
+  #editor {--pad:16px}
+}
+@media (max-width:840px) {
+  #editor {--pad:16px}
+  #modal {scroll-padding-bottom:130px}
+  #modal #editor {padding-bottom:0}
+  #modal footer {padding-bottom:calc(var(--pad) + env(safe-area-inset-bottom))}
+}
+@media (max-width:400px) {
+  .contact-fields {grid-template-columns:1fr}
+  #tradeField {padding:10px}
+  .offsets button {font-size:12px}
+  .form-head h2 {font-size:19px}
+  .switch {font-size:13px}
+  .tabs {gap:12px}
+}

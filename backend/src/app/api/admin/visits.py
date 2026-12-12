@@ -33,6 +33,13 @@ async def visit_page():
     return FileResponse(assets / "index.html", headers=headers)
 
 
+@router.get("/embedded", include_in_schema=False)
+async def embedded_page():
+    # Only the admin tab may frame the journal, and only from the same origin.
+    policy = headers["Content-Security-Policy"].replace("frame-ancestors 'none'", "frame-ancestors 'self'")
+    return FileResponse(assets / "index.html", headers={**headers, "Content-Security-Policy": policy})
+
+
 # Расширения .js и .css на витрине перехватывает статический location nginx.
 @router.get("/style", include_in_schema=False)
 async def visit_style():
@@ -56,7 +63,7 @@ _ALIASES = {
 }
 
 
-@api.get("/suggest")
+@api.get("/suggest", response_model_exclude_unset=True)
 async def suggest(
     q: str = Query(min_length=1, max_length=100),
     trade_in: bool = False,
@@ -66,13 +73,14 @@ async def suggest(
     if not tokens:
         return []
     if trade_in:
-        names = await db.scalars(
-            select(TradeInOffer.name).where(
+        offers = await db.execute(
+            select(TradeInOffer.name, func.min(TradeInOffer.min_price), func.max(TradeInOffer.max_price)).where(
                 TradeInOffer.is_active,
                 *(TradeInOffer.name.icontains(t, autoescape=True) for t in tokens),
-            ).distinct().order_by(TradeInOffer.name).limit(10)
+            ).group_by(TradeInOffer.name).order_by(TradeInOffer.name).limit(10)
         )
-        return [Suggestion(name=n) for n in names]
+        return [Suggestion(name=name, price=None, min_price=low, max_price=high)
+                for name, low, high in offers]
 
     variant = ProductVariant
     label = Product.name + func.coalesce(" — " + variant.name, "")
@@ -142,7 +150,11 @@ async def _for_edit(db: AsyncSession, visit_id: UUID, version: int) -> Visit:
 @api.put("/entries/{visit_id}", response_model=VisitOut)
 async def edit(visit_id: UUID, body: VisitEdit, db: AsyncSession = Depends(get_db)):
     visit = await _for_edit(db, visit_id, body.version)
-    for field, value in body.model_dump(exclude={"version"}).items():
+    values = body.model_dump(exclude={"version"})
+    # Старые вкладки не передают оценку. Сохраняем её для того же устройства.
+    if "trade_in_estimate" not in body.model_fields_set and body.trade_in_model == visit.trade_in_model:
+        values.pop("trade_in_estimate")
+    for field, value in values.items():
         setattr(visit, field, value)
     await db.commit()
     return visit

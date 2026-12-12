@@ -52,27 +52,36 @@
     </section>
     <aside id="side">
       <form class="panel" id="editor" autocomplete="off" method="post">
-        <div class="bar">
+        <div class="bar form-head">
           <h2 id="title">Новая заявка</h2>
           <button id="cancel" type="button">Закрыть</button>
         </div>
         <div class="fields">
           <div class="combo wide">
-            <label for="model">Модель</label>
-            <input id="model" placeholder="Например, iPhone 17 Pro" maxlength="600" required>
+            <label for="model">Что покупает клиент</label>
+            <textarea id="model" rows="1" placeholder="Найти модель или вписать свою" maxlength="600" required></textarea>
             <div class="options" id="models" hidden></div>
           </div>
           <label>Цена, ₽<input inputmode="decimal" placeholder="0" id="price" required maxlength="18"></label>
-          <label class="switch">Трейд-ин<input type="checkbox" id="exchange" role="switch"></label>
-          <div class="combo wide" id="tradeField" hidden>
-            <label for="trade">Что сдаёт клиент</label>
-            <input id="trade" placeholder="Модель и память" maxlength="600">
-            <div class="options" id="trades" hidden></div>
+          <label class="switch">Трейд-ин<input type="checkbox" id="exchange" role="switch" aria-controls="tradeField"></label>
+          <div class="wide" id="tradeField" hidden>
+            <div class="combo">
+              <label for="trade">Что сдаёт клиент</label>
+              <input id="trade" placeholder="Модель и память" maxlength="600">
+              <div class="options" id="trades" hidden></div>
+            </div>
+            <div class="estimate">
+              <label for="estimate">Предварительная оценка, ₽</label>
+              <input id="estimate" inputmode="decimal" maxlength="18" placeholder="Пока не оценили" aria-describedby="range">
+              <small id="range" hidden></small>
+            </div>
           </div>
         </div>
+        <div class="fields contact-fields">
+          <label>Имя или ник<input id="visitor" maxlength="120" placeholder="Если известно"></label>
+          <label>Телефон или 4 цифры<input type="tel" id="phone" required maxlength="28" placeholder="Номер или 0042"></label>
+        </div>
         <div class="fields">
-          <label class="wide">Кто приедет<input id="visitor" maxlength="120" placeholder="Имя или ник, если известны"></label>
-          <label class="wide">Телефон или последние 4 цифры<input type="tel" id="phone" required maxlength="28" placeholder="+7 900 000-00-00 или 0042"></label>
           <div class="wide">
             <div class="bar">
               <label for="day">Когда приедет</label>
@@ -86,10 +95,20 @@
           </div>
           <input id="day" type="date" aria-label="Дата визита">
           <input id="time" type="time" aria-label="Время визита">
-          <label class="wide">Заметка<textarea id="note" rows="2" maxlength="2000" placeholder="Цвет, комплектация, условия обмена…"></textarea></label>
+          <div class="wide offsets" aria-label="Время от текущего момента">
+            <button type="button" data-minutes="30">Через 30 мин</button>
+            <button type="button" data-minutes="60">Через час</button>
+            <button type="button" data-minutes="120">Через 2 ч</button>
+          </div>
+          <label class="wide">Заметка<textarea id="note" rows="1" maxlength="2000" placeholder="Комплектация, состояние, договорённости…"></textarea></label>
         </div>
-        <div class="error" role="alert"></div>
-        <button class="primary" id="save">Создать заявку</button>
+        <footer>
+          <div id="balance" class="bar" aria-live="polite" hidden>
+            <span></span><strong></strong>
+          </div>
+          <div class="error" role="alert"></div>
+          <button class="primary" id="save">Создать заявку</button>
+        </footer>
       </form>
     </aside>
   </main>
