@@ -6,18 +6,11 @@
   /installs/orders                      — заказы (админка)
   /installs/public/*                    — витрина и персональная страница заказа /i/<token>
 
-Как это работает: приложения, которых больше нет в App Store, остаются в истории покупок
-Apple ID салона. На время установки на телефоне покупателя в разделе «Контент и покупки»
-вводится этот Apple ID, выбранное скачивается из App Store, после чего покупатель возвращает
-свой аккаунт. iCloud покупателя не трогается.
-
-Пароль Apple ID салона на сервере не хранится и отсюда никуда не отдаётся: его знает и вводит
-сотрудник. Код подтверждения, который сотрудник передаёт покупателю через страницу заказа,
-хранится в Redis в зашифрованном виде до истечения CODE_FRESH_SECONDS.
+Историю обновляет помощник на Mac. В заказах передаются только запросы помощи,
+без паролей и одноразовых кодов Apple.
 """
 from __future__ import annotations
 
-import re
 import secrets
 import time
 from datetime import datetime, timedelta, timezone
@@ -25,24 +18,23 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import httpx
-from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
 from fastapi.responses import Response
 from pydantic import ValidationError
-from redis.exceptions import RedisError
 
 from src.app.api.admin.endpoints import get_current_admin
-from src.app.core.integration_secrets import open_sealed, seal
 from src.app.core.logger import get_logger
 from src.app.core.push_service import send_push_to_all
 from src.app.database.models.admin import Admin
+from src.app.database.repositories.iphone_install_repository import station_online
+from src.app.schemas.iphone_install import StationCommandIn
+from src.app.api.routers.installs import admin_station_command
 from src.app.database.models.install_order import InstallAccount, InstallApp, InstallOrder
 from src.app.database.unit_of_work import UnitOfWork
 from src.app.core.security import get_password_hash, verify_password
-from src.app.redis import client as redis_client
 from src.app.schemas.install_order import (
     AccountIn, AccountOut, AccountPatch, AppBulkIn, AppCreate, AppOut, AppPatch, ImportIn, ImportOut,
-    InstallsConfig, OrderActionIn, OrderAppPatch, OrderCodeIn, OrderCreateIn, OrderOut, OrderStatsOut,
+    InstallsConfig, OrderActionIn, OrderAppPatch, OrderCreateIn, OrderOut, OrderStatsOut,
     PublicAppDoneIn, PublicCatalogApp, PublicCatalogOut, PublicCodeState, PublicFinishIn,
     PublicOrderCreatedOut, PublicOrderCreateIn, PublicOrderOut, PublicStaffCheckIn, PublicStaffOrderIn, StaffCodeIn,
     StoreCheckIn, StoreCheckOut,
@@ -56,7 +48,6 @@ CONFIG_KEY = "installs_config"
 MAX_EVENTS = 100
 OPEN_STATUSES = ("new", "ready", "active")
 
-CODE_FRESH_SECONDS = 90
 CODE_REQUEST_GAP_SECONDS = 20
 
 # Заявки с сайта: не больше PUBLIC_CREATE_LIMIT с одного адреса в час
@@ -137,26 +128,6 @@ def _events(order: InstallOrder | None, who: str, msg: str) -> list[dict[str, An
     return log[-MAX_EVENTS:]
 
 
-def _code_key(order_id: UUID, delivered_at: datetime) -> str:
-    return f"takesmart:installs:code:{order_id}:{delivered_at.isoformat()}"
-
-
-async def _fresh_code(order: InstallOrder) -> tuple[str, int] | None:
-    delivered = order.code_delivered_at
-    if order.status != "active" or delivered is None or _code_waiting(order):
-        return None
-    age = (_now() - delivered).total_seconds()
-    redis = redis_client.redis_pool
-    if age >= CODE_FRESH_SECONDS or redis is None:
-        return None
-    try:
-        value = await redis.get(_code_key(order.id, delivered))
-        return (open_sealed(value, "install-code"), max(0, int(age))) if value else None
-    except (RedisError, InvalidToken):
-        logger.warning("install_code_unavailable")
-        return None
-
-
 def _code_waiting(order: InstallOrder) -> bool:
     return order.status == "active" and order.code_requested_at is not None and (
         order.code_delivered_at is None or order.code_delivered_at < order.code_requested_at)
@@ -179,7 +150,6 @@ async def _expire(uow: UnitOfWork, order: InstallOrder) -> tuple[InstallOrder, b
 
 async def _order_out(order: InstallOrder, cfg: InstallsConfig, accounts: dict[UUID, InstallAccount]) -> OrderOut:
     acc = accounts.get(order.account_id) if order.account_id else None
-    fresh = await _fresh_code(order)
     return OrderOut(
         id=order.id, number=order.number, token=order.token, account_id=order.account_id,
         account_label=(acc.label if acc else order.account_label), apple_id=(acc.apple_id if acc else None),
@@ -188,7 +158,7 @@ async def _order_out(order: InstallOrder, cfg: InstallsConfig, accounts: dict[UU
         created_by=order.created_by, created_at=order.created_at, paid_at=order.paid_at, started_at=order.started_at,
         expires_at=order.expires_at, finished_at=order.finished_at, seconds_left=_seconds_left(order),
         code_requests=order.code_requests, code_limit=cfg.code_limit, code_requested_at=order.code_requested_at,
-        code_value=(fresh[0] if fresh else None), code_delivered_at=order.code_delivered_at,
+        code_value=None, code_delivered_at=order.code_delivered_at,
         code_waiting=_code_waiting(order), events=order.events or [], rating=order.rating, feedback=order.feedback,
     )
 
@@ -196,24 +166,13 @@ async def _order_out(order: InstallOrder, cfg: InstallsConfig, accounts: dict[UU
 BANK_WORDS = ("банк", "bank", "сбер", "втб", "тинькофф", "халва")
 
 
-def _norm_name(name: str | None) -> str:
-    low = (name or "").lower().replace("ё", "е")
-    return " ".join(re.sub(r"[^0-9a-zа-я]+", " ", low).split())
-
-
-def _match_pool_by_name(name: str, pool_by_name: dict[str, InstallApp]) -> InstallApp | None:
-    """Запись пула для покупки, у которой bundle_id не совпал: по точному названию или по началу
-    названия («Сбербанк Онлайн» → «СберБанк Онлайн — с Салютом»). Короткие однословные названия
-    по началу не сравниваем, чтобы «Яндекс» не съел «Яндекс Карты»."""
-    key = _norm_name(name)
-    if not key:
-        return None
-    if key in pool_by_name:
-        return pool_by_name[key]
-    for pkey, row in pool_by_name.items():
-        if (" " in pkey or len(pkey) >= 9) and key.startswith(pkey + " "):
-            return row
-    return None
+def _previous_names(aliases: str | None, old_name: str, new_name: str) -> str | None:
+    """Сохраняем прошлое имя целиком, не вытесняя заданные вручную слова."""
+    terms = [part.strip() for part in (aliases or "").split(",") if part.strip()]
+    if old_name.casefold() in {new_name.casefold(), *(t.casefold() for t in terms)}:
+        return aliases
+    merged = ", ".join([*terms, old_name])
+    return merged if len(merged) <= 500 else aliases
 
 
 def _guess_bank(name: str, genre: str | None) -> bool:
@@ -224,6 +183,8 @@ def _guess_bank(name: str, genre: str | None) -> bool:
 def _pool_meta(app: InstallApp, pool: dict[str, InstallApp]) -> tuple[str | None, bool, str | None]:
     """Группа, пометка «банк» и иконка: у записи аккаунта их может не быть — берём из общего пула."""
     ref = pool.get(app.bundle_id) if app.account_id is not None else None
+    if ref and app.store_id and ref.store_id and app.store_id != ref.store_id:
+        ref = None
     category = app.category or (ref.category if ref else None)
     is_bank = app.is_bank or bool(ref and ref.is_bank)
     icon = app.icon_url or (ref.icon_url if ref else None)
@@ -242,6 +203,8 @@ async def _resolve_account(uow: UnitOfWork, apps: list[InstallApp], want: UUID |
                             "Выбранные приложения привязаны к разным Apple ID салона. Оформите их отдельными заказами: "
                             "на телефоне одновременно вводится только один аккаунт.")
     if want is not None:
+        if owned and want not in owned:
+            raise HTTPException(422, "Выберите версию приложения из покупок выбранного Apple ID")
         acc = await uow.install_accounts.get_by_id(want)
         if not acc:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Apple ID салона не найден")
@@ -261,7 +224,7 @@ async def _pick_apps(uow: UnitOfWork, app_ids: list[UUID], *, public: bool,
     if len(rows) != len(ids):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Приложение не найдено в каталоге — обновите страницу")
     apps = [rows[i] for i in ids]
-    if public and any(not a.is_active for a in apps):
+    if any(a.in_history is False for a in apps) or (public and any(not a.is_active for a in apps)):
         raise HTTPException(status.HTTP_409_CONFLICT, "Часть приложений больше недоступна — обновите страницу")
     account = await _resolve_account(uow, apps, want_account_id)
     if public and account and not account.is_active:
@@ -273,7 +236,8 @@ def _order_apps(apps: list[InstallApp], pool: dict[str, InstallApp] | None = Non
     pool = pool or {}
     return [{
         "key": uuid4().hex[:10], "app_id": str(a.id), "bundle_id": a.bundle_id, "store_id": a.store_id,
-        "name": a.title or a.name, "icon_url": _pool_meta(a, pool)[2], "version": a.version, "status": "pending",
+        "name": a.title or a.name, "purchase_name": a.name, "staff_label": a.staff_label,
+        "icon_url": _pool_meta(a, pool)[2], "version": a.version, "status": "pending",
     } for a in apps]
 
 
@@ -320,6 +284,8 @@ async def patch_account(account_id: UUID, body: AccountPatch) -> AccountOut:
         if not account:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Аккаунт не найден")
         if data:
+            if "apple_id" in data and (data["apple_id"] or "").lower() != account.apple_id.lower():
+                raise HTTPException(409, "Добавьте новый Apple ID отдельно, чтобы не смешать истории покупок")
             account = await uow.install_accounts.update(account_id, **data)
             await uow.commit()
         return _account_out(account, await uow.install_apps.counts())
@@ -337,32 +303,59 @@ async def delete_account(account_id: UUID) -> Response:
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+async def _purchase_station(uow: UnitOfWork, account_id: UUID, station_id: UUID):
+    account = await uow.install_accounts.get_by_id(account_id)
+    station = await uow.install_stations.get_by_id(station_id)
+    if not account or not station:
+        raise HTTPException(404, "Аккаунт или помощник не найден")
+    if not station.is_active or not station_online(station):
+        raise HTTPException(409, "Помощник на Mac не на связи")
+    state = station.state or {}
+    apple = state.get("apple") or {}
+    console = state.get("console") or {}
+    if console.get("simulate"):
+        raise HTTPException(409, "В режиме демонстрации импорт отключён")
+    if not apple.get("logged_in"):
+        raise HTTPException(409, "Завершите вход на Mac")
+    expected = (mask_email(account.apple_id) or "").casefold()
+    if not expected or expected != str(apple.get("email") or "").casefold():
+        raise HTTPException(409, "На Mac другой Apple ID. Проверьте выбранный аккаунт.")
+    # Older helpers only report the masked address. Never guess between two matching accounts.
+    if any(a.id != account_id and (mask_email(a.apple_id) or "").casefold() == expected
+           for a in await uow.install_accounts.list_all()):
+        raise HTTPException(409, "Несколько Apple ID с одинаковой маской. Нельзя однозначно выбрать историю.")
+    return station
+
+
+@router.post("/accounts/{account_id}/refresh", dependencies=ADMIN)
+async def refresh_catalog(account_id: UUID, body: ImportIn) -> dict:
+    async with UnitOfWork() as uow:
+        station = await _purchase_station(uow, account_id, body.station_id)
+        state = station.state or {}
+        if state.get("busy") or (state.get("console") or {}).get("purchases_loading"):
+            raise HTTPException(409, "Дождитесь завершения текущей операции на Mac")
+        version = station.purchases_version or 0
+    await admin_station_command(body.station_id, StationCommandIn(type="refresh_purchases", payload={}))
+    return {"after_version": version}
+
+
 @router.post("/accounts/{account_id}/import", response_model=ImportOut, dependencies=ADMIN,
-             summary="Заполнить каталог из истории покупок, которую прочитал помощник на Mac")
+             summary="Сохранить обновлённую историю покупок")
 async def import_catalog(account_id: UUID, body: ImportIn) -> ImportOut:
     async with UnitOfWork() as uow:
-        account = await uow.install_accounts.get_by_id(account_id)
-        if not account:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "Аккаунт не найден")
-        station = await uow.install_stations.get_by_id(body.station_id)
-        if not station:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "Помощник не найден")
-        apple = (station.state or {}).get("apple") or {}
+        station = await _purchase_station(uow, account_id, body.station_id)
+        state = station.state or {}
+        if body.after_version is None:
+            raise HTTPException(409, "Обновите страницу и запросите новую историю на Mac")
+        if (station.purchases_version or 0) <= body.after_version or (state.get("console") or {}).get("purchases_loading"):
+            raise HTTPException(409, {"code": "reading", "message": "Mac читает историю покупок"})
         purchases = station.purchases or []
-        if not apple.get("logged_in") or not purchases:
-            raise HTTPException(status.HTTP_409_CONFLICT,
-                                "На помощнике не выполнен вход в Apple ID или история покупок ещё читается. "
-                                "Откройте вкладку «По кабелю», войдите в аккаунт салона и дождитесь списка.")
-        expected, got = mask_email(account.apple_id), apple.get("email")
-        if not body.force and (not got or (expected or "").lower() != str(got).lower()):
-            raise HTTPException(status.HTTP_409_CONFLICT, {
-                "code": "account_mismatch",
-                "message": f"На помощнике сейчас введён другой Apple ID ({got or 'неизвестно'}), а каталог заполняется для {expected}.",
-                "station_email": got, "account_email": expected,
-            })
+        if not purchases or (state.get("apple") or {}).get("purchases_count") != len(purchases):
+            raise HTTPException(409, "Пустая или неполная история. Прежний каталог сохранён.")
+        checked_at = _now()
+        seen = set()
         known = await uow.install_apps.by_bundle(account_id)
         pool = await uow.install_apps.by_bundle(None)
-        pool_by_name = {_norm_name(r.name): r for r in pool.values()}
         created_ids: list[UUID] = []
         updated = 0
         new_rows: list[InstallApp] = []
@@ -370,23 +363,19 @@ async def import_catalog(account_id: UUID, body: ImportIn) -> ImportOut:
             bundle = str(p.get("bundle_id") or "").strip()[:200]
             if not bundle:
                 continue
+            seen.add(bundle)
             name = str(p.get("name") or bundle).strip()[:200] or bundle
-            store_id = p.get("id") if isinstance(p.get("id"), int) and p.get("id") > 0 else None
+            raw_id = str(p.get("id") or "")
+            store_id = int(raw_id) if raw_id.isascii() and raw_id.isdigit() and len(raw_id) <= 16 and int(raw_id) else None
             icon = p.get("icon") if isinstance(p.get("icon"), str) and p.get("icon").startswith("https://") else None
             version = str(p.get("version"))[:40] if p.get("version") else None
             genre = str(p.get("genre"))[:80] if p.get("genre") else None
             row = known.get(bundle)
-            ref = pool.get(bundle)  # это приложение уже есть в общем пуле
-            if ref is None:
-                # bundle в пуле был указан неточно — узнаём приложение по названию и исправляем запись пула
-                guess = _match_pool_by_name(name, pool_by_name)
-                if guess is not None and guess.bundle_id not in known and guess.bundle_id != bundle:
-                    pool.pop(guess.bundle_id, None)
-                    guess.bundle_id = bundle
-                    if store_id and not guess.store_id:
-                        guess.store_id = store_id
-                    pool[bundle] = guess
-                    ref = guess
+            # Одинаковое название у разных разработчиков не доказывает идентичность.
+            # Привязываем автоматически только по bundle, не переписываем исходную запись.
+            ref = pool.get(bundle)
+            if ref and store_id and ref.store_id and ref.store_id != store_id:
+                ref = None
             is_bank = bool(ref.is_bank) if ref else _guess_bank(name, genre)
             category = (ref.category if ref else None) or ("Банки" if is_bank else None)
             if row is None:
@@ -394,13 +383,27 @@ async def import_catalog(account_id: UUID, body: ImportIn) -> ImportOut:
                 # Совпало с пулом — показываем так же, как в пуле; прочие покупки (игры и т.п.) — скрытыми
                 new_rows.append(InstallApp(
                     id=app_id, account_id=account_id, store_id=store_id, bundle_id=bundle, name=name,
+                    in_history=True, history_checked_at=checked_at,
                     icon_url=(icon[:500] if icon else (ref.icon_url if ref else None)), version=version, genre=genre,
                     category=category, is_bank=is_bank, source="import", is_active=bool(ref and ref.is_active),
+                    title=ref.title if ref else None, staff_label=ref.staff_label if ref else None,
+                    search_aliases=ref.search_aliases if ref else None,
                     sort=(ref.sort if ref else 10000)))
                 created_ids.append(app_id)
                 known[bundle] = new_rows[-1]
                 continue
-            changed = False
+            changed = row.in_history is not True
+            row.in_history, row.history_checked_at = True, checked_at
+            if row.name != name:
+                row.search_aliases = _previous_names(row.search_aliases, row.name, name)
+            if store_id and row.store_id != store_id:
+                row.in_store = None
+                if row.store_id:
+                    # A changed Store ID needs a fresh review before another sale.
+                    row.is_active = False
+            if row.source != "import":
+                row.source = "import"
+                changed = True
             for field, value in (("name", name), ("store_id", store_id), ("version", version), ("genre", genre),
                                  ("icon_url", icon[:500] if icon else None)):
                 if value is not None and getattr(row, field) != value:
@@ -416,11 +419,18 @@ async def import_catalog(account_id: UUID, body: ImportIn) -> ImportOut:
                 row.icon_url = ref.icon_url
                 changed = True
             updated += int(changed)
+        if not seen:
+            raise HTTPException(409, "В истории нет распознанных приложений")
+        missing = 0
+        for bundle, row in known.items():
+            if row.source == "import" and bundle not in seen:
+                row.in_history, row.history_checked_at = False, checked_at
+                missing += 1
         if new_rows:
             uow.install_apps.session.add_all(new_rows)
         await uow.commit()
     logger.info("install_catalog_imported", account=str(account_id), total=len(purchases), created=len(created_ids), updated=updated)
-    return ImportOut(total=len(purchases), created=len(created_ids), updated=updated, created_ids=created_ids)
+    return ImportOut(total=len(purchases), created=len(created_ids), updated=updated, created_ids=created_ids, missing=missing)
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -446,7 +456,8 @@ async def create_app(body: AppCreate) -> AppOut:
         app = await uow.install_apps.create(
             account_id=body.account_id, name=body.name, bundle_id=body.bundle_id, store_id=body.store_id,
             icon_url=body.icon_url, version=body.version, category=body.category, is_bank=body.is_bank,
-            source="manual", is_active=True)
+            title=body.title, staff_label=body.staff_label, search_aliases=body.search_aliases,
+            staff_note=body.staff_note, source="manual", is_active=body.is_active)
         await uow.commit()
         return AppOut.model_validate(app)
 
@@ -480,11 +491,17 @@ async def check_store(body: StoreCheckIn) -> StoreCheckOut:
                     logger.warning("install_store_check_failed", error=str(exc), size=len(chunk))
                     failed_ids.update(chunk)
         in_store = removed = 0
+        mismatches = 0
         for a in apps:
             sid = int(a.store_id)
             if sid in failed_ids:
                 continue
             item = found.get(sid)
+            # Не выдаём QR другого приложения даже при существующем числовом ID.
+            if item and str(item.get("bundleId") or "").casefold() != a.bundle_id.casefold():
+                a.in_store = None
+                mismatches += 1
+                continue
             a.in_store = item is not None
             if item:
                 in_store += 1
@@ -496,20 +513,31 @@ async def check_store(body: StoreCheckIn) -> StoreCheckOut:
             else:
                 removed += 1
         await uow.commit()
-    return StoreCheckOut(checked=in_store + removed, in_store=in_store, removed=removed, failed=len(failed_ids))
+    return StoreCheckOut(checked=in_store + removed, in_store=in_store, removed=removed, failed=len(failed_ids) + mismatches)
 
 
 @router.patch("/catalog/{app_id}", response_model=AppOut, dependencies=ADMIN)
 async def patch_app(app_id: UUID, body: AppPatch) -> AppOut:
     data = body.model_dump(exclude_unset=True)
-    if "title" in data:
-        data["title"] = (data["title"] or "").strip() or None
     async with UnitOfWork() as uow:
         app = await uow.install_apps.get_by_id(app_id)
         if not app:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Приложение не найдено")
+        if "name" in data:
+            name = (data["name"] or "").strip()
+            if not name:
+                raise HTTPException(422, "Укажите название в покупках")
+            if app.source == "import" and app.name != name:
+                raise HTTPException(422, "Имя из покупок обновляет станция. Измените название для сотрудников.")
+            if app.name != name:
+                data["search_aliases"] = _previous_names(data.get("search_aliases", app.search_aliases), app.name, name)
+            data["name"] = name
+        if "store_id" in data and data["store_id"] != app.store_id:
+            data["in_store"] = None
         if "bundle_id" in data:
             new_bundle = (data["bundle_id"] or "").strip()
+            if len(new_bundle) < 3:
+                raise HTTPException(422, "Укажите Bundle ID")
             if new_bundle == app.bundle_id:
                 data.pop("bundle_id")
             elif app.account_id is not None:
@@ -518,6 +546,7 @@ async def patch_app(app_id: UUID, body: AppPatch) -> AppOut:
                 raise HTTPException(status.HTTP_409_CONFLICT, "Такой bundle ID уже есть в общем пуле")
             else:
                 data["bundle_id"] = new_bundle
+                data["in_store"] = None
         if data:
             app = await uow.install_apps.update(app_id, **data)
             await uow.commit()
@@ -712,9 +741,13 @@ async def order_action(order_id: UUID, body: OrderActionIn) -> OrderOut:
                 raise HTTPException(status.HTTP_409_CONFLICT, "Заказ и так открыт")
             data = {"status": "ready", "finished_at": None, "expires_at": None,
                     "events": _events(order, "admin", "Заказ открыт заново")}
+        elif act == "ack_help":
+            if not _code_waiting(order):
+                raise HTTPException(409, "Нет запроса помощи")
+            data = {"code_delivered_at": now, "events": _events(order, "admin", "Сотрудник принял запрос помощи")}
         elif act == "reset_codes":
             data = {"code_requests": 0, "code_requested_at": None, "code_delivered_at": None,
-                    "events": _events(order, "admin", "Счётчик кодов сброшен")}
+                    "events": _events(order, "admin", "Счётчик запросов помощи сброшен")}
         elif act == "set_mode":
             if not body.mode:
                 raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Не указано, где идёт установка")
@@ -722,28 +755,6 @@ async def order_action(order_id: UUID, body: OrderActionIn) -> OrderOut:
         if data.get("status") in ("done", "cancelled"):
             data["code_delivered_at"] = None
         order = await uow.install_orders.update(order_id, **data)
-        await uow.commit()
-        return await _order_out(order, cfg, await _accounts_map(uow))
-
-
-@router.post("/orders/{order_id}/code", response_model=OrderOut, dependencies=ADMIN,
-             summary="Передать покупателю код подтверждения с доверенного устройства салона")
-async def deliver_code(order_id: UUID, body: OrderCodeIn) -> OrderOut:
-    async with UnitOfWork() as uow:
-        cfg = await _config(uow)
-        order = await _admin_order(uow, order_id)
-        if order.status != "active":
-            raise HTTPException(status.HTTP_409_CONFLICT, "Код передаётся только пока идёт установка. Нажмите «Начать» или «Продлить».")
-        redis = redis_client.redis_pool
-        delivered = _now()
-        try:
-            if redis is None:
-                raise RedisError("unavailable")
-            await redis.set(_code_key(order.id, delivered), seal(body.code, "install-code"), ex=CODE_FRESH_SECONDS)
-        except RedisError as exc:
-            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Код временно не передан. Попробуйте ещё раз.") from exc
-        order = await uow.install_orders.update(order_id, code_delivered_at=delivered,
-                                                events=_events(order, "admin", "Код передан покупателю"))
         await uow.commit()
         return await _order_out(order, cfg, await _accounts_map(uow))
 
@@ -785,7 +796,7 @@ def catalog_winners(apps: list[InstallApp], active_accounts: set[UUID]) -> list[
     приложение у аккаунта, запись пула его обратно не «вытащит»."""
     def rank(a: InstallApp) -> int:
         if a.account_id is not None and a.account_id in active_accounts:
-            return 2
+            return 2 if a.in_history is False else 3
         return 1 if a.account_id is None else 0
     best: dict[str, InstallApp] = {}
     for a in apps:
@@ -797,19 +808,22 @@ def catalog_winners(apps: list[InstallApp], active_accounts: set[UUID]) -> list[
 
 def catalog_visible(apps: list[InstallApp], active_accounts: set[UUID]) -> list[InstallApp]:
     out = [a for a in catalog_winners(apps, active_accounts)
-           if a.is_active and (a.account_id is None or a.account_id in active_accounts)]
+           if a.is_active and a.in_history is not False and (a.account_id is None or a.account_id in active_accounts)]
     out.sort(key=lambda a: (a.sort, (a.title or a.name).lower()))
     return out
 
 
 @router.get("/public/catalog", response_model=PublicCatalogOut, summary="Витрина услуги и каталог приложений")
 async def public_catalog() -> PublicCatalogOut:
+    return await _catalog_for_viewer()
+
+
+async def _catalog_for_viewer(staff: PublicStaffCheckIn | None = None, ip: str = "") -> PublicCatalogOut:
     async with UnitOfWork() as uow:
-        cfg = await _config(uow)
-        # Каталог отдаём, если открыта витрина или задан пароль менеджера (ему он нужен для установки).
+        cfg = await _staff_gate(uow, staff.code, ip) if staff else await _config(uow)
         apps: list[InstallApp] = []
         pool: dict[str, InstallApp] = {}
-        if cfg.storefront_enabled or cfg.staff_code_set:
+        if cfg.storefront_enabled or staff is not None:
             active = {a.id for a in await uow.install_accounts.list_all() if a.is_active}
             rows = list(await uow.install_apps.list_for())
             pool = {a.bundle_id: a for a in rows if a.account_id is None}
@@ -872,6 +886,12 @@ async def _staff_gate(uow: UnitOfWork, code: str, ip: str) -> InstallsConfig:
     return cfg
 
 
+@router.post("/public/staff/catalog", response_model=PublicCatalogOut)
+async def staff_catalog(body: PublicStaffCheckIn, request: Request, response: Response) -> PublicCatalogOut:
+    response.headers["Cache-Control"] = "no-store"
+    return await _catalog_for_viewer(body, _client_ip(request))
+
+
 @router.post("/public/staff/check", status_code=status.HTTP_204_NO_CONTENT,
              summary="Режим сотрудника: проверить пароль менеджера")
 async def public_staff_check(body: PublicStaffCheckIn, request: Request) -> Response:
@@ -913,18 +933,17 @@ async def _public_out(uow: UnitOfWork, order: InstallOrder, response: Response) 
     response.headers["Cache-Control"] = "no-store"
     cfg = await _config(uow)
     account = await uow.install_accounts.get_by_id(order.account_id) if order.account_id else None
-    fresh = await _fresh_code(order)
     since_request = (_now() - order.code_requested_at).total_seconds() if order.code_requested_at else None
     retry_in = max(0, int(CODE_REQUEST_GAP_SECONDS - since_request)) if since_request is not None else 0
     return PublicOrderOut(
         number=order.number, status=order.status, mode=order.mode,
-        apps=[{k: a.get(k) for k in ("key", "bundle_id", "store_id", "name", "icon_url", "version", "status")} for a in order.apps or []],
+        apps=[{k: a.get(k) for k in ("key", "bundle_id", "store_id", "name", "purchase_name", "icon_url", "version", "status")} for a in order.apps or []],
         price=order.price, paid=order.paid_at is not None, created_at=order.created_at, expires_at=order.expires_at,
         seconds_left=_seconds_left(order), window_minutes=cfg.window_minutes,
         apple_id=(account.apple_id if account and order.status == "active" else None),
         code=PublicCodeState(requests=order.code_requests, limit=cfg.code_limit, waiting=_code_waiting(order),
-                             value=(fresh[0] if fresh else None), age_seconds=(fresh[1] if fresh else None),
-                             fresh_seconds=CODE_FRESH_SECONDS, retry_in=retry_in),
+                             value=None, age_seconds=None,
+                             fresh_seconds=0, retry_in=retry_in),
         payment_text=cfg.payment_text if order.status == "new" else "",
         support_phone=cfg.support_phone, support_telegram=cfg.support_telegram, rating=order.rating,
     )
@@ -956,23 +975,23 @@ async def public_start(token: str, response: Response) -> PublicOrderOut:
         return await _public_out(uow, order, response)
 
 
-@router.post("/public/orders/{token}/code", response_model=PublicOrderOut, summary="Покупатель просит код подтверждения")
+@router.post("/public/orders/{token}/code", response_model=PublicOrderOut, summary="Покупатель просит помощи со входом")
 async def public_request_code(token: str, response: Response, background: BackgroundTasks) -> PublicOrderOut:
     async with UnitOfWork() as uow:
         order = await _public_order(uow, token)
         cfg = await _config(uow)
         if order.status != "active":
-            raise HTTPException(status.HTTP_409_CONFLICT, "Код выдаётся только пока идёт установка")
+            raise HTTPException(status.HTTP_409_CONFLICT, "Помощь доступна во время установки")
         if order.code_requests >= cfg.code_limit:
             raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Попытки закончились — свяжитесь с менеджером, он выдаст ещё")
         now = _now()
         if order.code_requested_at and (now - order.code_requested_at).total_seconds() < CODE_REQUEST_GAP_SECONDS:
-            raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Код уже запрошен — подождите несколько секунд")
+            raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Помощь уже запрошена — подождите несколько секунд")
         order = await uow.install_orders.update(order.id, code_requests=order.code_requests + 1, code_requested_at=now,
-                                                events=_events(order, "customer", "Покупатель просит код подтверждения"))
+                                                events=_events(order, "customer", "Покупатель просит помощи со входом"))
         await uow.commit()
-        background.add_task(_push, f"Заказ №{order.number}: нужен код",
-                            "Покупатель ждёт код подтверждения Apple ID — откройте заказ и введите его", order)
+        background.add_task(_push, f"Заказ №{order.number}: нужна помощь",
+                            "Покупателю нужна помощь со входом в App Store. Откройте заказ.", order)
         return await _public_out(uow, order, response)
 
 

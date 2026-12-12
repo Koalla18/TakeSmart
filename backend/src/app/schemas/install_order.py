@@ -67,19 +67,32 @@ class AccountOut(BaseModel):
 
 
 # ── Каталог ──────────────────────────────────────────────────────────────────
-class AppOut(BaseModel):
+class AppLabels(BaseModel):
+    title: str | None = Field(None, max_length=120)
+    staff_label: str | None = Field(None, max_length=120)
+    search_aliases: str | None = Field(None, max_length=500)
+    staff_note: str | None = Field(None, max_length=800)
+
+    @field_validator("title", "staff_label", "search_aliases", "staff_note", mode="before")
+    @classmethod
+    def clean_labels(cls, value: Any) -> Any:
+        return _clean(value)
+
+
+class AppOut(AppLabels):
     id: UUID
     account_id: UUID | None
     store_id: int | None
     bundle_id: str
     name: str
-    title: str | None
     icon_url: str | None
     version: str | None
     genre: str | None
     category: str | None
     is_bank: bool
     source: str
+    in_history: bool | None = None
+    history_checked_at: datetime | None = None
     in_store: bool | None
     is_active: bool
     sort: int
@@ -87,7 +100,8 @@ class AppOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
-class AppCreate(BaseModel):
+class AppCreate(AppLabels):
+    is_active: bool = True
     account_id: UUID | None = None  # пусто — запись в общий пул
     name: str = Field(..., min_length=1, max_length=200)
     bundle_id: str = Field(..., min_length=3, max_length=200)
@@ -115,9 +129,9 @@ class AppCreate(BaseModel):
         return v
 
 
-class AppPatch(BaseModel):
+class AppPatch(AppLabels):
+    name: str | None = Field(None, min_length=1, max_length=200)
     bundle_id: str | None = Field(None, min_length=3, max_length=200)  # только у записей общего пула
-    title: str | None = Field(None, max_length=120)
     icon_url: str | None = Field(None, max_length=500)
     store_id: int | None = Field(None, ge=1)
     category: str | None = Field(None, max_length=40)
@@ -140,7 +154,7 @@ class AppBulkIn(BaseModel):
 
 class ImportIn(BaseModel):
     station_id: UUID
-    force: bool = False
+    after_version: int | None = Field(None, ge=0)
 
 
 class ImportOut(BaseModel):
@@ -148,6 +162,7 @@ class ImportOut(BaseModel):
     created: int
     updated: int
     created_ids: list[UUID]
+    missing: int = 0
 
 
 class StoreCheckIn(BaseModel):
@@ -251,21 +266,9 @@ class OrderOut(BaseModel):
 
 
 class OrderActionIn(BaseModel):
-    action: Literal["confirm_payment", "start", "extend", "done", "cancel", "reopen", "reset_codes", "set_mode"]
+    action: Literal["confirm_payment", "start", "extend", "done", "cancel", "reopen", "reset_codes", "ack_help", "set_mode"]
     minutes: int | None = Field(None, ge=5, le=24 * 60)
     mode: Literal["staff", "self"] | None = None
-
-
-class OrderCodeIn(BaseModel):
-    code: str = Field(..., min_length=6, max_length=12)
-
-    @field_validator("code")
-    @classmethod
-    def _digits(cls, v: str) -> str:
-        digits = re.sub(r"\D", "", v)
-        if len(digits) != 6:
-            raise ValueError("Код подтверждения Apple — 6 цифр")
-        return digits
 
 
 class OrderAppPatch(BaseModel):
@@ -375,8 +378,8 @@ class PublicOrderCreatedOut(BaseModel):
 class PublicCodeState(BaseModel):
     requests: int
     limit: int
-    waiting: bool               # покупатель попросил код, менеджер ещё не ввёл
-    value: str | None           # код, пока он свежий
+    waiting: bool               # клиент ждёт помощи со входом
+    value: str | None           # совместимость со старыми клиентами, всегда null
     age_seconds: int | None
     fresh_seconds: int
     retry_in: int               # через сколько секунд можно попросить ещё раз
