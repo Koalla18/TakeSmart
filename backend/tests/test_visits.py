@@ -30,13 +30,20 @@ def client():
         conn.exec_driver_sql("CREATE TABLE product_variants (product_id, name, price, discount_price, is_active)")
         conn.exec_driver_sql("""INSERT INTO products VALUES
             (1, 'iPhone 17 Pro', 95000, 94000, 1), (2, 'iPhone 17 Pro Max', 99000, NULL, 0),
-            (3, 'iPad Air', 40000, 39000, 1)""")
+            (3, 'iPad Air', 40000, 39000, 1),
+            (4, 'Apple MacBook Pro M3 Max 18 GB', 300000, NULL, 1),
+            (5, 'Смартфон Apple iPhone 18 Pro Max Бордовый', 264990, NULL, 1),
+            (6, 'Смартфон Apple iPhone 18 Pro', 200000, NULL, 1)""")
         conn.exec_driver_sql("""INSERT INTO product_variants VALUES
             (1, '256 GB', 90000, 89900, 1), (1, '512 GB', 99000, NULL, 1),
-            (1, '1 TB', 110000, NULL, 0)""")
+            (1, '1 TB', 110000, NULL, 0),
+            (5, '512ГБ, eSim', 270000, 264990, 1)""")
     with Session(engine) as session:
         session.add(TradeInOffer(name="iPhone 12", device_type="phone", device_label="Телефон",
                                  min_price=5000, max_price=10000))
+        for model in ("iPhone 18 Pro Max", "MacBook Pro M3 Max 18 GB"):
+            session.add(TradeInOffer(name=model, device_type="phone", device_label="Телефон",
+                                     min_price=10000, max_price=20000))
         session.commit()
 
     async def database():
@@ -83,6 +90,23 @@ def test_suggestions(client):
     assert suggest("айпад эйр") == [{"name": "iPad Air", "price": "39000.00"}]
     assert suggest("айфон 12", True) == [{"name": "iPhone 12", "price": None, "min_price": "5000.00", "max_price": "10000.00"}]
     assert suggest("%") == []
+
+
+@pytest.mark.parametrize("query", [
+    "18 про макс", "18 Pro Max", "18промакс", "айфон18 пм", "18PROmax 512", "18 про max",
+])
+def test_pro_max_is_a_phone_model(client, query):
+    result = client.get(BASE + "/suggest", params={"q": query})
+    assert result.json() == [{
+        "name": "Смартфон Apple iPhone 18 Pro Max Бордовый — 512ГБ, eSim", "price": "264990.00",
+    }]
+
+
+def test_trade_in_model_and_explicit_laptop_search(client):
+    trade = client.get(BASE + "/suggest", params={"q": "18 про макс", "trade_in": True})
+    assert [item["name"] for item in trade.json()] == ["iPhone 18 Pro Max"]
+    mac = client.get(BASE + "/suggest", params={"q": "макбук про макс 18"})
+    assert [item["name"] for item in mac.json()] == ["Apple MacBook Pro M3 Max 18 GB"]
 
 
 def test_visit_lifecycle(client):

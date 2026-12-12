@@ -1,4 +1,5 @@
 """Журнал заявок на визиты. Публично отдаются только файлы экрана входа."""
+import re
 from calendar import monthrange
 from datetime import datetime, timezone
 from pathlib import Path
@@ -6,7 +7,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import FileResponse
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.app.api.admin.endpoints import get_current_admin
@@ -59,9 +60,21 @@ def private_response(response: Response):
 api = APIRouter(dependencies=[Depends(get_current_admin), Depends(private_response)])
 
 _ALIASES = {
-    "айфон": "iphone", "айпад": "ipad", "макбук": "macbook",
+    "айфон": "iphone", "айпад": "ipad", "макбук": "macbook", "мак": "mac",
     "про": "pro", "макс": "max", "эйр": "air", "плюс": "plus",
 }
+
+
+def _model_query(query: str) -> tuple[list[str], str | None]:
+    # Одинаково разбираем «18про макс», «18 ProMax» и «айфон18 пм».
+    text = re.sub(r"[-,]+", " ", query.lower())
+    text = re.sub(r"(iphone|айфон)(?=\d)", r"\1 ", text)
+    text = re.sub(r"(?<=\d)(?=pro|про|пм|pm)", " ", text)
+    text = re.sub(r"\b(?:(?:про|pro)\s*(?:макс|max)|пм|pm)\b", "pro max", text)
+    tokens = [_ALIASES.get(word, word) for word in text.split()[:8]]
+    # В названии MacBook Pro число может означать объём памяти, а Max — чип.
+    match = re.match(r"^(?:iphone )?(\d{2}) pro max(?: |$)", " ".join(tokens))
+    return tokens, match[1] if match else None
 
 
 @api.get("/suggest", response_model_exclude_unset=True)
@@ -70,15 +83,26 @@ async def suggest(
     trade_in: bool = False,
     db: AsyncSession = Depends(get_db),
 ) -> list[Suggestion]:
-    tokens = [_ALIASES.get(word, word) for word in q.lower().split()[:8]]
+    tokens, generation = _model_query(q)
     if not tokens:
         return []
+
+    def matches(name):
+        if generation:
+            yield name.icontains("iphone")
+        for token in tokens:
+            yield name.icontains(token, autoescape=True)
+
+    def relevance(name):
+        phrase = f"iphone {generation} pro max" if generation else " ".join(tokens)
+        return case((name.icontains(phrase, autoescape=True), 0), else_=1)
+
     if trade_in:
         offers = await db.execute(
             select(TradeInOffer.name, func.min(TradeInOffer.min_price), func.max(TradeInOffer.max_price)).where(
                 TradeInOffer.is_active,
-                *(TradeInOffer.name.icontains(t, autoescape=True) for t in tokens),
-            ).group_by(TradeInOffer.name).order_by(TradeInOffer.name).limit(10)
+                *matches(TradeInOffer.name),
+            ).group_by(TradeInOffer.name).order_by(relevance(TradeInOffer.name), TradeInOffer.name).limit(10)
         )
         return [Suggestion(name=name, price=None, min_price=low, max_price=high)
                 for name, low, high in offers]
@@ -87,12 +111,12 @@ async def suggest(
     label = Product.name + func.coalesce(" — " + variant.name, "")
     price = func.coalesce(variant.discount_price, variant.price, Product.discount_price, Product.price)
     rows = await db.execute(
-        select(label, price)
+        select(label, price, relevance(label).label("priority"))
         .outerjoin(variant, and_(variant.product_id == Product.id, variant.is_active))
-        .where(Product.is_active, *(label.icontains(t, autoescape=True) for t in tokens))
-        .distinct().order_by(label, price).limit(12)
+        .where(Product.is_active, *matches(label))
+        .distinct().order_by("priority", label, price).limit(64 if generation else 12)
     )
-    return [Suggestion(name=name, price=value) for name, value in rows]
+    return [Suggestion(name=name, price=value) for name, value, _ in rows]
 
 
 # Не передаём телефоны в URL и логи доступа.

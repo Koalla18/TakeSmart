@@ -97,7 +97,22 @@
   <dialog aria-labelledby="title" id="modal">
     <form id="editor" autocomplete="off" method="post">
       <div class="bar form-head">
+        <svg class="form-art" viewBox="0 0 60 56" aria-hidden="true">
+          <defs>
+            <linearGradient id="goldPaper" x2=".85" y2="1"><stop stop-color="#fff3a7"/><stop offset=".55" stop-color="#ffcf36"/><stop offset="1" stop-color="#efa211"/></linearGradient>
+            <linearGradient id="clip" x2="0" y2="1"><stop stop-color="#858895"/><stop offset="1" stop-color="#424550"/></linearGradient>
+          </defs>
+          <g transform="rotate(-10 27 28)" stroke="none">
+            <rect x="8" y="9" width="34" height="42" rx="7" fill="#b87406"/>
+            <rect x="8" y="6" width="34" height="42" rx="7" fill="url(#goldPaper)" stroke="#ffe18a" stroke-width="1"/>
+            <rect x="16" y="3" width="18" height="9" rx="4" fill="url(#clip)" stroke="#b7b9bf" stroke-width="1"/>
+            <path d="M16 21h17m-17 7h13m-13 7h7" stroke="#785111" stroke-width="3"/>
+          </g>
+          <circle cx="44" cy="39" r="12" fill="#252932" stroke="#14161a" stroke-width="3"/>
+          <path d="m39 39 3 3 7-7" stroke="#ffda55" stroke-width="2.6"/>
+        </svg>
         <h2 id="title">Новая заявка</h2>
+        <div class="summary"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18"/></svg><span id="appointment"></span></div>
         <button class="icon" id="cancel" type="button" aria-label="Закрыть"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
       </div>
       <div class="form-scroll">
@@ -105,31 +120,43 @@
           <h3><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h16l1 12H3L4 8Zm5 1V6a3 3 0 1 1 6 0v3"/></svg>Покупка</h3>
           <div class="combo">
             <label for="model">Модель</label>
-            <textarea id="model" rows="1" placeholder="Поиск в каталоге или своё название" maxlength="600" required></textarea>
-            <div class="options" id="models" hidden></div>
+            <svg class="magnifier" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+            <textarea id="model" rows="1" placeholder="Например, 18 про макс" maxlength="600" required></textarea>
+            <button id="chosen" type="button" hidden></button>
+            <div class="suggestions" id="catalog" hidden>
+              <div id="capacities" role="group" aria-label="Объём памяти" hidden></div>
+              <div class="options" id="models"></div>
+            </div>
           </div>
           <div class="pair">
-            <label>Цена, ₽<input inputmode="decimal" placeholder="0" id="price" required maxlength="18"></label>
-            <label class="switch">Трейд-ин<input type="checkbox" id="exchange" role="switch" aria-controls="tradeField"></label>
+            <label class="cost">Цена<span class="currency">₽</span><input inputmode="decimal" placeholder="0" id="price" required maxlength="18"></label>
+            <label class="switch"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h17l-4-4m5 12H4l4 4"/></svg>Трейд-ин<input type="checkbox" id="exchange" role="switch" aria-controls="tradeField"></label>
           </div>
           <div id="tradeField" hidden>
             <div class="combo">
               <label for="trade">Что сдаёт клиент</label>
               <input id="trade" placeholder="Модель и память" maxlength="600">
-              <div class="options" id="trades" hidden></div>
+              <div class="options suggestions" id="trades" hidden></div>
             </div>
-            <label>Предварительная оценка, ₽<input id="estimate" inputmode="decimal" maxlength="18" placeholder="Пока не оценили" aria-describedby="range"></label>
+            <label>Оценка трейд-ина, ₽<input id="estimate" inputmode="decimal" maxlength="18" placeholder="Пока не оценили" aria-describedby="range"></label>
             <small id="range" hidden></small>
           </div>
-          <label>Заметка<textarea id="note" rows="2" maxlength="2000" placeholder="Цвет, комплектация, договорённости…"></textarea></label>
+          <div class="note-block">
+            <label class="memo">Заметка<textarea id="note" rows="1" maxlength="2000" placeholder="Что важно учесть к визиту?"></textarea></label>
+            <div class="notes" role="group" aria-label="Быстрые заметки">
+              <button type="button">Отложить</button>
+              <button type="button">Перезвонить</button>
+              <button type="button">Проверить наличие</button>
+            </div>
+          </div>
         </section>
         <section class="fields visit">
           <h3><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="7.5" r="4"/><path d="M4 21v-2a6 5 0 0 1 6-5h4a6 5 0 0 1 6 5v2"/></svg>Клиент</h3>
           <div class="pair contacts">
             <label>Имя или ник<input id="visitor" maxlength="120" placeholder="Если известно"></label>
-            <label>Телефон или 4 цифры<input type="tel" id="phone" required maxlength="28" placeholder="Номер или 0042"></label>
+            <label>Телефон или 4 цифры<input type="tel" id="phone" required maxlength="28" placeholder="Например, 0042"></label>
           </div>
-          <h3 class="schedule-head"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Визит<small>По Москве</small></h3>
+          <h3 class="schedule-head"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Время визита<small>МСК</small></h3>
           <div class="dates">
             <button type="button" id="today">Сегодня</button>
             <button type="button" id="tomorrow">Завтра</button>
@@ -144,13 +171,16 @@
             <button type="button" data-minutes="60">Через час</button>
             <button type="button" data-minutes="120">Через 2 ч</button>
           </div>
+          <div id="breakdown" hidden>
+            <span>Цена <b id="totalPrice"></b></span><span>Трейд-ин <b id="credit"></b></span>
+          </div>
         </section>
       </div>
       <footer>
         <div class="error" role="alert"></div>
         <div id="balance" aria-live="polite" hidden><span></span><strong></strong></div>
         <button type="button" id="discard">Отмена</button>
-        <button class="primary" id="save">Создать заявку</button>
+        <button class="primary" id="save"><span>Создать заявку</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4 10-10"/></svg></button>
       </footer>
     </form>
   </dialog>
