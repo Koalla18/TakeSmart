@@ -21,6 +21,7 @@ import httpx
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
 from fastapi.responses import Response
 from pydantic import ValidationError
+from sqlalchemy import select
 
 from src.app.api.admin.endpoints import get_current_admin
 from src.app.core.logger import get_logger
@@ -33,7 +34,7 @@ from src.app.database.models.install_order import InstallAccount, InstallApp, In
 from src.app.database.unit_of_work import UnitOfWork
 from src.app.core.security import get_password_hash, verify_password
 from src.app.schemas.install_order import (
-    AccountIn, AccountOut, AccountPatch, AppBulkIn, AppCreate, AppOut, AppPatch, ImportIn, ImportOut,
+    AccountIn, AccountOut, AccountPatch, AppBulkIn, AppCreate, AppOut, AppPatch, ArchiveIn, ImportIn, ImportOut,
     InstallsConfig, OrderActionIn, OrderAppPatch, OrderCreateIn, OrderOut, OrderStatsOut,
     PublicAppDoneIn, PublicCatalogApp, PublicCatalogOut, PublicCodeState, PublicFinishIn,
     PublicOrderCreatedOut, PublicOrderCreateIn, PublicOrderOut, PublicStaffCheckIn, PublicStaffOrderIn, StaffCodeIn,
@@ -224,7 +225,7 @@ async def _pick_apps(uow: UnitOfWork, app_ids: list[UUID], *, public: bool,
     if len(rows) != len(ids):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Приложение не найдено в каталоге — обновите страницу")
     apps = [rows[i] for i in ids]
-    if any(a.in_history is False for a in apps) or (public and any(not a.is_active for a in apps)):
+    if any(a.in_history is False for a in apps) or (public and any(not a.is_active or a.source == "archive" for a in apps)):
         raise HTTPException(status.HTTP_409_CONFLICT, "Часть приложений больше недоступна — обновите страницу")
     account = await _resolve_account(uow, apps, want_account_id)
     if public and account and not account.is_active:
@@ -235,7 +236,8 @@ async def _pick_apps(uow: UnitOfWork, app_ids: list[UUID], *, public: bool,
 def _order_apps(apps: list[InstallApp], pool: dict[str, InstallApp] | None = None) -> list[dict[str, Any]]:
     pool = pool or {}
     return [{
-        "key": uuid4().hex[:10], "app_id": str(a.id), "bundle_id": a.bundle_id, "store_id": a.store_id,
+        "key": uuid4().hex[:10], "app_id": str(a.id), "bundle_id": "" if a.source == "archive" else a.bundle_id,
+        "store_id": a.store_id,
         "name": a.title or a.name, "purchase_name": a.name, "staff_label": a.staff_label,
         "icon_url": _pool_meta(a, pool)[2], "version": a.version, "status": "pending",
     } for a in apps]
@@ -339,10 +341,55 @@ async def refresh_catalog(account_id: UUID, body: ImportIn) -> dict:
     return {"after_version": version}
 
 
+async def _lock_catalog(uow: UnitOfWork, account_id: UUID) -> None:
+    # Сериализуем две сверки одного аккаунта, включая повторную отправку из второй вкладки.
+    await uow.install_apps.session.execute(
+        select(InstallAccount.id).where(InstallAccount.id == account_id).with_for_update()
+    )
+
+
+@router.post("/accounts/{account_id}/archive", response_model=ImportOut, dependencies=ADMIN,
+             summary="Дополнить закрытый каталог из файла IPA Downloader")
+async def import_archive(account_id: UUID, body: ArchiveIn) -> ImportOut:
+    async with UnitOfWork() as uow:
+        await _lock_catalog(uow, account_id)
+        account = await uow.install_accounts.get_by_id(account_id)
+        if not account or not account.is_active:
+            raise HTTPException(409, "Выберите активный Apple ID")
+        if sum(a.apple_id.casefold() == account.apple_id.casefold() for a in await uow.install_accounts.list_all()) > 1:
+            raise HTTPException(409, "У этого Apple ID две записи. Уточните аккаунт перед сверкой.")
+        # Имя файла защищает от случайной путаницы. Это не подтверждение покупки Apple.
+        if body.filename.casefold() != f"AppsListAccount_{account.apple_id}.txt".casefold():
+            raise HTTPException(422, "Файл относится к другому Apple ID")
+        known = await uow.install_apps.by_bundle(account_id)
+        seen = {a.store_id for a in known.values() if a.in_history is not False}
+        added = []
+        for item in body.apps:
+            if item.store_id in seen:
+                continue
+            seen.add(item.store_id)
+            # Ключ для уникальности в БД. Не подставляем его как Bundle ID для Apple.
+            key = f"archive:{item.store_id}"
+            if key in known:
+                continue
+            bank = _guess_bank(item.name, None)
+            added.append(InstallApp(
+                id=uuid4(), account_id=account_id, store_id=item.store_id, name=item.name,
+                bundle_id=key, source="archive", is_active=False, is_bank=bank,
+                category="Банки" if bank else None, sort=10000,
+            ))
+        ids = [a.id for a in added]
+        if added:
+            uow.install_apps.session.add_all(added)
+        await uow.commit()
+    return ImportOut(total=len(body.apps), created=len(ids), updated=0, created_ids=ids)
+
+
 @router.post("/accounts/{account_id}/import", response_model=ImportOut, dependencies=ADMIN,
              summary="Сохранить обновлённую историю покупок")
 async def import_catalog(account_id: UUID, body: ImportIn) -> ImportOut:
     async with UnitOfWork() as uow:
+        await _lock_catalog(uow, account_id)
         station = await _purchase_station(uow, account_id, body.station_id)
         state = station.state or {}
         if body.after_version is None:
@@ -361,7 +408,7 @@ async def import_catalog(account_id: UUID, body: ImportIn) -> ImportOut:
         new_rows: list[InstallApp] = []
         for p in purchases:
             bundle = str(p.get("bundle_id") or "").strip()[:200]
-            if not bundle:
+            if not bundle or bundle.startswith("archive:"):
                 continue
             seen.add(bundle)
             name = str(p.get("name") or bundle).strip()[:200] or bundle
@@ -371,6 +418,16 @@ async def import_catalog(account_id: UUID, body: ImportIn) -> ImportOut:
             version = str(p.get("version"))[:40] if p.get("version") else None
             genre = str(p.get("genre"))[:80] if p.get("genre") else None
             row = known.get(bundle)
+            archived = known.get(f"archive:{store_id}") if store_id else None
+            if archived and archived.source == "archive" and archived.store_id == store_id:
+                if row is None:
+                    # Настоящий bundle появился на Mac. Сохраняем UUID, подписи и приватность.
+                    del known[archived.bundle_id]
+                    archived.bundle_id = bundle
+                    known[bundle] = row = archived
+                else:
+                    # Вернулась старая запись станции с тем же ID. Сохраняем заметки обеих.
+                    archived.in_history = False
             # Одинаковое название у разных разработчиков не доказывает идентичность.
             # Привязываем автоматически только по bundle, не переписываем исходную запись.
             ref = pool.get(bundle)
@@ -450,6 +507,8 @@ async def create_app(body: AppCreate) -> AppOut:
     async with UnitOfWork() as uow:
         if body.account_id is not None and not await uow.install_accounts.get_by_id(body.account_id):
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Аккаунт не найден")
+        if body.bundle_id.startswith("archive:"):
+            raise HTTPException(422, "Укажите настоящий Bundle ID")
         if body.bundle_id in await uow.install_apps.by_bundle(body.account_id):
             where = "в каталоге аккаунта" if body.account_id else "в общем пуле"
             raise HTTPException(status.HTTP_409_CONFLICT, f"Это приложение уже есть {where}")
@@ -465,6 +524,8 @@ async def create_app(body: AppCreate) -> AppOut:
 @router.post("/catalog/bulk", dependencies=ADMIN, summary="Показать или скрыть сразу несколько приложений")
 async def bulk_catalog(body: AppBulkIn) -> dict:
     async with UnitOfWork() as uow:
+        if body.is_active and any(a.source == "archive" for a in await uow.install_apps.get_many(body.ids)):
+            raise HTTPException(422, "Карточки из файла доступны только в админке")
         changed = await uow.install_apps.set_active(body.ids, body.is_active)
         await uow.commit()
     return {"changed": changed}
@@ -498,7 +559,7 @@ async def check_store(body: StoreCheckIn) -> StoreCheckOut:
                 continue
             item = found.get(sid)
             # Не выдаём QR другого приложения даже при существующем числовом ID.
-            if item and str(item.get("bundleId") or "").casefold() != a.bundle_id.casefold():
+            if item and (a.source == "archive" or str(item.get("bundleId") or "").casefold() != a.bundle_id.casefold()):
                 a.in_store = None
                 mismatches += 1
                 continue
@@ -523,6 +584,10 @@ async def patch_app(app_id: UUID, body: AppPatch) -> AppOut:
         app = await uow.install_apps.get_by_id(app_id)
         if not app:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Приложение не найдено")
+        if app.source == "archive" and (data.get("is_active") or
+                                        data.get("store_id", app.store_id) != app.store_id or
+                                        data.get("name", app.name) != app.name):
+            raise HTTPException(422, "Запись из файла приватна. Можно изменить подпись для сотрудников.")
         if "name" in data:
             name = (data["name"] or "").strip()
             if not name:
@@ -536,7 +601,7 @@ async def patch_app(app_id: UUID, body: AppPatch) -> AppOut:
             data["in_store"] = None
         if "bundle_id" in data:
             new_bundle = (data["bundle_id"] or "").strip()
-            if len(new_bundle) < 3:
+            if len(new_bundle) < 3 or (new_bundle.startswith("archive:") and app.source != "archive"):
                 raise HTTPException(422, "Укажите Bundle ID")
             if new_bundle == app.bundle_id:
                 data.pop("bundle_id")
@@ -808,7 +873,7 @@ def catalog_winners(apps: list[InstallApp], active_accounts: set[UUID]) -> list[
 
 def catalog_visible(apps: list[InstallApp], active_accounts: set[UUID]) -> list[InstallApp]:
     out = [a for a in catalog_winners(apps, active_accounts)
-           if a.is_active and a.in_history is not False and (a.account_id is None or a.account_id in active_accounts)]
+           if a.is_active and a.source != "archive" and a.in_history is not False and (a.account_id is None or a.account_id in active_accounts)]
     out.sort(key=lambda a: (a.sort, (a.title or a.name).lower()))
     return out
 

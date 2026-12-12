@@ -152,6 +152,23 @@ class AppBulkIn(BaseModel):
     is_active: bool
 
 
+class ArchiveItem(BaseModel):
+    store_id: int = Field(strict=True, ge=1, le=9007199254740991)
+    name: str = Field(min_length=1, max_length=200)
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str) -> str:
+        if not value.strip() or any(ord(c) < 32 for c in value):
+            raise ValueError("Проверьте название приложения")
+        return value.strip()
+
+
+class ArchiveIn(BaseModel):
+    filename: str = Field(min_length=1, max_length=320)
+    apps: list[ArchiveItem] = Field(min_length=1, max_length=3000)
+
+
 class ImportIn(BaseModel):
     station_id: UUID
     after_version: int | None = Field(None, ge=0)

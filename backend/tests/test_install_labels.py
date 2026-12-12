@@ -28,6 +28,7 @@ def db(monkeypatch, app):
     uow = MagicMock()
     uow.__aenter__.return_value = uow
     uow.commit = AsyncMock()
+    uow.install_apps.session.execute = AsyncMock()
     uow.install_apps.get_by_id = AsyncMock(return_value=app)
     uow.install_apps.list_for = AsyncMock(return_value=[app])
     uow.install_accounts.list_all = AsyncMock(return_value=[SimpleNamespace(id=app.account_id, is_active=True, apple_id="example@example.org")])
@@ -180,3 +181,58 @@ async def test_help_has_no_code_delivery_route_or_credential(db):
     order.code_delivered_at = api._now()
     ack = await api._public_out(db, order, api.Response())
     assert not ack.code.waiting and ack.code.value is None
+
+
+@pytest.mark.anyio
+async def test_archive_is_private_additive_and_idempotent(db, app):
+    account = (await db.install_accounts.list_all())[0]
+    db.install_accounts.get_by_id = AsyncMock(return_value=account)
+    known = {app.bundle_id: app}
+    db.install_apps.by_bundle = AsyncMock(return_value=known)
+    body = api.ArchiveIn(filename="AppsListAccount_example@example.org.txt", apps=[
+        {"name": "New name", "store_id": 15},
+        {"name": "СберБанк Онлайн — с Салютом", "store_id": 492224193},
+        {"name": "Duplicate", "store_id": 492224193},
+    ])
+    with pytest.raises(api.HTTPException):
+        await api.import_archive(account.id, body.model_copy(update={"filename": "AppsListAccount_other@example.org.txt"}))
+    db.install_apps.session.add_all.assert_not_called()
+    result = await api.import_archive(account.id, body)
+    assert result.created == 1 and app.name == "Toastmas"
+    db.install_apps.by_bundle.assert_awaited_once_with(account.id)
+    added, = db.install_apps.session.add_all.call_args.args[0]
+    assert added.is_bank and added.account_id == account.id and added.source == "archive"
+    assert added.in_history is None and added.in_store is None and not added.is_active
+    known[added.bundle_id] = added
+    assert (await api.import_archive(account.id, body)).created == 0
+    db.install_apps.get_many = AsyncMock(return_value=[added])
+    db.install_apps.get_by_id = AsyncMock(return_value=added)
+    assert api.catalog_visible([added], {account.id}) == []
+    with pytest.raises(api.HTTPException):
+        await api.bulk_catalog(api.AppBulkIn(ids=[added.id], is_active=True))
+    with pytest.raises(api.HTTPException):
+        await api.patch_app(added.id, api.AppPatch(is_active=True))
+    with pytest.raises(api.HTTPException):
+        await api._pick_apps(db, [added.id], public=True)
+    chosen, _ = await api._pick_apps(db, [added.id], public=False, want_account_id=account.id)
+    snapshot, = api._order_apps(chosen)
+    assert snapshot["store_id"] == 492224193 and not snapshot["bundle_id"]
+
+
+@pytest.mark.anyio
+async def test_mac_enriches_only_matching_archive_id(db, app):
+    account = (await db.install_accounts.list_all())[0]
+    db.install_accounts.get_by_id = AsyncMock(return_value=account)
+    app.source, app.bundle_id, app.is_active = "archive", "archive:15", False
+    other = api.InstallApp(source="archive", bundle_id="archive:18", store_id=18, name=app.name)
+    db.install_apps.by_bundle = AsyncMock(side_effect=[{app.bundle_id: app, other.bundle_id: other}, {}])
+    db.install_stations.get_by_id = AsyncMock(return_value=SimpleNamespace(
+        last_seen_at=api._now(), is_active=True, purchases_version=3,
+        state={"apple": {"logged_in": True, "email": api.mask_email(account.apple_id), "purchases_count": 1}},
+        purchases=[{"bundle_id": "test.confirmed", "name": "Now", "id": 15}],
+    ))
+    result = await api.import_catalog(account.id, api.ImportIn(station_id=uuid4(), after_version=2))
+    assert (result.created, result.updated, result.missing) == (0, 1, 0)
+    assert app.bundle_id == "test.confirmed" and app.in_history and app.source == "import"
+    assert app.staff_label == "Т-Банк" and not app.is_active and "Toastmas" in app.search_aliases
+    assert other.source == "archive" and other.in_history is None
