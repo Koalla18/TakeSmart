@@ -6,7 +6,7 @@
 import type { SVGProps } from 'react'
 
 export type AdminIconName =
-  | 'home' | 'orders' | 'chart' | 'box' | 'folder' | 'tag' | 'image' | 'refresh'
+  | 'home' | 'orders' | 'calendar' | 'chart' | 'box' | 'folder' | 'tag' | 'image' | 'refresh'
   | 'sliders' | 'zap' | 'search' | 'menu' | 'x' | 'logout' | 'external' | 'plus'
   | 'star' | 'eyeOff' | 'alert' | 'archive' | 'arrowRight' | 'check' | 'layers'
   | 'clock' | 'users' | 'ruble' | 'trending' | 'chevronRight' | 'settings' | 'sparkle'
@@ -15,6 +15,7 @@ export type AdminIconName =
 const PATHS: Record<AdminIconName, string> = {
   home: 'M3 11l9-8 9 8v9a2 2 0 0 1-2 2h-4v-6H9v6H5a2 2 0 0 1-2-2z',
   orders: 'M5 3h14v18l-2.5-1.8L14 21l-2-1.5L10 21l-2.5-1.8L5 21z M9 8h6 M9 12h6 M9 16h4',
+  calendar: 'M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z M7 3v4 M17 3v4 M3 10h18 M9 15l2 2 4-4',
   chart: 'M4 4v16h16 M8 14l3.5-3.5 3 3L20 8',
   box: 'M12 3l8.5 4.5v9L12 21l-8.5-4.5v-9z M3.5 7.5L12 12l8.5-4.5 M12 12v9',
   folder: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',

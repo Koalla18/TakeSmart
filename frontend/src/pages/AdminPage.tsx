@@ -1096,6 +1096,15 @@ export function AdminPage() {
         onOpenSearch={() => setPaletteOpen(true)}
         onLogout={() => { logout(); navigate('/login') }}
       >
+        {activeTab === 'visits' && (
+          <iframe
+            title="Заявки на визит"
+            src="/api/v1/admin/visits/embedded"
+            className={`block w-full border-0 ${layout === 'dock'
+              ? 'h-[calc(100dvh-10.75rem-env(safe-area-inset-bottom))] sm:h-[calc(100dvh-11.75rem-env(safe-area-inset-bottom))]'
+              : 'h-[calc(100dvh-5rem)] lg:h-[calc(100dvh-1.5rem)]'}`}
+          />
+        )}
         {/* ============ OVERVIEW ============ */}
         {activeTab === 'overview' && (
           <OverviewTab

@@ -10,12 +10,12 @@
 import type { AdminIconName } from './AdminIcons'
 
 export type AdminSection =
-  | 'overview' | 'orders' | 'analytics'
+  | 'overview' | 'orders' | 'visits' | 'analytics'
   | 'products' | 'preorder' | 'categories' | 'fields' | 'quickfilters' | 'brands'
   | 'banners' | 'tradein' | 'slides' | 'used' | 'installs' | 'gta6' | 'avito'
 
 export const ADMIN_SECTIONS: readonly AdminSection[] = [
-  'overview', 'orders', 'analytics', 'products', 'preorder', 'categories', 'fields', 'quickfilters', 'brands', 'banners', 'tradein', 'slides', 'used', 'installs', 'gta6', 'avito',
+  'overview', 'orders', 'visits', 'analytics', 'products', 'preorder', 'categories', 'fields', 'quickfilters', 'brands', 'banners', 'tradein', 'slides', 'used', 'installs', 'gta6', 'avito',
 ]
 
 export function isAdminSection(value: string | null | undefined): value is AdminSection {
@@ -42,6 +42,7 @@ export const ADMIN_NAV: AdminNavGroup[] = [
     label: 'Продажи',
     items: [
       { id: 'orders', label: 'Заказы', icon: 'orders', hint: 'Новые, в работе, отправленные' },
+      { id: 'visits', label: 'Заявки', icon: 'calendar', hint: 'Визиты клиентов, время приезда и оценка трейд-ина' },
       { id: 'analytics', label: 'Аналитика', icon: 'chart', hint: 'Выручка, визиты, конверсия' },
       { id: 'installs', label: 'Приложения', icon: 'zap', hint: 'Заказы на установку приложений на iPhone, каталог' },
       { id: 'avito', label: 'Авито-бот', icon: 'chat', hint: 'Ответы покупателям на Авито: диалоги, автоответы, настройки' },
@@ -78,6 +79,7 @@ export interface AdminSectionMeta {
 export const ADMIN_SECTION_META: Record<AdminSection, AdminSectionMeta> = {
   overview: { title: 'Обзор', navId: 'overview' },
   orders: { title: 'Заказы', eyebrow: 'Продажи', description: 'Клик по строке открывает заказ: состав, адрес, смена статуса', navId: 'orders' },
+  visits: { title: 'Заявки', eyebrow: 'Продажи', navId: 'visits' },
   analytics: { title: 'Аналитика', eyebrow: 'Продажи', navId: 'analytics' },
   installs: { title: 'Приложения на iPhone', eyebrow: 'Продажи', description: 'Ставим на iPhone покупателя приложения, которых больше нет в App Store: банки, маркетплейсы, сервисы. Оформите заказ, покажите покупателю QR — страница заказа проведёт по шагам.', navId: 'installs' },
   products: { title: 'Товары', eyebrow: 'Каталог', description: 'Карточки товаров, группы вариантов, цены и наличие', navId: 'products' },

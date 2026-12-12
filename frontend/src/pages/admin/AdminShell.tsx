@@ -74,10 +74,10 @@ function IconButton({ icon, label, onClick, href }: { icon: Parameters<typeof Ad
 function Dock({ active, attention, onNavigate }: { active: AdminSection; attention: Partial<Record<AdminSection, number>>; onNavigate: (s: AdminSection) => void }) {
   return (
     <nav aria-label="Разделы админки" className="fixed inset-x-0 bottom-0 z-40 flex justify-center px-2 pb-3 sm:pb-5" style={{ paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))' }}>
-      <div className="flex items-end rounded-[26px] border border-white/10 bg-[#0d1117]/85 p-1.5 shadow-[0_24px_70px_-24px_rgba(0,0,0,0.9)] backdrop-blur-2xl sm:p-2">
+      <div className="flex max-w-full items-end overflow-x-auto rounded-[26px] [scrollbar-width:none] border border-white/10 bg-[#0d1117]/85 p-1.5 shadow-[0_24px_70px_-24px_rgba(0,0,0,0.9)] backdrop-blur-2xl sm:p-2">
         {ADMIN_NAV.map((group, gi) => (
           <Fragment key={group.label ?? `g${gi}`}>
-            {gi > 0 && <span aria-hidden="true" className="mx-0.5 mb-3 h-7 w-px self-end bg-white/10 sm:mx-1.5 sm:mb-6" />}
+            {gi > 0 && <span aria-hidden="true" className="mx-0.5 mb-3 h-7 w-px shrink-0 self-end bg-white/10 sm:mx-1.5 sm:mb-6" />}
             {group.items.map(item => {
               const isActive = active === item.id
               const alert = attention[item.id]
@@ -88,7 +88,7 @@ function Dock({ active, attention, onNavigate }: { active: AdminSection; attenti
                   onClick={() => onNavigate(item.id)}
                   aria-label={item.label}
                   aria-current={isActive ? 'page' : undefined}
-                  className="group relative flex w-10 flex-col items-center gap-1 pb-0.5 pt-0.5 sm:w-[66px]"
+                  className="group relative flex w-[60px] shrink-0 flex-col items-center gap-1 pb-0.5 pt-0.5 sm:w-[66px]"
                 >
                   <span className={`relative flex h-9 w-9 items-center justify-center rounded-[13px] transition-all duration-200 group-hover:-translate-y-1 sm:h-11 sm:w-11 sm:rounded-[15px] ${
                     isActive
@@ -100,9 +100,7 @@ function Dock({ active, attention, onNavigate }: { active: AdminSection; attenti
                       <span className="absolute -right-1.5 -top-1.5 min-w-[18px] rounded-full bg-rose-500 px-1 text-center text-[10px] font-bold leading-[18px] text-white ring-2 ring-[#0d1117]">{alert}</span>
                     ) : null}
                   </span>
-                  <span className={`hidden text-[10px] font-medium leading-none sm:block ${isActive ? 'text-yellow-300' : 'text-slate-500 group-hover:text-slate-300'}`}>{item.label}</span>
-                  {/* На телефоне подписи нет — подсказка при удержании */}
-                  <span className="pointer-events-none absolute -top-8 whitespace-nowrap rounded-lg bg-slate-900/95 px-2 py-1 text-[11px] text-white opacity-0 shadow-lg transition group-hover:opacity-100 sm:hidden">{item.label}</span>
+                  <span className={`block text-[9px] font-medium leading-none sm:text-[10px] ${isActive ? 'text-yellow-300' : 'text-slate-500 group-hover:text-slate-300'}`}>{item.label}</span>
                 </button>
               )
             })}
@@ -201,10 +199,7 @@ function PageHero({ title, eyebrow, description, live, actions }: Pick<AdminShel
           </div>
         )}
       </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <a className={BTN_SECONDARY} href="/api/v1/admin/visits" target="_blank" rel="noopener">Заявки</a>
-        {actions}
-      </div>
+      {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
     </div>
   )
 }
@@ -291,6 +286,11 @@ export function AdminShell({
         </div>
       )}
 
+      {active === 'visits' ? (
+        <main className={`relative z-[1] mx-auto max-w-7xl px-3 pt-3 sm:px-6 lg:px-8 ${isDock ? '' : 'lg:pl-[17.5rem]'}`}>
+          {children}
+        </main>
+      ) : (
       <main className={`relative z-[1] ${isDock ? 'pb-32' : 'pb-16 lg:pl-64'}`}>
         <div className="mx-auto w-full max-w-7xl px-4 pt-7 sm:px-6 lg:px-8 lg:pt-9">
           <PageHero title={title} eyebrow={eyebrow} description={description} live={live} actions={actions} />
@@ -298,6 +298,7 @@ export function AdminShell({
           <div key={active} className="deck-enter">{children}</div>
         </div>
       </main>
+      )}
 
       {isDock && <Dock active={active} attention={attention} onNavigate={onNavigate} />}
     </div>
