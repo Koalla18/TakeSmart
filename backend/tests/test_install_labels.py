@@ -236,3 +236,55 @@ async def test_mac_enriches_only_matching_archive_id(db, app):
     assert app.bundle_id == "test.confirmed" and app.in_history and app.source == "import"
     assert app.staff_label == "Т-Банк" and not app.is_active and "Toastmas" in app.search_aliases
     assert other.source == "archive" and other.in_history is None
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("source,available", [("import", True), ("archive", False)])
+async def test_remote_order_limits_access_to_selected_release(db, app, source, available):
+    app.source = source
+    app.in_store = True
+    db.install_accounts.get_by_id = AsyncMock(return_value=SimpleNamespace(apple_id="private@example.org"))
+    order = SimpleNamespace(
+        apps=api._order_apps([app]), number=7, account_id=app.account_id, status="active", mode="self",
+        code_requested_at=None, code_requests=0, price=0, paid_at=None, created_at=api._now(),
+        expires_at=None, rating=None,
+    )
+    response = api.Response()
+    result = await api._public_out(db, order, response)
+    db.install_accounts.get_by_id.assert_not_awaited()
+    assert result.apple_id is None and result.code.value is None
+    assert result.apps[0]["in_store"] is available
+    assert result.apps[0]["store_id"] == app.store_id
+    assert result.apps[0]["purchase_name"] == app.name
+    assert response.headers["Cache-Control"] == "no-store"
+    assert all(value not in result.model_dump_json() for value in
+               ("private@example.org", app.staff_label, app.staff_note, str(app.account_id)))
+    del order.apps[0]["in_store"]
+    legacy = await api._public_out(db, order, response)
+    assert legacy.apps[0]["in_store"] is None
+
+
+@pytest.mark.anyio
+async def test_lookup_creates_private_listing_without_claiming_purchase(db, app, monkeypatch):
+    client = MagicMock()
+    result = MagicMock()
+    listing = dict(trackId=6832936660, kind="software", bundleId="test.app", trackName="Sample")
+    result.json.return_value = {"results": [listing]}
+    client.__aenter__.return_value.get = AsyncMock(return_value=result)
+    monkeypatch.setattr(api.httpx, "AsyncClient", lambda **kwargs: client)
+    db.install_accounts.get_by_id = AsyncMock(return_value=SimpleNamespace(is_active=True))
+    db.install_apps.by_bundle = AsyncMock(return_value={})
+    db.install_apps.create = AsyncMock(side_effect=lambda **kw: api.InstallApp(id=uuid4(), sort=0, **kw))
+    body = api.StoreAddIn(account_id=app.account_id, store_id=listing["trackId"], staff_label="Private")
+    row = await api.add_from_store(body)
+    assert row.name == "Sample" and row.staff_label == "Private" and row.in_store
+    assert row.source == "manual" and row.in_history is None and not row.is_active
+    db.install_apps.by_bundle.return_value = {"test.app": row}
+    with pytest.raises(api.HTTPException) as duplicate:
+        await api.add_from_store(body)
+    assert duplicate.value.status_code == 409
+    listing["trackId"] = 13
+    with pytest.raises(api.HTTPException) as mismatch:
+        await api.add_from_store(body)
+    assert mismatch.value.status_code == 404
+    db.install_apps.create.assert_awaited_once()

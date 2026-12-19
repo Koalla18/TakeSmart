@@ -38,7 +38,7 @@ from src.app.schemas.install_order import (
     InstallsConfig, OrderActionIn, OrderAppPatch, OrderCreateIn, OrderOut, OrderStatsOut,
     PublicAppDoneIn, PublicCatalogApp, PublicCatalogOut, PublicCodeState, PublicFinishIn,
     PublicOrderCreatedOut, PublicOrderCreateIn, PublicOrderOut, PublicStaffCheckIn, PublicStaffOrderIn, StaffCodeIn,
-    StoreCheckIn, StoreCheckOut,
+    StoreAddIn, StoreCheckIn, StoreCheckOut,
 )
 
 logger = get_logger(__name__)
@@ -238,6 +238,8 @@ def _order_apps(apps: list[InstallApp], pool: dict[str, InstallApp] | None = Non
     return [{
         "key": uuid4().hex[:10], "app_id": str(a.id), "bundle_id": "" if a.source == "archive" else a.bundle_id,
         "store_id": a.store_id,
+        # A receipt alone does not imply that a public product page still exists.
+        "in_store": bool(a.source != "archive" and a.in_store is True and a.store_id),
         "name": a.title or a.name, "purchase_name": a.name, "staff_label": a.staff_label,
         "icon_url": _pool_meta(a, pool)[2], "version": a.version, "status": "pending",
     } for a in apps]
@@ -529,6 +531,44 @@ async def bulk_catalog(body: AppBulkIn) -> dict:
         changed = await uow.install_apps.set_active(body.ids, body.is_active)
         await uow.commit()
     return {"changed": changed}
+
+
+@router.post("/catalog/from-store", response_model=AppOut, status_code=201, dependencies=ADMIN)
+async def add_from_store(body: StoreAddIn) -> AppOut:
+    """Add an Apple listing to the private catalog without claiming purchase history."""
+    try:
+        async with httpx.AsyncClient(timeout=12.0) as client:
+            result = await client.get(ITUNES_LOOKUP_URL, params={
+                "id": str(body.store_id), "country": "ru", "entity": "software",
+            })
+            result.raise_for_status()
+            rows = result.json().get("results") or []
+    except (httpx.HTTPError, ValueError, AttributeError):
+        raise HTTPException(502, "Нет ответа App Store. Попробуйте ещё раз.") from None
+    item = next((r for r in rows if isinstance(r, dict) and r.get("trackId") == body.store_id
+                 and r.get("kind") == "software"), None)
+    if not item:
+        raise HTTPException(404, "Приложение не найдено в App Store РФ. Для старых выпусков загрузите историю покупок.")
+    bundle = str(item.get("bundleId") or "").strip()
+    name = str(item.get("trackName") or "").strip()
+    if not 3 <= len(bundle) <= 200 or bundle.startswith("archive:") or not name:
+        raise HTTPException(422, "Apple не подтвердила название или идентификатор.")
+    genre = str(item.get("primaryGenreName") or "")[:80] or None
+    icon = str(item.get("artworkUrl512") or item.get("artworkUrl100") or "")
+    async with UnitOfWork() as uow:
+        account = await uow.install_accounts.get_by_id(body.account_id)
+        if not account or not account.is_active:
+            raise HTTPException(409, "Выберите активный каталог.")
+        known = await uow.install_apps.by_bundle(body.account_id)
+        if bundle in known or any(a.store_id == body.store_id and a.in_history is not False for a in known.values()):
+            raise HTTPException(409, "Приложение уже есть. Найдите его по ID и нажмите карандаш.")
+        app = await uow.install_apps.create(
+            account_id=body.account_id, store_id=body.store_id, name=name[:200], bundle_id=bundle,
+            icon_url=icon if icon.startswith("https://") and len(icon) <= 500 else None,
+            genre=genre, is_bank=_guess_bank(name, genre), staff_label=(body.staff_label or "").strip() or None,
+            source="manual", is_active=False, in_store=True, in_history=None)
+        await uow.commit()
+        return AppOut.model_validate(app)
 
 
 @router.post("/catalog/check-store", response_model=StoreCheckOut, dependencies=ADMIN,
@@ -997,12 +1037,13 @@ async def _public_order(uow: UnitOfWork, token: str) -> InstallOrder:
 async def _public_out(uow: UnitOfWork, order: InstallOrder, response: Response) -> PublicOrderOut:
     response.headers["Cache-Control"] = "no-store"
     cfg = await _config(uow)
-    account = await uow.install_accounts.get_by_id(order.account_id) if order.account_id else None
+    account = (await uow.install_accounts.get_by_id(order.account_id)
+               if order.mode == "staff" and order.status == "active" and order.account_id else None)
     since_request = (_now() - order.code_requested_at).total_seconds() if order.code_requested_at else None
     retry_in = max(0, int(CODE_REQUEST_GAP_SECONDS - since_request)) if since_request is not None else 0
     return PublicOrderOut(
         number=order.number, status=order.status, mode=order.mode,
-        apps=[{k: a.get(k) for k in ("key", "bundle_id", "store_id", "name", "purchase_name", "icon_url", "version", "status")} for a in order.apps or []],
+        apps=[{k: a.get(k) for k in ("key", "bundle_id", "store_id", "name", "purchase_name", "icon_url", "version", "status", "in_store")} for a in order.apps or []],
         price=order.price, paid=order.paid_at is not None, created_at=order.created_at, expires_at=order.expires_at,
         seconds_left=_seconds_left(order), window_minutes=cfg.window_minutes,
         apple_id=(account.apple_id if account and order.status == "active" else None),

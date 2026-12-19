@@ -182,6 +182,12 @@ class ImportOut(BaseModel):
     missing: int = 0
 
 
+class StoreAddIn(BaseModel):
+    account_id: UUID
+    store_id: int = Field(strict=True, ge=1, le=9007199254740991)
+    staff_label: str | None = Field(None, max_length=120)
+
+
 class StoreCheckIn(BaseModel):
     account_id: UUID | None = None
 
