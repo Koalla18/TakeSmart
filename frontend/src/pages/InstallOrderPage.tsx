@@ -1,16 +1,14 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useParams } from 'react-router-dom'
+import { serviceIcon } from './admin/releaseGuide'
+import { customerRelease } from '../lib/customerRelease'
+import './RemoteGuide.css'
 import { Logo } from '../components/Logo'
 import { resolveApp } from '../lib/appCatalog'
 import { ORDER_STATUS, clock, publicInstalls, rub, type OrderApp, type PublicOrder } from '../lib/installs'
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Страница заказа «Приложения на iPhone»: /i/<ключ>. Открывается на телефоне
-// покупателя по QR или ссылке и ведёт по шагам: выйти из своего аккаунта в
-// «Контент и покупки», войти в аккаунт салона, скачать приложения из истории
-// покупок, вернуть свой аккаунт. Пароля аккаунта салона здесь нет: его вводит
-// сотрудник. Страница не индексируется и не попадает в аналитику.
-// ─────────────────────────────────────────────────────────────────────────────
+// A token identifies a single order. The remote guide never receives Apple credentials.
 
 const POLL_MS: Record<string, number> = { new: 5000, ready: 5000, active: 2500, expired: 8000 }
 const BTN = 'inline-flex w-full items-center justify-center gap-2 rounded-2xl px-5 py-3.5 text-base font-semibold transition active:scale-[0.99] disabled:opacity-50'
@@ -66,7 +64,7 @@ function Path({ items }: { items: string[] }) {
 }
 
 function AppTile({ app, size = 44 }: { app: OrderApp; size?: number }) {
-  const r = resolveApp({ name: app.purchase_name || app.name, bundle_id: app.bundle_id, icon: app.icon_url })
+  const r = resolveApp({ name: app.purchase_name || app.name, bundle_id: app.bundle_id, icon: serviceIcon(app.store_id,app.name) || app.icon_url })
   const [broken, setBroken] = useState(false)
   const style = { width: size, height: size, borderRadius: Math.round(size * 0.24) }
   if (r.icon && !broken) return <img src={r.icon} alt="" width={size} height={size} style={style} className="shrink-0 bg-gray-100 object-cover" onError={() => setBroken(true)} />
@@ -94,7 +92,7 @@ function ReturnAccount() {
       <p><b>Сначала проверьте профиль в App Store.</b> Если там уже ваш аккаунт, ничего менять не нужно. Остальные действия нужны только при смене аккаунта.</p>
       <Path items={['Настройки', 'ваше имя', 'Контент и покупки', 'Выйти']} />
       <p>Потом снова нажмите «Контент и покупки» и выберите «Продолжить» под своим именем.</p>
-      <p>Проверьте: в App Store в профиле снова ваше имя.</p>
+      <p>Убедитесь, что в профиле App Store снова ваше имя. Из iCloud выходить не нужно.</p>
     </div>
   )
 }
@@ -105,7 +103,7 @@ function AppsSummary({ order }: { order: PublicOrder }) {
       {order.apps.map(a => (
         <li key={a.key} className="flex items-center gap-3">
           <AppTile app={a} size={40} />
-          <span className="min-w-0 flex-1 truncate text-[15px] font-medium text-gray-900">{a.name}</span>
+          <span className="min-w-0 flex-1 break-words text-[15px] font-medium text-gray-900">{a.purchase_name || a.name}<small className="block text-gray-500">{a.status!=='installed' && (customerRelease(a).review ? 'Сверьте с издателем' : customerRelease(a).direct ? 'App Store' : 'Проверить в покупках')}</small></span>
           {a.status === 'installed' && <span className="text-sm text-emerald-700">установлено</span>}
         </li>
       ))}
@@ -115,6 +113,10 @@ function AppsSummary({ order }: { order: PublicOrder }) {
 
 export function InstallOrderPage() {
   const { token = '' } = useParams()
+  return <OrderScreen key={token} token={token}/>
+}
+
+function OrderScreen({token}:{token:string}) {
   const [order, setOrder] = useState<PublicOrder | null>(null)
   const [problem, setProblem] = useState<'notfound' | 'network' | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
@@ -126,9 +128,17 @@ export function InstallOrderPage() {
   const setStep = (n: number) => { setStepState(n); try { sessionStorage.setItem(stepKey, String(n)) } catch { /* приватный режим */ } }
   useHeadTags(order ? `Заказ №${order.number} — TakeSmart` : 'Заказ — TakeSmart')
 
+  const revision = useRef(0)
+  const writing = useRef(false)
   const apply = useCallback((o: PublicOrder) => { setFetchedAt(Date.now()); setOrder(o); setProblem(null) }, [])
   const load = useCallback(async () => {
-    try { apply(await publicInstalls.order(token)) } catch (e) {
+    if (writing.current) return
+    const version = ++revision.current
+    try {
+      const response = await publicInstalls.order(token)
+      if (revision.current===version) apply(response)
+    } catch (e) {
+      if (revision.current!==version) return
       setProblem((e as { status?: number }).status === 404 ? 'notfound' : 'network')
     }
   }, [token, apply])
@@ -149,8 +159,12 @@ export function InstallOrderPage() {
   useEffect(() => { const id = window.setInterval(() => setNow(Date.now()), 1000); return () => window.clearInterval(id) }, [])
 
   const run = async (name: string, fn: () => Promise<PublicOrder>) => {
+    if (writing.current) return
+    writing.current=true
+    revision.current++
     setBusy(name); setActionError(null)
     try { apply(await fn()) } catch (e) { setActionError(e instanceof Error ? e.message : 'Не получилось. Попробуйте ещё раз.') }
+    writing.current=false
     setBusy(null)
   }
 
@@ -197,7 +211,9 @@ export function InstallOrderPage() {
           </div>
         )}
 
-        {order.status === 'ready' && (
+        {order.mode==='self' && (order.status==='ready'||order.status==='active') &&
+          <RemoteSteps order={order} token={token} step={step} setStep={setStep} busy={busy} run={run} elapsed={elapsed} installed={installed}/>}
+        {order.mode!=='self' && order.status === 'ready' && (
           <>
             <div className={CARD}>
               <h1 className="text-2xl font-bold text-gray-900">Установка приложений на iPhone</h1>
@@ -225,7 +241,7 @@ export function InstallOrderPage() {
           </>
         )}
 
-        {order.status === 'active' && (
+        {order.mode!=='self' && order.status === 'active' && (
           <ActiveSteps order={order} token={token} step={step} setStep={setStep} busy={busy} run={run} elapsed={elapsed} installed={installed} />
         )}
 
@@ -240,7 +256,7 @@ export function InstallOrderPage() {
                 : 'Если это ошибка — свяжитесь с нами.'}</p>
             </div>
             <div className={CARD}>
-              <h2 className="text-lg font-bold text-gray-900">Если вы уже вошли в аккаунт TakeSmart — верните свой</h2>
+              <h2 className="text-lg font-bold text-gray-900">Проверьте свой профиль App Store</h2>
               <div className="mt-3"><ReturnAccount /></div>
             </div>
           </>
@@ -269,6 +285,93 @@ function Frame({ children, right, number }: { children: React.ReactNode; right?:
 }
 
 type Run = (name: string, fn: () => Promise<PublicOrder>) => Promise<void>
+
+export function RemoteSteps({order,token,step,setStep,busy,run,elapsed,installed}: {
+  order:PublicOrder; token:string; step:number; setStep:(n:number)=>void; busy:string|null; run:Run; elapsed:number; installed:number
+}) {
+  const [confirm,setConfirm] = useState(false)
+  const ready = order.status==='ready'
+  const current = ready || step<=1 ? 1 : step===2 ? 2 : 3
+  const next = (n:number) => { setStep(n);window.scrollTo({top:0}) }
+  const incomplete = installed!==order.apps.length
+  const go = () => {
+    if (ready) {setStep(1);void run('start',()=>publicInstalls.start(token))}
+    else next(2)
+  }
+  return <div className="rx-flow">
+    <div className="rx-steps" aria-label="Установка">
+      {['App Store','Загрузка','Готово'].map((name,i)=><span key={name} aria-current={current===i+1?'step':undefined} data-on={i<current}>{i+1} · {name}</span>)}
+    </div>
+    {current===1 && <>
+      <h1>{ready?'Ваши приложения':'Проверьте App Store'}</h1>
+      {ready ? <>
+        <div className="rx-card"><AppsSummary order={order}/></div>
+        <p>Откройте ссылку на том iPhone, куда хотите установить приложения. Нужны интернет и ваш аккаунт App Store.</p>
+        <div className="rx-tip">Если выпуск удалён из магазина, вернуть его можно только при наличии кнопки загрузки в ваших покупках.</div>
+        <button className={BTN_MAIN} data-start disabled={!!busy} onClick={go}>{busy?'Открываем…':'Начать'}</button>
+        <small>На прохождение шагов — {order.window_minutes} мин с момента старта.</small>
+      </> : <>
+        <div className="rx-card">
+          <b>1. Откройте App Store на iPhone</b>
+          <p>Нажмите на фото вверху справа. Проверьте, что в профиле ваш аккаунт. Если нужно войти, сделайте это в App Store.</p>
+          <b>2. Вернитесь сюда</b>
+          <p>Если вы уже вошли под своим аккаунтом, можно сразу перейти к приложениям.</p>
+        </div>
+        <div className="rx-tip">Оставьте iCloud как есть. Пароль и код вводите только в окне Apple. Не передавайте их сотрудникам.</div>
+        <button className={BTN_MAIN} onClick={go} data-next="2">Я вошёл в App Store</button>
+      </>}
+    </>}
+    {current===2 && <>
+      <h1>Загрузите приложения</h1>
+      <p>Отмечайте только приложения, которые уже открываются на iPhone.</p>
+      <div className="rx-meter"><b>Установлено {installed} из {order.apps.length}</b><progress value={installed} max={order.apps.length}/></div>
+      {order.apps.map(app=>{
+        const on = app.status==='installed'
+        const {direct,original,review,info} = customerRelease(app)
+        return <div className="rx-card" data-app={app.key} key={app.key}>
+          <div className="rx-title"><AppTile app={app} size={54}/><div><b>{original}</b>
+            {info && !review && info.service!==original && <small>{info.service}</small>}
+            {app.store_id && <small>App Store ID {app.store_id}</small>}
+          </div></div>
+          {review && <div className="rx-alert">Принадлежность выпуска сервису не подтверждена. Сначала сверьте название, ID и разработчика с издателем. {info?.official && <a href={info.official} target="_blank" rel="noreferrer">Сайт издателя ↗</a>}</div>}
+          {!on && (direct ? <>
+            <a className={BTN_MAIN} href={direct} target="_blank" rel="noreferrer">Скачать в App Store ↗</a>
+            <small>Проверьте разработчика и нажмите «Загрузить». Затем вернитесь на эту страницу.</small>
+          </> : <>
+            <b>Проверьте свои покупки</b>
+            <p>В App Store нажмите фото профиля → «Приложения и история покупок» → «Мои приложения» → «Не на этом iPhone».</p>
+            <CopyButton text={original} label="Скопировать название для поиска"/>
+            <p>Вставьте название в поиск. Если рядом с нужным выпуском есть облако со стрелкой, нажмите его.</p>
+          </>)}
+          {!on && <details><summary>{direct?'Ссылка не открывается':'Нет приложения или облака'}</summary>
+            <p>Проверьте покупки аккаунта, с которого вы загружали приложение. Если Apple не предлагает загрузить его снова, пропустите этот выпуск или обратитесь за помощью.</p>
+            <a href="https://support.apple.com/ru-ru/108105" target="_blank" rel="noreferrer">Помощь Apple ↗</a>
+          </details>}
+          <button type="button" aria-pressed={on} className={on?BTN+' bg-emerald-100 text-emerald-800':BTN_GHOST} disabled={!!busy} data-mark-app
+            onClick={()=>run('app-'+app.key,()=>publicInstalls.markApp(token,app.key,!on))}>{on?'✓ Установлено · отменить отметку':'Установил и проверил'}</button>
+        </div>
+      })}
+      <button className={BTN_MAIN} disabled={!!busy} onClick={()=>next(3)}>{incomplete?'Дальше без оставшихся':'Дальше'}</button>
+      <button className={BTN_GHOST} onClick={()=>next(1)}>Назад к входу</button>
+    </>}
+    {current===3 && <>
+      <h1>Проверьте профиль</h1>
+      <div className="rx-card">
+        <b>Установлено {installed} из {order.apps.length}</b>
+        <p>В App Store нажмите фото профиля. Если там ваш обычный аккаунт, всё готово.</p>
+        <details><summary>Как выйти только из App Store</summary><ReturnAccount/></details>
+        <small>Кнопка ниже завершает заказ. Выйти из аккаунта Apple можно только на iPhone.</small>
+      </div>
+      {confirm && incomplete && <div className="rx-tip">Остались приложения без отметки. После завершения продолжить этот заказ будет нельзя.</div>}
+      <button className={BTN_MAIN} data-finish disabled={!!busy} onClick={()=>incomplete&&!confirm?setConfirm(true):run('finish',()=>publicInstalls.finish(token,{}))}>
+        {confirm&&incomplete?'Завершить без оставшихся':'Профиль проверен · завершить'}</button>
+      <button className={BTN_GHOST} onClick={()=>{setConfirm(false);next(2)}}>Вернуться к приложениям</button>
+    </>}
+    {!ready && <details className="rx-help"><summary>Нужна помощь сотрудника?</summary>
+      <CodeBox order={order} token={token} run={run} busy={busy} elapsed={elapsed}/>
+    </details>}
+  </div>
+}
 
 function StepCard({ n, title, current, total, onOpen, children }: { n: number; title: string; current: number; total: number; onOpen: (n: number) => void; children: React.ReactNode }) {
   const done = n < current, active = n === current
@@ -452,7 +555,7 @@ function DoneBlock({ order, token, busy, run, installed }: { order: PublicOrder;
       <div className={CARD}>
         <h2 className="text-lg font-bold text-gray-900">Что важно знать</h2>
         <ul className="mt-3 list-disc space-y-2 pl-5 text-[15px] text-gray-700">
-          <li>Приложения продолжат работать под вашим аккаунтом.</li>
+          <li>Проверьте, что каждое загруженное приложение открывается.</li>
           <li>Доступность обновлений зависит от издателя и аккаунта, с которого загружено приложение.</li>
           <li>Если при обновлении всех приложений iPhone попросит пароль чужого Apple ID — нажмите «Отменить». Это запрос на обновление такого приложения.</li>
           <li>Проверьте, что в App Store в профиле ваше имя. Если нет — верните аккаунт: «Настройки» → ваше имя → «Контент и покупки».</li>

@@ -13,7 +13,7 @@ export interface InstallsConfig {
   page_title: string; page_subtitle: string
   payment_text: string; support_phone: string; support_telegram: string; staff_code_set: boolean
 }
-export interface OrderApp { purchase_name?: string | null; staff_label?: string | null; key: string; app_id?: string; bundle_id: string; store_id: number | null; name: string; icon_url: string | null; version: string | null; status: 'pending' | 'installed' }
+export interface OrderApp { in_store?: boolean | null; purchase_name?: string | null; staff_label?: string | null; key: string; app_id?: string; bundle_id: string; store_id: number | null; name: string; icon_url: string | null; version: string | null; status: 'pending' | 'installed' }
 export interface OrderEvent { t: string; who: string; msg: string }
 export interface InstallOrder {
   id: string; number: number; token: string; account_id: string | null; account_label: string | null; apple_id: string | null

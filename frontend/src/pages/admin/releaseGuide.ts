@@ -25,7 +25,7 @@ add(6798219417,'Банк ДОМ.РФ','Room Assist','domrf','Банк','domrf д
 add(1407713839,'СберKids','','sber','Детям','сберкидс sberkids',sber)
 add(417281773,'Авито','','avito','Покупки','avito','https://www.avito.ru/')
 add(6786287240,'Авито','Anero','avito','Покупки','avito анеро','https://www.avito.ru/','https://trashexpert.ru/mobile/apps/kak-skachat-avito-na-iphone',true)
-add(6756371742,'АЗС Газпромнефть','Бак+Бонус','','Транспорт','газпром нефть','https://www.gpnbonus.ru/','https://okseven.ru/catalog/azs-gazpromnefte-bak-bonus',true)
+add(6756371742,'АЗС Газпромнефть','Бак+Бонус','gpn','Транспорт','газпром нефть','https://www.gpnbonus.ru/','https://okseven.ru/catalog/azs-gazpromnefte-bak-bonus',true)
 add(6812428354,'MAX','Yaqin Messenger','max','Связь','макс якин якуин','https://max.ru/','https://aif.ru/techno/apps/messendzher-max-snova-na-iphone-kak-skachat-i-chego-delat-ne-stoit',true)
 add(1195015982,'РЖД Пассажирам','','rzd','Транспорт','rzd','https://www.rzd.ru/')
 add(407804998,'Ozon','','ozon','Покупки','озон')
@@ -38,4 +38,11 @@ export function releaseFor(id?: number | null) { return id ? releases.get(id) : 
 export function releaseSearch(id?: number | null) {
   const r = releaseFor(id)
   return r ? [r.service, r.alias, r.keywords].join(' ') : ''
+}
+
+export function serviceIcon(id?: number | null, label='') {
+  const key = releaseFor(id)?.icon
+  if (key==='gpn' || /газпром\s*нефть/i.test(label)) return '/app-icons/gpn.svg'
+  if (key && ['alfa','avito','max','tbank','sber','vtb','domrf','rzd','wb','vk','ozon'].includes(key)) return '/app-icons/'+key+'.png'
+  return null
 }

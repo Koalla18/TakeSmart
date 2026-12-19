@@ -1,3 +1,4 @@
+import { serviceIcon } from './releaseGuide'
 import { maskEmail } from './cable'
 import { PurchaseArchiveDialog } from './PurchaseArchiveDialog'
 import { matchesApp, normalizeAppQuery, needsReview, historicalLead, renamed, staffName, hasPurchaseRecord } from './installSearch'
@@ -29,8 +30,8 @@ const appsWord = (n: number) => pluralRu(n, 'приложение', 'прило�
 /** Кто в заказе: покупатель или установка на свой iPhone. */
 const whoOf = (o: Pick<InstallOrder, 'source' | 'customer_name' | 'customer_phone'>) =>
   o.source === 'own' ? 'Свой iPhone' : [o.customer_name, o.customer_phone].filter(Boolean).join(' · ') || 'без имени'
-const viewOf = (a: { name: string; staff_label?: string | null; title?: string | null; bundle_id: string; icon_url?: string | null; genre?: string | null }) =>
-  resolveApp({ name: a.staff_label || a.title || a.name, bundle_id: a.bundle_id, icon: a.icon_url, genre: a.genre })
+const viewOf = (a: { store_id?:number|null; name: string; staff_label?: string | null; title?: string | null; bundle_id: string; icon_url?: string | null; genre?: string | null }) =>
+  resolveApp({ name: a.staff_label || a.title || a.name, bundle_id: a.bundle_id, icon: serviceIcon(a.store_id,a.staff_label||a.name) || a.icon_url, genre: a.genre })
 
 function StatusBadge({ order }: { order: Pick<InstallOrder, 'status'> }) {
   const m = ORDER_STATUS[order.status]
@@ -240,6 +241,8 @@ export function OrderCard({ api, orderId, onClose, onChanged }: {
             </div>
 
             <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4">
+              {order.mode==='self' ? <><div className={LABEL}>Удалённо · без Mac</div>
+                <p className="mt-2 text-sm text-slate-300">Отправьте клиенту ссылку на заказ. Он откроет App Store под своим аккаунтом. Для старых выпусков нужна кнопка загрузки в его покупках.</p></> : <>
               <div className={LABEL}>Apple ID салона</div>
               {order.apple_id ? (
                 <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -247,18 +250,18 @@ export function OrderCard({ api, orderId, onClose, onChanged }: {
                   <button type="button" onClick={() => copyText(order.apple_id || '', 'Apple ID скопирован')} className={BTN_ROW}>Скопировать</button>
                 </div>
               ) : <p className="mt-2 text-sm text-yellow-200">Аккаунт этого заказа удалён ({order.account_label || 'без названия'}).</p>}
-              <p className="mt-2 text-xs text-slate-500">Пароль вводите сами. На сайте и на сервере его нет — странице заказа он неизвестен.</p>
+              <p className="mt-2 text-xs text-slate-500">Пароль вводите сами. На сайте и на сервере его нет — странице заказа он неизвестен.</p></>}
             </div>
           </div>
 
           <div className="space-y-4">
             <section className={CARD + (order.code_waiting ? ' border-yellow-400/60' : '')} data-login-status>
-              <div className="flex items-center gap-2 text-sm font-semibold"><AdminIcon name="layers" className="h-5 w-5 text-yellow-300" />Вход и подтверждение Apple</div>
+              <div className="flex items-center gap-2 text-sm font-semibold"><AdminIcon name="layers" className="h-5 w-5 text-yellow-300" />{order.mode==='self'?'Помощь клиенту':'Вход и подтверждение Apple'}</div>
               <p role="status" className="mt-3 text-sm text-yellow-200">
                 {order.code_waiting ? 'Клиент просит помощи · ' + timeAgo(order.code_requested_at)
                   : order.status !== 'active' ? 'Запросы доступны во время установки' : order.code_requests ? 'Запрос принят' : 'Запросов от клиента нет'}
               </p>
-              <p className="mt-2 text-sm text-slate-400">Проверьте запрос на доверенном устройстве. Вводите код только в окне Apple, если сами начали этот вход. Сайт не получает коды от Apple.</p>
+              <p className="mt-2 text-sm text-slate-400">{order.mode==='self'?'Уточните, на каком шаге клиент остановился. Не просите пароль или проверочный код.':'Проверьте запрос на доверенном устройстве. Вводите код только в окне Apple, если сами начали этот вход.'}</p>
               {order.code_waiting && <button type="button" disabled={!!busy} className={BTN_PRIMARY + ' mt-3'} onClick={() => act('ack_help', {}, 'Запрос принят')} data-ack-help>Принять запрос</button>}
               {order.code_requests > 0 && open && <div className="mt-3 text-xs text-slate-400">Обращений · {order.code_requests} из {order.code_limit}
                 <button type="button" disabled={!!busy} onClick={() => act('reset_codes')} className="ml-2 underline">Сбросить</button>
