@@ -1,3 +1,4 @@
+import { releaseFor } from './releaseGuide'
 import { useState } from 'react'
 import { resolveApp } from '../../lib/appCatalog'
 import { catalogWinners, categoriesOf, orderPrice, rub, type CatalogApp, type InstallAccount, type InstallOrder, type InstallsConfig, type OrderMode } from '../../lib/installs'
@@ -16,9 +17,10 @@ const modes: Record<OrderMode, string> = { staff: 'В салоне', self: 'Уд
 
 function present(app: CatalogApp) {
   const view = resolveApp({ name: staffName(app), bundle_id: app.bundle_id, icon: app.icon_url, genre: app.genre })
-  const link = app.source !== 'archive' && app.in_store === true && app.store_id && Number.isSafeInteger(app.store_id) && app.store_id > 0
+  const pendingReview = releaseFor(app.store_id)?.check || app.staff_label?.includes('· проверить')
+  const link = !pendingReview && app.source !== 'archive' && app.in_store === true && app.store_id && Number.isSafeInteger(app.store_id) && app.store_id > 0
     ? 'https://apps.apple.com/ru/app/id' + app.store_id : null
-  return { ...app, view, link, service: normalizeAppQuery(view.name) || app.id, owned: hasPurchaseRecord(app), lead: app.staff_label ? undefined : historicalLead(app.name) }
+  return { ...app, view, link, pendingReview, service: normalizeAppQuery(view.name) || app.id, owned: hasPurchaseRecord(app), lead: app.staff_label ? undefined : historicalLead(app.name) }
 }
 type Item = ReturnType<typeof present>
 
@@ -109,7 +111,7 @@ export function NewOrderTab({ initialApp, initialAccount, api, accounts, catalog
   const custom = priceText.trim() ? Number(priceText.replace(/\s/g, '')) : null
   const total = custom ?? auto
   const priceBad = !Number.isInteger(total) || total < 0 || total > 1000000
-  const review = chosen.filter(a => !a.is_active || a.lead)
+  const review = chosen.filter(a => !a.is_active || a.lead || a.pendingReview)
   const [reviewed, setReviewed] = useState('')
   const reviewKey = JSON.stringify(review.map(a => [a.id, a.store_id, a.bundle_id, a.name]))
   const allowed = chosen.length === picked.length && (!review.length || reviewed === reviewKey) && !checking && !!account && !!chosen.length && (!unchecked.length || verified)
@@ -185,6 +187,8 @@ export function NewOrderTab({ initialApp, initialAccount, api, accounts, catalog
           <button type="button" onClick={() => toggle(a.id)} aria-label={'Убрать ' + a.view.name}><AdminIcon name="x" /></button>
         </li>)}
       </ul>}
+      {chosen.some(a => a.pendingReview) && <p role="alert" className="ts-inline-help text-amber-200">Есть неподтверждённое название. До выбора сверьте ID и разработчика у издателя.</p>}
+      {chosen.some(a => !a.link) && <p className="ts-inline-help">Для части версий нет прямой ссылки. Проверьте покупки владельца iPhone. QR заказа открывает инструкцию. Не выходите из iCloud.</p>}
       {pendingLinks && <button type="button" className="ts-alt" data-check-links disabled={checking || !!saving} onClick={checkLinks}>
         <AdminIcon name="refresh" />{checking ? 'Сверяем с App Store…' : 'Проверить в App Store'}
       </button>}

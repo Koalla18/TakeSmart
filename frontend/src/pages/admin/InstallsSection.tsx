@@ -1,3 +1,5 @@
+import { PurchaseDesk } from './PurchaseDesk'
+import { hasPurchaseRecord } from './installSearch'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { API_BASE_URL } from '../../lib/config'
@@ -17,8 +19,8 @@ import { type Api, type AuthFetch } from './installsApi'
 // ─────────────────────────────────────────────────────────────────────────────
 
 // ── Раздел ───────────────────────────────────────────────────────────────────
-type View = 'new' | 'orders' | 'catalog' | 'settings'
-const VIEWS: readonly View[] = ['new', 'orders', 'catalog', 'settings']
+type View = 'desk' | 'new' | 'orders' | 'catalog' | 'settings'
+const VIEWS: readonly View[] = ['desk', 'new', 'orders', 'catalog', 'settings']
 const ORDERS_POLL_MS = 5000
 
 export function InstallsSection({ authFetch }: { authFetch: AuthFetch }) {
@@ -44,7 +46,7 @@ export function InstallsSection({ authFetch }: { authFetch: AuthFetch }) {
       setCatalog(withPoolMeta(apps))
       setAccounts(list)
       // При добавлении первого адреса остаёмся в мастере до явного перехода.
-      setStartedEmpty(previous => previous ?? !apps.some((app: CatalogApp) => app.in_history === true))
+      setStartedEmpty(previous => previous ?? !apps.some((app: CatalogApp) => hasPurchaseRecord(app)))
       setConfig(settings)
       setLoadFailed(false)
     } catch { setLoadFailed(true) }
@@ -76,12 +78,14 @@ export function InstallsSection({ authFetch }: { authFetch: AuthFetch }) {
 
   const activeIds = new Set(accounts?.filter(a => a.is_active).map(a => a.id))
   const count = catalogWinners(catalog, activeIds).length
-  const hasCatalog = catalog.some(a => a.account_id && activeIds.has(a.account_id) && a.in_history === true)
+  const hasCatalog = catalog.some(a => a.account_id && activeIds.has(a.account_id) && hasPurchaseRecord(a))
   const selected = accounts?.find(a => a.id === selectedAccount)?.id
+  const deskAccount = accounts?.find(a => a.is_active && a.id === selected)
+    || accounts?.find(a => a.is_active && catalog.some(c => c.account_id === a.id && hasPurchaseRecord(c))) || accounts?.find(a => a.is_active)
   const openOrderId = params.get('order')
   const viewParam = params.get('view') as View | null
   // Пустой список аккаунтов открывает мастер подключения.
-  const view: View | null = openOrderId ? 'orders' : viewParam && VIEWS.includes(viewParam) ? viewParam : accounts === null ? null : startedEmpty || !accounts.length || !hasCatalog ? 'settings' : 'new'
+  const view: View | null = openOrderId ? 'orders' : viewParam && VIEWS.includes(viewParam) ? viewParam : accounts === null ? null : startedEmpty || !accounts.length || !hasCatalog ? 'settings' : 'desk'
   const patchParams = useCallback((patch: Record<string, string | null>) => {
     setParams(prev => {
       const next = new URLSearchParams(prev)
@@ -114,6 +118,7 @@ export function InstallsSection({ authFetch }: { authFetch: AuthFetch }) {
         <h1>Приложения <span>на iPhone</span></h1>
         <SegmentedTabs<View>
           items={[
+            { id: 'desk', label: 'Мои приложения' },
             { id: 'new', label: 'Новый заказ' },
             { id: 'orders', label: needAttention ? 'Заказы •' : 'Заказы', count: openCount || undefined },
             { id: 'catalog', label: 'Каталог', count: count || undefined },
@@ -126,6 +131,16 @@ export function InstallsSection({ authFetch }: { authFetch: AuthFetch }) {
 
       {accounts === null || config === null ? (
         <div className={`${CARD} flex items-center gap-3 text-slate-300`}><span className="h-2.5 w-2.5 animate-pulse rounded-full bg-yellow-400" />Загружаем раздел…</div>
+      ) : view === 'desk' ? (
+        deskAccount ? <>
+          {activeIds.size > 1 && <select aria-label="Аккаунт истории" className="ts-alt" value={deskAccount.id} onChange={e=>setSelectedAccount(e.target.value)}>
+            {accounts.filter(a=>a.is_active).map(a=><option key={a.id} value={a.id}>{a.label}</option>)}
+          </select>}
+          <PurchaseDesk key={deskAccount.id} account={deskAccount.label}
+            rows={catalog.filter(a => a.account_id === deskAccount.id && (hasPurchaseRecord(a) || a.in_history === false))}
+            setup={()=>{ setSelectedAccount(deskAccount.id); go('settings') }}
+            choose={a=>{ setSelectedAccount(deskAccount.id); go('new'); setFromCatalog(a.id) }} />
+        </> : <button className="ts-main" onClick={()=>go('settings')}>Подключить Apple ID</button>
       ) : view === 'new' ? (
         <NewOrderTab initialApp={fromCatalog} initialAccount={selected} api={api} reload={reload} accounts={accounts} catalog={catalog} config={config} goCatalog={() => go('catalog')} goSettings={() => go('settings')}
           onCreated={order => { setFromCatalog(undefined); loadOrders(); openOrder(order.id) }} />

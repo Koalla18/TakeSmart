@@ -1,0 +1,55 @@
+.tsdesk{color:#f6f7fa;font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;--gold:#ffd039;--sub:#abb4c7;--line:#2a303b;--dark:#13171f;color-scheme:dark;overflow-wrap:anywhere}
+.tsdesk *{box-sizing:border-box}
+.tsdesk p,.tsdesk h2,.tsdesk h3,.tsdesk ol{margin:0}
+.tsdesk header,.tsdesk .ds-row,.tsdesk .ds-qr,.tsdesk .ds-query,.tsdesk .ds-list button,.tsdesk .ds-mode{display:flex;align-items:center;gap:12px}
+.tsdesk header{justify-content:space-between;flex-wrap:wrap;margin:12px 0 18px}
+.tsdesk strong{font-size:19px;color:white}
+.tsdesk p,.tsdesk ol,.tsdesk footer{color:#c1cada;font-size:14px}
+.tsdesk a,.tsdesk summary{color:var(--gold);font-size:14px;text-decoration:none;cursor:pointer}
+.tsdesk a:hover{text-decoration:underline}
+.tsdesk .ds-guide{margin-bottom:20px;border-block:1px solid var(--line);padding:12px 0}
+.tsdesk .ds-guide ol{max-width:850px;margin:14px 0}
+.tsdesk ol{list-style:decimal;padding-left:21px}
+.tsdesk li+li{margin-top:7px}
+.tsdesk li::marker{color:var(--gold);font-weight:bold}
+.tsdesk button,.tsdesk input{font:inherit;cursor:pointer;background:#212733;color:#d6deeb;border:1px solid transparent;border-radius:11px;padding:9px 13px;font-size:14px;text-align:left}
+.tsdesk :focus-visible{outline:2px solid #ffe591;outline-offset:1px}
+.tsdesk button:hover{border-color:#788398}
+.tsdesk .ds-mode{background:#171c25;gap:3px;border-radius:15px;padding:4px}
+.tsdesk .ds-mode button{background:transparent;font-weight:600}
+.tsdesk .ds-mode button[aria-pressed=true],.tsdesk button.ds-main{background:var(--gold);color:#17140a;text-align:center;font-weight:700}
+.tsdesk .ds-layout{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(350px,1fr);align-items:start;gap:26px}
+.tsdesk .ds-layout>section{min-width:0}
+.tsdesk input{width:100%;min-width:0;cursor:text;background:var(--dark);font-size:16px;padding:14px;border:1px solid #343d4d}
+.tsdesk .ds-query button{background:none;color:var(--sub);padding:10px 5px}
+.tsdesk .ds-filter,.tsdesk .ds-help{display:flex;gap:6px;flex-wrap:wrap}
+.tsdesk .ds-filter{margin-top:14px}
+.tsdesk .ds-filter button,.tsdesk .ds-help button{font-size:13px;padding:8px 10px}
+.tsdesk .ds-filter button[aria-pressed=true],.tsdesk .ds-help button[aria-pressed=true]{background:#393119;color:var(--gold);border-color:#79632b}
+.tsdesk .ds-meta,.tsdesk small,.tsdesk em{font-size:12px;color:var(--sub);font-style:normal}
+.tsdesk .ds-meta{margin:18px 0 9px}
+.tsdesk .ds-list{display:grid;gap:6px}
+.tsdesk .ds-list button{width:100%;min-width:0;background:var(--dark);padding:11px 13px;border-radius:15px}
+.tsdesk .ds-list button[aria-pressed=true]{border-color:#d7af32;background:#25231b}
+.tsdesk .ds-list span{flex:1;min-width:0}
+.tsdesk .ds-list b,.tsdesk .ds-list small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tsdesk b{color:#f6f7fa}
+.tsdesk em{max-width:110px;text-align:right}
+.tsdesk em.ok{color:#72dfbc}
+.tsdesk img,.tsdesk i{display:grid;place-items:center;background:#303853;width:42px;height:42px;font-size:20px;flex:none;font-style:normal;font-weight:700;border-radius:11px}
+.tsdesk .ds-more{width:100%;text-align:center;margin-top:12px}
+.tsdesk aside{position:sticky;top:84px;display:grid;gap:14px;padding:21px;min-width:0;background:#181d26;border-radius:22px;border:1px solid #333b48;scroll-margin-top:80px}
+.tsdesk h2{font-size:21px;letter-spacing:-.55px;line-height:1.24;font-weight:700}
+.tsdesk h3{font-size:15px;font-weight:650;margin-top:4px}
+.tsdesk .ds-exact{display:grid;gap:3px;background:#10141b;padding:13px;border-radius:12px}
+.tsdesk .ds-qr svg{flex:none;width:42%;height:auto;border-radius:10px}
+.tsdesk .ds-qr p{font-size:13px;margin:6px 0}
+.tsdesk .ds-warn{padding:12px;background:#322c1d;border-radius:11px;color:#f5dc9a}
+.tsdesk footer{margin:20px 0}
+.tsdesk .ds-empty{display:grid;gap:12px}
+@media(max-width:839px){.tsdesk .ds-layout{display:flex;flex-direction:column;gap:16px}.tsdesk .ds-layout>section,.tsdesk aside{width:100%}.tsdesk aside{position:static;padding:16px}.tsdesk .ds-list{max-height:40vh;overflow-y:auto}.tsdesk .ds-list button{gap:8px;padding:9px}.tsdesk em{max-width:74px;font-size:11px}.tsdesk .ds-query{gap:6px}.tsdesk .ds-query input{font-size:15px}.tsdesk .ds-filter button{font-size:12px;padding:8px}.tsdesk .ds-mode{width:100%}.tsdesk .ds-mode button{flex:1;text-align:center}}
+.tsdesk .ds-query button{white-space:nowrap;flex:none}
+.tsdesk .ds-filter button,.tsdesk .ds-list em{overflow-wrap:normal}
+.tsdesk .ds-filter button{white-space:nowrap}
+.tsdesk .ds-back{display:none}
+@media(max-width:839px){.tsdesk .ds-back{display:block;text-align:center}.tsdesk .ds-list button{width:100%;max-width:100%}.tsdesk .ds-list{grid-template-columns:minmax(0,1fr)}}

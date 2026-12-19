@@ -613,13 +613,13 @@ function AccountsSection({ api, accounts, catalog, reload, onView, children, ini
         if (r.status === 409 && (await r.clone().json().catch(() => null))?.detail?.code === 'reading') continue
         if (!r.ok) { setResult(await errorText(r)); return }
         const out = await r.json()
-        const message = 'Сверка завершена. Покупок — ' + out.total + ', новых — ' + out.created + ', не подтверждено — ' + out.missing + '.'
+        const message = 'Сверка завершена. С Mac — ' + out.total + ', новых — ' + out.created + ', не подтверждено — ' + out.missing + '.'
         setResult(message + ' Проверяем российский App Store…')
         const store = await call<{ removed: number; failed: number }>(api, '/catalog/check-store', {
           method: 'POST', body: { account_id: account.id },
         })
         const detail = !store ? 'Доступность не проверена. Повторите сверку в каталоге.'
-          : 'Вне российского App Store в каталоге аккаунта — ' + store.removed + '.' +
+          : 'Вне App Store РФ с учётом старых записей — ' + store.removed + '.' +
             (store.failed ? ' Не удалось проверить — ' + store.failed + '.' : '')
         setResult(message + ' ' + detail)
         toast(message + ' ' + detail, !store || store.failed ? 'info' : 'success')
@@ -634,7 +634,8 @@ function AccountsSection({ api, accounts, catalog, reload, onView, children, ini
   const [editing, setEditing] = useState(false)
   const [managing, setManaging] = useState(false)
   const [more, setMore] = useState(false)
-  const purchases = rows.filter(a => a.in_history === true)
+  const purchases = account ? catalog.filter(a => a.account_id === account.id && hasPurchaseRecord(a)) : []
+  const fromFile = purchases.filter(a => a.source === 'archive').length
   const ambiguous = !!account && accounts.some(a => a.id !== account.id && maskEmail(a.apple_id).toLowerCase() === maskEmail(account.apple_id).toLowerCase())
   const current = !account?.is_active ? 0 : busy ? 2 : purchases.length ? 4 : canRead && !ambiguous ? 2 : 1
   const step = preview ?? Math.min(3, current)
@@ -706,7 +707,7 @@ function AccountsSection({ api, accounts, catalog, reload, onView, children, ini
       <div className="ts-guide-panel" data-no-accounts={!account || undefined}>
         <header>
           <div><h2>{ready ? 'Можно оформить заказ' : 'Настройка приложений'}</h2>
-            <p>{ready ? 'Выберите приложения из покупок и покажите клиенту QR-код.' : 'Mac нужен только для сверки. Установка по QR проходит на iPhone.'}</p>
+            <p>{ready ? 'Откройте «Мои приложения». Выберите карточку и посмотрите, доступна ли прямая ссылка.' : 'Помощник на Mac читает покупки. Загрузку подтверждает владелец iPhone в App Store.'}</p>
           </div>
           <div className="ts-meter" aria-label={'Выполнено шагов ' + current + ' из 4'}>
             <b>{current} из 4</b><span>{steps.map(([name], i) => <i key={name} data-done={i < current} />)}</span>
@@ -747,7 +748,7 @@ function AccountsSection({ api, accounts, catalog, reload, onView, children, ini
                   <div className="ts-actions">{sync}{(!canRead || ambiguous) && <button type="button" className="ts-guide-link" onClick={() => setPreview(account ? 1 : 0)}>Как подключить?</button>}</div>
                 </>}
                 {i === 3 && <>
-                  <p>{purchases.length ? 'Все покупки уже в админке. Можно выйти из Apple ID на Mac. Для клиента выберите карточки в «Новом заказе» и покажите QR-код. Кабель не нужен.' : 'После загрузки покупок выберите нужные приложения. В карточке можно указать знакомое название для сотрудников.'}</p>
+                  <p>{purchases.length ? 'Список загружен. Если чего-то не хватает, откройте «Каталог» → «Из IPA Downloader». Запись в истории не гарантирует загрузку.' : 'После загрузки покупок выберите нужные приложения. В карточке можно указать знакомое название для сотрудников.'}</p>
                   <div className="ts-actions">
                     {ready && <button type="button" className="ts-main" onClick={() => account && onView('new', account.id)} data-start-order>Новый заказ <AdminIcon name="arrowRight" /></button>}
                     <button type="button" className={ready ? 'ts-alt' : 'ts-main'} onClick={() => onView('catalog', purchases.length ? account?.id : undefined)} data-view-purchases>{purchases.length ? 'Открыть покупки' : 'Открыть каталог'}</button>
@@ -792,7 +793,7 @@ function AccountsSection({ api, accounts, catalog, reload, onView, children, ini
           </select>}
           <div className="ts-line ts-connection">
             <span className="ts-symbol"><AdminIcon name="layers" /></span>
-            <div><strong>Покупки · {purchases.length}</strong><small>{latest ? 'Сверено ' + timeAgo(latest) : 'История ещё не загружена'}</small></div>
+            <div><strong>Покупки · {purchases.length}</strong><small>С Mac · {purchases.length - fromFile} / Из файла · {fromFile}</small><small>{latest ? 'Сверено ' + timeAgo(latest) : 'История ещё не загружена'}</small></div>
             {account && <button type="button" className="ts-guide-link" disabled={busy} onClick={() => {
               const target = !account.is_active ? 0 : canRead && !ambiguous ? 2 : 1
               setPreview(target === current ? null : target)
@@ -800,7 +801,7 @@ function AccountsSection({ api, accounts, catalog, reload, onView, children, ini
             }}>{latest ? 'Обновить' : 'Настроить'}</button>}
           </div>
           {signedIn && account && match(station) && !ambiguous && <div className="ts-catalog-note" data-station-summary>
-            {consoleState?.purchase_error ? <span role="alert" className="text-amber-300">{consoleState.purchase_error} Каталог сохранён.</span> :
+            {consoleState?.purchase_error ? <span role="alert" className="text-amber-300">{consoleState.purchase_error} Проверьте интернет на Mac и повторите шаг 3. Сохранённые покупки доступны.</span> :
               <>На Mac · {station.state.apple?.purchases_count ?? '—'} для iPhone
                 {Boolean(consoleState?.excluded_count) && <> · исключено {consoleState?.excluded_count}. <a href="http://127.0.0.1:8765/" target="_blank" rel="noreferrer" className="ts-guide-link">Причины на Mac ↗</a></>}
               </>}

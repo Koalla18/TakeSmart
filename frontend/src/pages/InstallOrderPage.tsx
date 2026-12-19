@@ -91,6 +91,7 @@ function Contacts({ order, title = 'Нужна помощь?' }: { order: Public
 function ReturnAccount() {
   return (
     <div className="space-y-2 text-[15px] text-gray-700">
+      <p><b>Сначала проверьте профиль в App Store.</b> Если там уже ваш аккаунт, ничего менять не нужно. Остальные действия нужны только при смене аккаунта.</p>
       <Path items={['Настройки', 'ваше имя', 'Контент и покупки', 'Выйти']} />
       <p>Потом снова нажмите «Контент и покупки» и выберите «Продолжить» под своим именем.</p>
       <p>Проверьте: в App Store в профиле снова ваше имя.</p>
@@ -207,9 +208,9 @@ export function InstallOrderPage() {
               <h2 className="text-lg font-bold text-gray-900">Как это будет</h2>
               <ol className="mt-3 space-y-3 text-[15px] text-gray-700">
                 {[
-                  'На время установки в App Store на вашем iPhone вводится аккаунт TakeSmart — только в разделе «Контент и покупки».',
-                  'Вы скачиваете приложения из списка покупок этого аккаунта.',
-                  'Возвращаете свой аккаунт и проверяете запуск приложений.',
+                  'Сначала проверьте, есть ли приложение в ваших покупках. Выходить из iCloud не нужно.',
+                  'В App Store найдите точное название из заказа и сверьте издателя.',
+                  'После загрузки проверьте запуск и свой аккаунт в профиле App Store.',
                 ].map((t, i) => (
                   <li key={i} className="flex gap-3"><span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-gray-900 text-sm font-bold text-white">{i + 1}</span><span>{t}</span></li>
                 ))}
@@ -296,14 +297,19 @@ function ActiveSteps({ order, token, step, setStep, busy, run, elapsed, installe
     <div className="space-y-3">
       <div className="px-1">
         <h1 className="text-2xl font-bold text-gray-900">Идём по шагам</h1>
-        <p className="mt-1 text-[15px] text-gray-600">Пять шагов, 10–15 минут. Не закрывайте страницу — к ней можно возвращаться из «Настроек» и App Store.</p>
+        <p className="mt-1 text-[15px] text-gray-600">Оставьте эту страницу открытой. Отмечайте только те приложения, которые удалось загрузить.</p>
       </div>
 
-      <StepCard n={1} title="Выйдите из своего аккаунта в App Store" current={step} total={TOTAL} onOpen={setStep}>
+      <StepCard n={1} title="Проверьте свои покупки" current={step} total={TOTAL} onOpen={setStep}>
+        <Path items={['App Store', 'Профиль', 'Приложения и история покупок', 'Мои приложения']} />
+        <button type="button" onClick={() => next(3)} className={BTN_MAIN}>Проверить под своим аккаунтом</button>
+        <p className="rounded-2xl bg-amber-50 px-4 py-3 text-sm text-amber-950">Если приложения нет, проверьте скрытые покупки или обратитесь к издателю. Если iPhone предлагает сменить привязку, отмените запрос. Ожидание может составить до 90 дней.</p>
+        <details><summary className="cursor-pointer text-sm font-semibold">Моя покупка на другом моём аккаунте</summary>
+        <p>Только на своём устройстве и для своего аккаунта. Сначала проверьте адрес и убедитесь, что сможете вернуться.</p>
         <Path items={['Настройки', 'ваше имя вверху', 'Контент и покупки', 'Выйти']} />
         <p className="text-sm text-gray-500">Раздел может называться «Медиа и покупки».</p>
         <p className="rounded-2xl bg-emerald-50 px-4 py-3 text-[15px] text-emerald-900">Из iCloud выходить не нужно. Фото, контакты, пароли и «Локатор» остаются как были.</p>
-        <button type="button" onClick={() => next(2)} className={BTN_MAIN} data-next="2">Вышел, дальше</button>
+        <button type="button" onClick={() => next(2)} className={BTN_MAIN} data-next="2">Вышел, дальше</button></details>
         {order.apple_id && (
           <button type="button" onClick={() => next(3)} className="w-full text-center text-sm text-gray-500 underline decoration-dotted" data-skip-login>
             В «Контент и покупки» уже введён {order.apple_id}? Перейти к загрузке
@@ -311,22 +317,22 @@ function ActiveSteps({ order, token, step, setStep, busy, run, elapsed, installe
         )}
       </StepCard>
 
-      <StepCard n={2} title="Войдите в аккаунт TakeSmart" current={step} total={TOTAL} onOpen={setStep}>
+      <StepCard n={2} title="Если покупка на другом вашем аккаунте" current={step} total={TOTAL} onOpen={setStep}>
         <ol className="space-y-4 text-[15px] text-gray-700">
           <li><b className="text-gray-900">1.</b> Ещё раз нажмите «Контент и покупки».</li>
           <li><b className="text-gray-900">2.</b> iPhone предложит продолжить под вашим именем. Нажмите внизу окна «Не [ваше имя]?».</li>
           <li>
-            <b className="text-gray-900">3.</b> Введите Apple ID:
+            <b className="text-gray-900">3.</b> Если это ваш Apple ID, введите его. Если адрес чужой, остановитесь.
             {order.apple_id ? (
               <span className="mt-2 flex items-center gap-2 rounded-2xl bg-gray-50 p-2 pl-4">
                 <span className="min-w-0 flex-1 break-all font-mono text-[15px] font-semibold text-gray-900" data-apple-id>{order.apple_id}</span>
                 <CopyButton text={order.apple_id} />
               </span>
-            ) : <span className="mt-1 block text-gray-500">его назовёт сотрудник.</span>}
+            ) : <span className="mt-1 block text-gray-500">Проверьте адрес владельца покупки.</span>}
           </li>
-          <li data-password-note><b className="text-gray-900">4.</b> {self ? 'Если нужен пароль, обратитесь в TakeSmart за помощью. Не отправляйте пароли и коды в сообщениях.' : 'Пароль аккаунта салона сотрудник вводит на устройстве сам.'}</li>
+          <li data-password-note><b className="text-gray-900">4.</b> {self ? 'Используйте только свой аккаунт. Не отправляйте пароли и коды в сообщениях.' : 'Продолжайте только со своим аккаунтом в системном окне Apple.'}</li>
           <li>
-            <b className="text-gray-900">5.</b> Если Apple запросит подтверждение входа, обратитесь к сотруднику. Коды на этой странице не отображаются.
+            <b className="text-gray-900">5.</b> При запросе Apple подтвердите свой вход на доверенном устройстве. Не сообщайте код сотруднику.
             <div className="mt-2"><CodeBox order={order} token={token} busy={busy} run={run} elapsed={elapsed} /></div>
           </li>
         </ol>
@@ -361,7 +367,7 @@ function ActiveSteps({ order, token, step, setStep, busy, run, elapsed, installe
 
       <StepCard n={4} title="Откройте каждое приложение один раз" current={step} total={TOTAL} onOpen={setStep}>
         <p className="text-[15px] text-gray-700">Запустите каждое скачанное приложение и дождитесь первого экрана. Входить в банк сейчас необязательно.</p>
-        <p className="text-sm text-gray-500">Сделайте это сейчас, пока введён аккаунт TakeSmart: позже при первом запуске iPhone может спросить его пароль.</p>
+        <p className="text-sm text-gray-500">Не вводите данные, если название или разработчик отличаются. Уточните версию у издателя.</p>
         <button type="button" onClick={() => next(5)} className={BTN_MAIN} data-next="5">Открыл, дальше</button>
       </StepCard>
 
@@ -388,12 +394,12 @@ function ActiveSteps({ order, token, step, setStep, busy, run, elapsed, installe
 }
 
 const TROUBLE: readonly (readonly [string, string])[] = [
-  ['Нет кнопки «Не [ваше имя]?»', 'Сначала выйдите: «Контент и покупки» → «Выйти» (шаг 1). После этого при новом нажатии iPhone спросит, под каким аккаунтом продолжить.'],
+  ['Нет кнопки «Не [ваше имя]?»', 'Если вы уже в своём аккаунте, перейдите к шагу 3. Не выходите из iCloud.'],
   ['Код не приходит', 'Нажмите «Позвать сотрудника» на втором шаге. Владелец аккаунта проверит запрос на доверенном устройстве.'],
-  ['Не вижу приложение в списке', 'Проверьте, что в App Store в профиле аккаунт TakeSmart, и откройте именно «Не на этом iPhone». Поле поиска — вверху списка.'],
+  ['Не вижу приложение в списке', 'Проверьте аккаунт владельца покупки, точное название, разделы «Все» и «Скрытые покупки». Приложение может быть недоступно для повторной загрузки.'],
   ['iPhone предлагает связать устройство с этим аккаунтом', 'Не подтверждайте привязку автоматически. Обсудите её с сотрудником. Вернуться к другому аккаунту для покупок иногда можно только через 90 дней.'],
   ['Пишет, что сменить аккаунт можно через несколько дней', 'Значит, с этого телефона недавно уже скачивали покупки другого аккаунта, и Apple пока не разрешает снова. Ничего не нажимайте и свяжитесь с нами.'],
-  ['Приложение открывается и просит пароль', 'Это пароль аккаунта TakeSmart. Если вы уже вернули свой аккаунт — свяжитесь с нами.'],
+  ['Приложение открывается и просит пароль', 'Не вводите пароль в приложении. Проверьте, кто запрашивает вход, и обратитесь к издателю.'],
 ]
 
 function Trouble() {
@@ -447,7 +453,7 @@ function DoneBlock({ order, token, busy, run, installed }: { order: PublicOrder;
         <h2 className="text-lg font-bold text-gray-900">Что важно знать</h2>
         <ul className="mt-3 list-disc space-y-2 pl-5 text-[15px] text-gray-700">
           <li>Приложения продолжат работать под вашим аккаунтом.</li>
-          <li>Через App Store они не обновятся. Когда выйдет новая версия — приходите, поставим её так же.</li>
+          <li>Доступность обновлений зависит от издателя и аккаунта, с которого загружено приложение.</li>
           <li>Если при обновлении всех приложений iPhone попросит пароль чужого Apple ID — нажмите «Отменить». Это запрос на обновление такого приложения.</li>
           <li>Проверьте, что в App Store в профиле ваше имя. Если нет — верните аккаунт: «Настройки» → ваше имя → «Контент и покупки».</li>
         </ul>

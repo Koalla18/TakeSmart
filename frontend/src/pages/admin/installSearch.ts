@@ -1,3 +1,4 @@
+import { releaseSearch } from './releaseGuide'
 import { findCatalogEntry } from '../../lib/appCatalog'
 import type { CatalogApp } from '../../lib/installs'
 
@@ -11,12 +12,7 @@ const aliases: Record<string, string> = {
   vk: 'вк вконтакте vk', '2gis': 'дубльгис 2гис 2gis', gosuslugi: 'госуслуги gosuslugi',
 }
 
-// Search hints only. Do not replace the name printed in the purchase history.
-const bankByStoreId = new Map([[353127685, 'alfa'], [455652438, 'tbank'], [492224193, 'sber']])
-
-export function bankKeywords(id: number | null) {
-  return aliases[bankByStoreId.get(id || 0) || ''] || ''
-}
+export const bankKeywords = releaseSearch
 
 export function matchesApp(app: CatalogApp, title: string, needle: string) {
   if (!needle) return true
