@@ -4,6 +4,7 @@ import type { CatalogApp, OrderApp, PublicOrder } from '../src/lib/installs'
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {renderToStaticMarkup as render} from 'react-dom/server'
+import {ReleaseCard} from '../src/pages/ReleaseCard'
 import {RemoteSteps} from '../src/pages/InstallOrderPage'
 import {PurchaseDesk} from '../src/pages/admin/PurchaseDesk'
 import {QrCode} from '../src/pages/admin/installsUi'
@@ -21,7 +22,8 @@ const show = (step:number,status='active') => render(<RemoteSteps order={{status
 
 test('remote guide keeps accounts private and shows different actions by release',()=>{
   assert.match(show(1,'ready'),/data-start/)
-  assert.match(show(1),/Я вошёл в App Store/)
+  assert.match(show(1),/Перейти к приложениям/)
+  assert.match(show(1),/менять аккаунт Apple не нужно/)
   const picks=show(2)
   assert.match(picks,/apps.apple.com\/ru\/app\/id12345678/)
   assert.doesNotMatch(picks,/app\/id6774629936|app\/id6832936660/)
@@ -158,4 +160,58 @@ test('staff suggestions match Alfa products and aliases but do not replace relea
   assert.ok(view.bank)
   assert.equal(view.app.name,'Original')
   assert.equal( customerRelease({...apps[0],staff_label:'Альфа-Бизнес'} as unknown as OrderApp).service,undefined)
+})
+
+test('active QR step two offers the publisher and retains the exact historic purchase',()=>{
+  const html=show(2)
+  assert.match(html,/Установка через Т-Банк/)
+  assert.match(html,/href="https:\/\/www.tbank.ru\/finance\/blog\/in-your-city\//)
+  assert.match(html,/Скопировать «Toastmas»/)
+  assert.doesNotMatch(html,/Открыть Альфа-Онлайн|\.ipa["?]|itms-services|type="password"/)
+  const installed=render(<ReleaseCard app={{...apps[1],status:'installed'} as OrderApp}/>)
+  assert.doesNotMatch(installed,/<a |Как скачать повторно/)
+})
+test('approved staff preview independently matches client actions without creating an order',()=>{
+  const cases = [
+    [6832936660,'Альфа-Банк','web','alfabank.ru'],
+    [6478108541,'СберБанк Онлайн','web','www.sberbank.ru'],
+    [6819707864,'Альфа-Бизнес','office','alfabank.ru'],
+    [6812428354,'MAX','publisher','download.max.ru'],
+    [6774629936,'Т-Банк','publisher','www.tbank.ru'],
+    [6786287240,'Авито','web','www.avito.ru'],
+    [1364026756,'ВТБ Мои Инвестиции','web','www.vtb.ru'],
+  ] as const
+  for(const [store_id,label,kind,host] of cases){
+    const raw={store_id,name:'Historic',id:'old',source:'archive',bundle_id:'archive:old',account_id:'a',in_store:true,staff_note:'PRIVATE',staff_label:label,
+      publisher_review:{status:'confirmed',at:'v1',label}} as CatalogApp
+    const item=prepare(raw)
+    const {service}=deskSelection([item])[0]
+    assert.equal(item.link,null)
+    assert.equal(item.route.alternative?.kind,kind)
+    assert.equal(new URL(item.route.alternative!.url).hostname,host)
+    assert.equal(customerRelease({store_id,name:raw.name,bundle_id:'',service,in_store:false}).method,item.route.method)
+    const card=render(<ReleaseCard app={item.preview}/>)
+    assert.ok(card.includes('href="https://'+host+'/'))
+    assert.ok(card.includes('Скопировать «Historic»'))
+    assert.doesNotMatch(card,/href="https:\/\/apps.apple.com|PRIVATE|data-mark-app|data-start|password|\.ipa["?]/)
+    if(kind==='web') assert.match(card,/ярлык веб-версии/)
+  }
+})
+test('staff labels and arbitrary names do not turn unrelated or unconfirmed apps into bank links',()=>{
+  const unrelated=prepare({id:'test',account_id:'a',store_id:11111,name:'Альфа-Банк',staff_label:'Альфа-Банк',source:'archive',bundle_id:''} as CatalogApp)
+  assert.equal(unrelated.route.method,'Только история')
+  assert.equal(unrelated.route.alternative,undefined)
+  assert.equal(customerRelease({...apps[2],service:'Альфа-Бизнес'}).alternative,undefined)
+  const live=customerRelease({...apps[0],name:'Ozon',store_id:407804998})
+  assert.equal(live.method,'App Store')
+  assert.equal(live.direct,'https://apps.apple.com/ru/app/id407804998')
+  assert.equal(live.alternative,undefined)
+  const liveBank=customerRelease({...apps[0],store_id:353127685})
+  assert.ok(liveBank.direct)
+  assert.equal(liveBank.alternative,undefined)
+})
+test('all publisher links skip forced App Store sign-in, direct-only QR keeps native instructions',()=>{
+  const start=(a:OrderApp,status:string)=>render(<RemoteSteps order={{status,mode:'self',apps:[a],code:{requests:0,limit:1,retry_in:0}} as PublicOrder} step={1} token="test" installed={0} setStep={()=>{}} run={async()=>{}} busy={null} elapsed={0}/>)
+  assert.match(start(apps[1] as OrderApp,'ready'),/Перейти к приложениям/)
+  assert.match(start(apps[0] as OrderApp,'active'),/Я вошёл в App Store/)
 })

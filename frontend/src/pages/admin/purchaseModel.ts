@@ -1,6 +1,7 @@
 import { APP_CATALOG, AVAILABLE_ICONS, classifyApp, findCatalogEntry, resolveApp, type AppGroup, GROUP_LABELS } from '../../lib/appCatalog'
 import type { CatalogApp } from '../../lib/installs'
-import { hasPurchaseRecord, historicalLead, matchesApp, normalizeAppQuery, storeLink } from './installSearch'
+import { customerRelease } from '../../lib/customerRelease'
+import { hasPurchaseRecord, historicalLead, matchesApp, normalizeAppQuery } from './installSearch'
 import { releaseFor, releaseNames, serviceIcon } from './releaseGuide'
 
 export const groups = ['Все приложения','Банки','Мессенджеры','Маркетплейсы','Соцсети'] as const
@@ -98,16 +99,24 @@ export function prepare(app: CatalogApp) {
   const russian = Boolean((info && info.icon !== 'telegram') || (entry && !foreign.has(entry.key)) || /^ru\./i.test(app.bundle_id))
   const bankHint = !!(info?.group==='Банк' || entry?.bank || entry?.group==='bank' || /банк/i.test(name) ||
     (app.is_bank && !entry) || /bank/i.test(name))
-  const link = storeLink(app)
+  // Mirror the server's QR snapshot without sending private catalog fields to the preview.
+  const preview = {
+    key:app.id, store_id:app.store_id, bundle_id:app.source==='archive' ? '' : app.bundle_id,
+    name:app.title || app.name, purchase_name:app.name, icon_url:app.icon_url, version:app.version,
+    in_store:app.source!=='archive' && app.in_store===true && app.in_history!==false,
+    service:confirmed && info?.service===name ? name : null, status:'pending' as const,
+  }
+  const route = customerRelease(preview)
+  const link = review ? null : route.direct
   const view = resolveApp(input)
   view.icon = (app.staff_label && labelIcon(name)) || serviceIcon(app.store_id,name) || view.icon
   const top = mainIds.indexOf(app.store_id || 0)
   const group = category(app,name,bankHint,entry?.group || classifyApp(input).group)
   const bank = group==='bank'
   const keys = shortcuts.get(app.store_id || 0) || []
-  const missing = app.source==='manual' ? !link : !hasPurchaseRecord(app)
+  const missing = app.source==='manual' ? !preview.in_store || !app.store_id || !app.bundle_id : !hasPurchaseRecord(app)
   const rank = missing ? 99 : top>=0 ? top : app.staff_label ? 20 : info?.alias ? 21 : bank && russian ? 22 : link ? 23 : 24
-  return {app,info,review,hidden,confirmed,name,link,view,russian,bank,rank,missing,group,keys}
+  return {app,info,review,hidden,confirmed,name,link,view,russian,bank,rank,missing,group,keys,preview,route}
 }
 export type Item = ReturnType<typeof prepare>
 export function accepts(x: Item, filter: Filter) {
@@ -150,10 +159,10 @@ export function searchDesk(all:Item[], needle:string, sort:Sort, selected:Set<st
 }
 
 export function deskSelection(items:Item[]) {
-  return items.map(({app,confirmed,info,name})=>({
+  return items.map(({app,preview})=>({
     id:app.id,store_id:app.store_id,name:app.name,bundle_id:app.bundle_id,
     review_at:app.publisher_review?.at ?? null,
-    service:confirmed && info?.service===name ? name : null,
+    service:preview.service,
   }))
 }
 

@@ -1,3 +1,4 @@
+import { ReleaseCard } from '../ReleaseCard'
 import { LabelSuggestions } from './LabelSuggestions'
 import { customerRelease } from '../../lib/customerRelease'
 import { PublisherReview } from './PublisherReview'
@@ -48,7 +49,10 @@ export function RemoteLink({api,owner,items,config,close,remove,created,updated,
   const [uncertain,setUncertain] = useState(false)
   const [paid,setPaid] = useState(false)
   const [checking,setChecking] = useState('')
+  const [previewId,setPreviewId] = useState('')
+  const preview = items.find(x=>x.app.id===previewId && !x.review)
   const current = items.find(x=>x.app.id===checking)
+  const noDirect = items.filter(x=>!x.link && !x.review).length
   const review = items.some(x=>x.review)
   const canSend = items.length>0 && items.length<=3000 && !review && !busy && !uncertain
   async function submit() {
@@ -73,11 +77,15 @@ export function RemoteLink({api,owner,items,config,close,remove,created,updated,
   const controls = <>
     {items.length>0 && <button className="ts-alt rd-basket" onClick={show} aria-label={'Посмотреть выбранные приложения · '+items.length}>Выбрано · {items.length}</button>}
     <button className="ts-main" disabled={!items.length || busy} onClick={()=>{
-      if(review || error || uncertain || items.length>30) show()
+      if(review || noDirect || error || uncertain || items.length>30) show()
       else void submit()
     }} title="Создать заказ с одной ссылкой и QR-кодом"><AdminIcon name="link"/>Создать ссылку и QR</button>
   </>
   if(!open) return controls
+  if(preview) return <Modal title="Шаг 2 · экран клиента" onClose={()=>setPreviewId('')}>
+    <div className="rx-flow"><ReleaseCard key={preview.app.id} app={preview.preview}/></div>
+    <button className="ts-alt w-full mt-4" onClick={()=>setPreviewId('')}>К подборке</button>
+  </Modal>
   if(current) return <PublisherReview key={current.app.id} item={current} api={api} close={()=>setChecking('')} saved={row=>{
     updated(row)
     if(row.publisher_review?.status==='hidden'){setPaid(false);remove(row.id)}
@@ -85,14 +93,18 @@ export function RemoteLink({api,owner,items,config,close,remove,created,updated,
   }}/>
   return <>{controls}<Modal title="Подборка для клиента" onClose={()=>{if(!busy){setPaid(false);close()}}}>
     <div className="ss-form">
-      <small>В подборке · {items.length}. Клиент увидит выбранные приложения и инструкцию для iPhone.</small>
+      <small>Нажми на название, чтобы проверить второй шаг без создания заказа.</small>
+      {noDirect>0 && <p className="rd-warn">Без прямой ссылки в App Store · {noDirect} из {items.length}. Перед оплатой уточни, подходит ли клиенту другой способ. Ярлык сайта не заменяет установку приложения.</p>}
       <div className="rd-list">{items.map(x=><div className="rd-row" key={x.app.id}>
-        <AppIcon app={x.view} size={39}/><div><b>{x.name}</b><small>{x.name!==x.app.name && x.app.name}</small></div>
+        <AppIcon app={x.view} size={39}/>
+        <button type="button" className="rd-preview" aria-label={'Посмотреть шаг 2 · '+x.name+' · '+x.app.name} disabled={busy || x.review} onClick={()=>setPreviewId(x.app.id)}>
+          <b>{x.name}</b>{x.name!==x.app.name && <small>{x.app.name}</small>}
+          {!x.review && <span className="rd-method" data-route={x.route.direct?'store':x.route.alternative?.kind || 'history'}>{x.route.method} · Шаг 2 ›</span>}
+        </button>
         {x.review && <button className="rd-review" disabled={busy || uncertain} onClick={()=>setChecking(x.app.id)}>Проверить</button>}
         <button disabled={busy} aria-label={'Убрать '+x.app.name} onClick={()=>{setPaid(false);remove(x.app.id)}}><AdminIcon name="x"/></button>
       </div>)}</div>
       {items.length>30 && <p className="rd-warn">В ссылку попадут все {items.length} приложений, включая те, которые не видны на экране. Проверь список перед отправкой.</p>}
-      {items.some(x=>!x.link) && <small>Если у приложения нет прямой ссылки, клиент увидит исходное название и шаги для повторной загрузки. Доступность определяет Apple.</small>}
       {review && <small>Перед созданием QR нажми «Проверить» у спорных приложений или убери их из заказа крестиком.</small>}
       <label className="ss-verify"><input type="checkbox" disabled={busy || uncertain} checked={paid} onChange={e=>setPaid(e.target.checked)}/>Оплата получена · {rub(orderPrice(config,items.length))}</label>
       {error && <p role="alert">{error}</p>}
@@ -103,9 +115,13 @@ export function RemoteLink({api,owner,items,config,close,remove,created,updated,
 
 export function OrderAccountSummary({order}: {order:InstallOrder}) {
   const recorded = order.apps.filter(app=>app.history_source)
-  const direct = order.apps.filter(app=>customerRelease(app).direct).length
+  const counts = new Map<string,number>()
+  for (const app of order.apps) {
+    const {method} = customerRelease(app)
+    counts.set(method,(counts.get(method) || 0)+1)
+  }
   return <div className="w-full rounded-2xl border border-white/10 bg-white/5 p-3 text-left text-sm text-slate-300">
-    <div className="text-white font-semibold">Прямая ссылка · {direct} &nbsp; Повторная загрузка · {order.apps.length-direct}</div>
+    <div className="text-white font-semibold">{[...counts].map(([method,count])=>method+' · '+count).join(' / ')}</div>
     {recorded.length>0 && <>
       <div className="mt-2">В истории {recorded.length} из {order.apps.length} · {order.account_label}</div>
       <div className="break-all font-mono text-white">{order.apple_id || 'Аккаунт недоступен'}</div>

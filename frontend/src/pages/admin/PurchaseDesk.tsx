@@ -1,3 +1,4 @@
+import { ReleaseCard } from '../ReleaseCard'
 import { LabelSuggestions } from './LabelSuggestions'
 import { useMemo, useState } from 'react'
 import { historyOf, prepare, groups, otherGroups, filters, accepts, searchDesk, sorts, type Sort, type Item, type Filter } from './purchaseModel'
@@ -57,14 +58,20 @@ function Editor({item,api,close,saved}: {item:Item;api:Api;close:()=>void;saved:
 function Download({item,close,edit,check,accounts,api}: {check:()=>void;item:Item;close:()=>void;edit:()=>void} & Pick<Props,'accounts'|'api'>) {
   const {app,link,review,view,name} = item
   const [wired,setWired] = useState(false)
-  return <Modal title={item.missing ? 'Ранее в покупках' : wired ? 'В салоне' : link ? 'Загрузка из App Store' : 'Повторная загрузка'} onClose={close}>
+  const [preview,setPreview] = useState(false)
+  if(preview) return <Modal title="Шаг 2 · экран клиента" onClose={close}>
+    <div className="rx-flow"><ReleaseCard app={item.preview}/></div>
+    <button className="ts-alt mt-4 w-full" onClick={()=>setPreview(false)}>Назад к карточке</button>
+  </Modal>
+  return <Modal title={item.missing ? 'Ранее в покупках' : wired ? 'В салоне' : 'Как получить приложение'} onClose={close}>
     <div className="ts-codes ss-download">
       <div className="flex items-center gap-3"><AppIcon app={view} size={50}/><div><b>{name}</b>
         {name !== app.name && <small>{app.name}</small>}
         {app.store_id && <small>App Store ID {app.store_id}</small>}</div>
         <button className="ss-pencil" aria-label="Изменить название" onClick={edit}><AdminIcon name="edit"/></button></div>
       {review && <button className="ts-alt" onClick={check}>Проверить название и ID</button>}
-      {item.missing ? <p>Mac не подтвердил эту покупку при обновлении. Добавь свежую выгрузку через «Из IPA Downloader» или обнови покупки.</p> : !link && !wired ? <><p>У выпуска нет проверенной ссылки. На iPhone открой App Store → профиль → «Приложения и история покупок» → «Мои приложения». Найди «{app.name}».</p><button className="ts-alt" onClick={()=>copyText(app.name,'Название скопировано')}>Скопировать название</button>{app.source!=='manual' && <button className="ts-link" onClick={()=>setWired(true)}>В салоне · по кабелю</button>}</> : wired ? <>
+      {!wired && !item.missing && !review && <button className="ts-alt w-full" onClick={()=>setPreview(true)}>Посмотреть шаг 2</button>}
+      {item.missing ? <p>Mac не подтвердил эту покупку при обновлении. Добавь свежую выгрузку через «Из IPA Downloader» или обнови покупки.</p> : !link && !wired ? <><p>{item.route.alternative && !review ? item.route.alternative.instruction : 'Прямой ссылки нет. В App Store проверь «Мои приложения» на аккаунте владельца покупки.'}</p><button className="ts-alt" onClick={()=>copyText(app.name,'Название скопировано')}>Скопировать название</button>{app.source!=='manual' && <button className="ts-link" onClick={()=>setWired(true)}>В салоне · по кабелю</button>}</> : wired ? <>
         <CableInstall api={api} accounts={accounts} app={app} review={review}/>
         <details><summary>Как вернуть через покупки на iPhone</summary>
           <p>В App Store владельца покупки открой профиль → «Приложения и история покупок» → «Мои приложения» → «Не на этом iPhone». Найди «{app.name}» и проверь, есть ли кнопка с облаком.</p>
@@ -150,7 +157,7 @@ export function PurchaseDesk({ rows, owner, accounts, api, updated, config, adde
     {!visible.length && <div className="ss-empty"><b>{!hits.length ? 'Совпадений нет' : filter==='На проверке' ? 'Всё проверено' : filter==='Скрытые' ? 'Скрытых приложений нет' : 'В этом разделе совпадений нет'}</b>
       {hits.some(x=>x.hidden) && filter!=='Скрытые' && <button className="ts-alt" onClick={()=>setFilter('Скрытые')}>Открыть скрытые · {hits.filter(x=>x.hidden).length}</button>}
       <button className="ts-alt" onClick={reset}>Все приложения</button></div>}
-    <div className="rd-grid">{visible.slice(0,limit).map(({app,review,confirmed,hidden,name,view,missing})=>{
+    <div className="rd-grid">{visible.slice(0,limit).map(({app,review,confirmed,hidden,name,view,missing,route})=>{
       const picked = selectedIds.has(app.id) && !missing && !hidden
       return <div className="rd-tile" key={app.id} data-selected={picked}>
         <button className="rd-pick" aria-pressed={picked} aria-label={(picked?'Убрать из заказа · ':'Выбрать · ')+name+' · '+app.name} disabled={missing||hidden} onClick={()=>toggle(app.id)}>
@@ -158,6 +165,7 @@ export function PurchaseDesk({ rows, owner, accounts, api, updated, config, adde
           <AppIcon key={view.icon || name} app={view} size={58}/>
           <b title={name}>{name}</b>
           <small title={app.name}>{name===app.name ? app.store_id ? 'ID '+app.store_id : app.genre : app.name}</small>
+          {!hidden && !review && !missing && <span className="rd-method" data-route={route.direct?'store':route.alternative?.kind || 'history'}>{route.method}</span>}
         </button>
         {!hidden && <button className="ss-pencil" aria-label={'Изменить название '+app.name} title="Изменить название" onClick={()=>open(app.id,'edit')}><AdminIcon name="edit"/></button>}
         <div className="rd-actions">

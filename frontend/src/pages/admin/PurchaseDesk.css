@@ -184,3 +184,11 @@ main[data-install-layout]:has([data-purchase-desk])>div{padding-top:18px}
   .rd-nav .ss-filters button span{display:none}
   .rd-nav .ss-filters button:first-child span{display:inline}
 }
+
+.rd-method{margin-top:auto;padding-top:8px;color:#c3c7d4;font-size:12px;font-weight:550;line-height:1.25}
+.rd-method[data-route=store]{color:#81dfbb}
+.rd-method[data-route=publisher],.rd-method[data-route=web]{color:#9dc6ff}
+.rd-method[data-route=history],.rd-method[data-route=office]{color:#f3c975}
+.rd-row .rd-method{display:block;padding-top:3px}
+.rd-row .rd-preview{padding:0;text-align:left;color:white;flex:1;min-width:0;overflow-wrap:anywhere}
+.rd-row .rd-preview:hover b{text-decoration:underline}

@@ -1,11 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useParams } from 'react-router-dom'
-import { serviceIcon } from './admin/releaseGuide'
+import { AppTile, CopyButton, ReleaseCard } from './ReleaseCard'
 import { customerRelease } from '../lib/customerRelease'
-import './RemoteGuide.css'
 import { Logo } from '../components/Logo'
-import { resolveApp } from '../lib/appCatalog'
-import { ORDER_STATUS, clock, publicInstalls, rub, type OrderApp, type PublicOrder } from '../lib/installs'
+import { ORDER_STATUS, clock, publicInstalls, rub, type PublicOrder } from '../lib/installs'
 
 // ─────────────────────────────────────────────────────────────────────────────
 // A token identifies a single order. The remote guide never receives Apple credentials.
@@ -30,30 +28,6 @@ function useHeadTags(title: string) {
   }, [title])
 }
 
-function CopyButton({ text, label = 'Скопировать', className = '' }: { text: string; label?: string; className?: string }) {
-  const [done, setDone] = useState(false)
-  const [failed, setFailed] = useState(false)
-  const copy = async () => {
-    try { await navigator.clipboard.writeText(text) } catch {
-      const el = document.createElement('textarea')
-      el.value = text; el.style.position = 'fixed'; el.style.opacity = '0'
-      document.body.appendChild(el); el.select()
-      let copied = false
-      try { copied = document.execCommand('copy') } catch { /* iOS may restrict clipboard access */ }
-      el.remove()
-      if (!copied) { setDone(false); setFailed(true); return }
-    }
-    setFailed(false)
-    setDone(true)
-    window.setTimeout(() => setDone(false), 1600)
-  }
-  return (
-    <button type="button" onClick={copy} className={`shrink-0 rounded-xl px-3 py-2 text-sm font-medium transition ${done ? 'bg-emerald-100 text-emerald-800' : 'bg-gray-100 text-gray-900 hover:bg-gray-200'} ${className}`}>
-      {done ? 'Скопировано' : failed ? 'Не удалось скопировать. Повторить' : label}
-    </button>
-  )
-}
-
 function Path({ items }: { items: string[] }) {
   return (
     <span className="flex flex-wrap items-center gap-x-1 gap-y-1.5">
@@ -65,14 +39,6 @@ function Path({ items }: { items: string[] }) {
       ))}
     </span>
   )
-}
-
-function AppTile({ app, size = 44 }: { app: OrderApp; size?: number }) {
-  const r = resolveApp({ name: app.purchase_name || app.name, bundle_id: app.bundle_id, icon: serviceIcon(app.store_id,app.name) || app.icon_url })
-  const [broken, setBroken] = useState(false)
-  const style = { width: size, height: size, borderRadius: Math.round(size * 0.24) }
-  if (r.icon && !broken) return <img src={r.icon} alt="" width={size} height={size} style={style} className="shrink-0 bg-gray-100 object-cover" onError={() => setBroken(true)} />
-  return <span aria-hidden="true" style={{ ...style, background: `hsl(${r.hue} 45% 40%)`, fontSize: Math.round(size * 0.42) }} className="flex shrink-0 items-center justify-center font-bold text-white">{r.letter}</span>
 }
 
 function Contacts({ order, title = 'Нужна помощь?' }: { order: PublicOrder; title?: string }) {
@@ -104,13 +70,14 @@ function ReturnAccount() {
 function AppsSummary({ order }: { order: PublicOrder }) {
   return (
     <ul className="space-y-2">
-      {order.apps.map(a => (
-        <li key={a.key} className="flex items-center gap-3">
+      {order.apps.map(a => {
+        const {service,original,method}=customerRelease(a)
+        return <li key={a.key} className="flex items-center gap-3">
           <AppTile app={a} size={40} />
-          <span className="min-w-0 flex-1 break-words text-[15px] font-medium text-gray-900">{customerRelease(a).service || a.purchase_name || a.name}<small className="block text-gray-500">{customerRelease(a).service && customerRelease(a).original}</small></span>
+          <span className="min-w-0 flex-1 break-words text-[15px] font-medium text-gray-900">{service || original}<small className="block text-gray-500">{service && original}{order.mode==='self' && order.status==='ready' && <span className="block">{method}</span>}</small></span>
           {a.status === 'installed' && <span className="text-sm text-emerald-700">установлено</span>}
         </li>
-      ))}
+      })}
     </ul>
   )
 }
@@ -298,7 +265,7 @@ function HistoryHint({order}: {order:PublicOrder}) {
     <small>История загрузок · {recorded.length}</small>
     <strong>{order.history_account_hint}</strong>
     <span>{names.join(', ')}{recorded.length>3 ? ' и ещё '+(recorded.length-3) : ''}</span>
-    <p>Если это ваш аккаунт, проверьте его в App Store. Не узнаёте адрес? Оставайтесь в своём аккаунте и позовите сотрудника.</p>
+    <p>Это источник истории покупок. Если аккаунт чужой, оставайтесь в своём.</p>
   </div>
 }
 
@@ -310,27 +277,34 @@ export function RemoteSteps({order,token,step,setStep,busy,run,elapsed,installed
   const current = ready || step<=1 ? 1 : step===2 ? 2 : 3
   const next = (n:number) => { setStep(n);window.scrollTo({top:0}) }
   const incomplete = installed!==order.apps.length
-  const repeat = order.apps.some(app=>!customerRelease(app).direct)
+  const routes = order.apps.map(customerRelease)
+  const repeat = routes.some(x=>!x.direct)
+  const outside = routes.some(x=>x.alternative)
+  const allExternal = outside && routes.every(x=>x.alternative)
+  const web = routes.some(x=>x.alternative?.kind==='web')
   const go = () => {
-    if (ready) {setStep(1);void run('start',()=>publicInstalls.start(token))}
+    if (ready) {setStep(allExternal ? 2 : 1);void run('start',()=>publicInstalls.start(token))}
     else next(2)
   }
   return <div className="rx-flow">
     <div className="rx-steps" aria-label="Установка">
-      {['App Store','Загрузка','Профиль'].map((name,i)=><span key={name} aria-current={current===i+1?'step':undefined} data-on={i<current}>{i+1} · {name}</span>)}
+      {['Подготовка','Загрузка','Проверка'].map((name,i)=><span key={name} aria-current={current===i+1?'step':undefined} data-on={i<current}>{i+1} · {name}</span>)}
     </div>
     {current===1 && <>
-      <h1>{ready?'Ваши приложения':'Проверьте App Store'}</h1>
+      <h1>{ready?'Ваши приложения':outside?'Как получить приложения':'Проверьте App Store'}</h1>
       {ready ? <>
         <div className="rx-card rx-preview"><AppsSummary order={order}/></div>
         <p>Откройте эту страницу на iPhone или iPad. Оставьте вкладку открытой, чтобы вернуться к списку после каждого скачивания.</p>
-        {repeat && <div className="rx-tip">В подборке есть приложения без прямой ссылки. App Store покажет, можно ли загрузить их снова.</div>}
-        <button className={BTN_MAIN} data-start disabled={!!busy} onClick={go}>{busy?'Открываем…':'Начать'}</button>
+        {repeat && <div className="rx-tip">{allExternal
+          ? 'Дальше вы увидите варианты от издателей. Для перехода на их сайты менять аккаунт Apple не нужно.'
+          : 'Если прямой ссылки нет, проверьте возможность повторной загрузки в своих покупках.'}</div>}
+        <button className={BTN_MAIN} data-start disabled={!!busy} onClick={go}>{busy?'Открываем…':allExternal?'Перейти к приложениям':'Начать'}</button>
         <small>На прохождение шагов — {order.window_minutes} мин с момента старта.</small>
       </> : <>
         <HistoryHint order={order}/>
         <div className="rx-card">
-          <b>1. Нажмите на фото в App Store</b>
+          {outside && <div className="rx-tip">Можно сразу перейти к списку. Для сайта издателя и веб-версии менять аккаунт Apple не нужно.</div>}
+          <b>Если загружаете через App Store</b>
           <p>{repeat ? 'Для повторной загрузки нужен аккаунт, с которого приложение уже скачивали. Используйте только свой аккаунт.' : 'Если вы уже вошли в свой аккаунт, сразу переходите к приложениям.'}</p>
           <details className="rx-profile"><summary>Где найти профиль</summary>
             <ol>
@@ -342,55 +316,27 @@ export function RemoteSteps({order,token,step,setStep,busy,run,elapsed,installed
           {repeat && <details><summary>Покупка на другом моём аккаунте</summary>
             <p>В профиле App Store прокрутите вниз до «Выйти». Войдите в свой аккаунт с покупкой. Если Apple предложит привязать iPhone, остановитесь. Смена привязки может занять до 90 дней.</p>
           </details>}
-          <b>2. Если Apple запросит код</b>
+          <b>Если Apple запросит код</b>
           <p>Подтвердите свой вход на доверенном устройстве. Введите код только в окне Apple, затем вернитесь сюда. Если вы уже вошли, переходите к приложениям.</p>
         </div>
         <small>Оставьте iCloud без изменений. Никому не сообщайте пароль и код Apple.</small>
-        <button className={BTN_MAIN} onClick={go} data-next="2">Я вошёл в App Store</button>
+        <button className={BTN_MAIN} onClick={go} data-next="2">{outside?'Перейти к приложениям':'Я вошёл в App Store'}</button>
         <CodeBox order={order} token={token} run={run} busy={busy} elapsed={elapsed}/>
       </>}
     </>}
     {current===2 && <>
       <h1>Загрузите приложения</h1>
-      <p>После каждой загрузки вернитесь сюда и отметьте приложение, если оно открывается.</p>
+      <p>Откройте приложение после загрузки и вернитесь сюда, чтобы отметить установку.{web && ' Ярлык сайта не отмечайте как установленное приложение.'}</p>
       <div className="rx-meter"><b>Установлено {installed} из {order.apps.length}</b><progress value={installed} max={order.apps.length}/></div>
       {order.apps.map(app=>{
         const on = app.status==='installed'
-        const {direct,original,review,info,service,checked} = customerRelease(app)
-        return <div className="rx-card" data-app={app.key} key={app.key}>
-          <div className="rx-title"><AppTile app={app} size={54}/><div><b>{service || original}</b>
-            {service && <small>В App Store · {original}</small>}
-            {app.store_id && <small>App Store ID {app.store_id}</small>}
-          </div></div>
-          {checked && <small>Название сверил сотрудник TakeSmart. Перед входом в приложение проверьте разработчика у издателя.{info?.official && <> <a className="underline" href={info.official} target="_blank" rel="noreferrer">Сайт издателя ↗</a></>}</small>}
-          {review && <div className="rx-alert">Принадлежность выпуска сервису не подтверждена. Сначала сверьте название, ID и разработчика с издателем. {info?.official && <a href={info.official} target="_blank" rel="noreferrer">Сайт издателя ↗</a>}</div>}
-          {!on && (direct ? <>
-            <a className={BTN_MAIN} href={direct} rel="noreferrer">Скачать в App Store ↗</a>
-            <small>Проверьте разработчика и нажмите «Загрузить». Затем вернитесь на эту страницу.</small>
-          </> : <>
-            <details className="rx-redownload">
-              <summary>Как скачать повторно</summary>
-              <p>1. Скопируйте точное название из истории.</p>
-              <CopyButton text={original} label={'Скопировать «'+original+'»'} className="rx-copy"/>
-              <p>2. Откройте App Store с экрана «Домой». Нажмите фото → «Приложения и история покупок» или «Приложения» → «Мои приложения» → «Не на этом iPhone» или «Не на этом iPad».</p>
-              <p>3. Вставьте название в поиск и нажмите облако со стрелкой. Если облака нет, проверьте аккаунт и доступность приложения.</p>
-            </details>
-          </>)}
-          {!on && <details><summary>{direct?'Ссылка не открывается':'Нет приложения или облака'}</summary>
-            {direct && <>
-              <p>Откройте App Store с экрана «Домой» и вставьте исходное название в «Поиск». Сверьте разработчика. Если выпуск недоступен в вашем регионе, обратитесь к издателю.</p>
-              <CopyButton text={original} label={'Скопировать «'+original+'»'} className="rx-copy"/>
-            </>}
-            <p>Проверьте свой аккаунт в App Store. Если Apple не предлагает повторную загрузку, обратитесь к издателю или пропустите приложение.</p>
-            {info?.official && <div><a href={info.official} target="_blank" rel="noreferrer">Сайт издателя ↗</a></div>}
-            <a href="https://support.apple.com/ru-ru/108105" target="_blank" rel="noreferrer">Помощь Apple ↗</a>
-          </details>}
+        return <ReleaseCard key={app.key} app={app}>
           <button type="button" aria-pressed={on} className={on?BTN+' bg-emerald-100 text-emerald-800':BTN_GHOST} disabled={!!busy} data-mark-app
             onClick={()=>run('app-'+app.key,()=>publicInstalls.markApp(token,app.key,!on))}>{on?'✓ Установлено · отменить отметку':'Установил и проверил'}</button>
-        </div>
+        </ReleaseCard>
       })}
       <button className={BTN_MAIN} disabled={!!busy} onClick={()=>next(3)}>{incomplete?'Дальше без оставшихся':'Дальше'}</button>
-      <button className={BTN_GHOST} onClick={()=>next(1)}>Назад к входу</button>
+      <button className={BTN_GHOST} onClick={()=>next(1)}>К первому шагу</button>
     </>}
     {current===3 && <>
       <h1>Проверка и выход</h1>
