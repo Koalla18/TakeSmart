@@ -38,7 +38,7 @@ from src.app.schemas.install_order import (
     InstallsConfig, OrderActionIn, OrderAppPatch, OrderCreateIn, OrderOut, OrderStatsOut,
     PublicAppDoneIn, PublicCatalogApp, PublicCatalogOut, PublicCodeState, PublicFinishIn,
     PublicOrderCreatedOut, PublicOrderCreateIn, PublicOrderOut, PublicStaffCheckIn, PublicStaffOrderIn, StaffCodeIn,
-    PublisherReviewIn, StoreAddIn, StoreCheckIn, StoreCheckOut,
+    DeskRelease, PublisherReviewIn, StoreAddIn, StoreCheckIn, StoreCheckOut,
 )
 
 logger = get_logger(__name__)
@@ -789,6 +789,26 @@ async def orders_stats() -> OrderStatsOut:
     )
 
 
+def _desk_snapshot(apps: list[InstallApp], selected: list[DeskRelease], account_id: UUID,
+                   pool: dict[str, InstallApp]) -> list[dict[str, Any]]:
+    # Bind a QR to the individual releases the manager saw, including the review revision.
+    result = _order_apps(apps, pool)
+    if len(apps) != len(selected):
+        raise HTTPException(409, "Состав подборки изменился. Обновите страницу.")
+    for app, item, snapshot in zip(apps, selected, result):
+        review = app.publisher_review or {}
+        if (app.account_id != account_id or review.get("status") == "hidden"
+                or review.get("at") != item.review_at
+                or (app.id, app.store_id, app.bundle_id, app.name) != (item.id, item.store_id, item.bundle_id, item.name)
+                or (app.source == "manual" and app.in_store is not True)):
+            raise HTTPException(409, "Данные приложения изменились. Обновите каталог и повторите выбор.")
+        if item.service:
+            if review.get("status") != "confirmed" or review.get("label") != item.service:
+                raise HTTPException(409, "Подтвердите название приложения в каталоге.")
+            snapshot["service"] = item.service
+    return result
+
+
 @router.post("/orders", response_model=OrderOut, status_code=status.HTTP_201_CREATED, summary="Оформить заказ в салоне")
 async def create_order(body: OrderCreateIn, admin: Admin = Depends(get_current_admin)) -> OrderOut:
     async with UnitOfWork() as uow:
@@ -803,11 +823,18 @@ async def create_order(body: OrderCreateIn, admin: Admin = Depends(get_current_a
                                     else "Выберите вверху, каким Apple ID салона ставить")
             if not account.is_active:
                 raise HTTPException(status.HTTP_409_CONFLICT, "Этот Apple ID салона выключен — включите его в «Настройках»")
+        pool = await uow.install_apps.by_bundle(None)
+        if body.selection is not None:
+            if not account or not account.is_active:
+                raise HTTPException(409, "Выберите активный каталог.")
+            snapshots = _desk_snapshot(apps, body.selection, account.id, pool)
+        else:
+            snapshots = _order_apps(apps, pool)
         order = await uow.install_orders.create(
             token=secrets.token_urlsafe(18), account_id=(account.id if account else None),
             account_label=(account.label if account else None), status="ready",
             mode="staff" if body.for_self else body.mode, source="own" if body.for_self else "admin",
-            apps=_order_apps(apps, await uow.install_apps.by_bundle(None)),
+            apps=snapshots,
             price=0 if body.for_self else body.price if body.price is not None else _price_for(cfg, len(apps)),
             customer_name=None if body.for_self else body.customer_name,
             customer_phone=None if body.for_self else body.customer_phone,
@@ -1070,7 +1097,7 @@ async def _public_out(uow: UnitOfWork, order: InstallOrder, response: Response) 
     retry_in = max(0, int(CODE_REQUEST_GAP_SECONDS - since_request)) if since_request is not None else 0
     return PublicOrderOut(
         number=order.number, status=order.status, mode=order.mode,
-        apps=[{k: a.get(k) for k in ("key", "bundle_id", "store_id", "name", "purchase_name", "icon_url", "version", "status", "in_store")} for a in order.apps or []],
+        apps=[{k: a.get(k) for k in ("key", "bundle_id", "store_id", "name", "purchase_name", "icon_url", "version", "status", "in_store", "service")} for a in order.apps or []],
         price=order.price, paid=order.paid_at is not None, created_at=order.created_at, expires_at=order.expires_at,
         seconds_left=_seconds_left(order), window_minutes=cfg.window_minutes,
         apple_id=(account.apple_id if account and order.status == "active" else None),

@@ -330,3 +330,41 @@ async def test_release_change_requires_review_again(db, app):
     db.install_apps.update = AsyncMock(return_value=app)
     await api.patch_app(app.id, api.AppPatch(staff_label="Другое название"))
     db.install_apps.update.assert_awaited_once_with(app.id, staff_label="Другое название", review_record=None)
+
+
+def test_only_remote_desk_allows_large_selections(app):
+    ids = [uuid4() for _ in range(445)]
+    selection = [api.DeskRelease(id=k, store_id=idx+1, name="App", bundle_id="a.b", review_at=None)
+                 for idx, k in enumerate(ids)]
+    body = dict(app_ids=ids, mode="self", account_id=app.account_id)
+    assert len(api.OrderCreateIn(**body, selection=selection).app_ids) == len(ids)
+    for extra in ({}, {"selection": selection[:-1]}, {"selection": selection, "for_self": True}):
+        with pytest.raises(ValueError):
+            api.OrderCreateIn(**body, **extra)
+
+
+@pytest.mark.anyio
+async def test_desk_shares_only_explicitly_checked_service(db, app):
+    app.source = "archive"
+    item = api.DeskRelease(id=app.id, store_id=app.store_id, name=app.name, bundle_id=app.bundle_id,
+                           review_at=None, service="Проверенный сервис")
+    with pytest.raises(api.HTTPException):
+        api._desk_snapshot([app], [item], app.account_id, {})
+    app.review_record = {"scope": app.review_scope(), "decision": {
+        "status": "confirmed", "label": item.service, "at": "now", "by": "reviewer"}}
+    item.review_at = "now"
+    snapshot = api._desk_snapshot([app], [item], app.account_id, {})
+    order = SimpleNamespace(apps=snapshot, number=1, account_id=app.account_id, status="active", mode="self",
+                            code_requested_at=None, code_requests=0, price=0, paid_at=None,
+                            created_at=api._now(), expires_at=None, rating=None)
+    result = await api._public_out(db, order, api.Response())
+    assert result.apps[0]["service"] == item.service and result.apps[0]["purchase_name"] == app.name
+    assert not result.apps[0]["in_store"] and result.apple_id is None
+    assert all(v not in result.model_dump_json() for v in ("reviewer", app.staff_label, app.staff_note))
+    app.review_record["decision"]["status"] = "hidden"
+    item.service = None
+    with pytest.raises(api.HTTPException):
+        api._desk_snapshot([app], [item], app.account_id, {})
+    app.review_record = None
+    with pytest.raises(api.HTTPException):
+        api._desk_snapshot([app], [item], app.account_id, {})

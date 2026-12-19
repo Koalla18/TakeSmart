@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 ORDER_STATUSES = ("new", "ready", "active", "done", "expired", "cancelled")
 
@@ -250,8 +250,18 @@ class StaffCodeIn(BaseModel):
 
 
 # ── Заказы ───────────────────────────────────────────────────────────────────
+class DeskRelease(BaseModel):
+    id: UUID
+    store_id: int | None
+    bundle_id: str
+    name: str
+    review_at: str | None
+    service: str | None = Field(None, min_length=1, max_length=120)
+
+
 class OrderCreateIn(BaseModel):
-    app_ids: list[UUID] = Field(..., min_length=1, max_length=30)
+    app_ids: list[UUID] = Field(..., min_length=1, max_length=3000)
+    selection: list[DeskRelease] | None = Field(None, min_length=1, max_length=3000)
     account_id: UUID | None = None  # каким Apple ID салона ставить; пусто — единственный активный
     mode: Literal["staff", "self"] = "staff"
     customer_name: str | None = Field(None, max_length=120)
@@ -261,6 +271,17 @@ class OrderCreateIn(BaseModel):
     paid: bool = True
     # Поставить на свой iPhone: без покупателя и оплаты, в выручку и сводку продаж не идёт
     for_self: bool = False
+
+    @model_validator(mode="after")
+    def check_selection(self):
+        if self.selection is None:
+            if len(self.app_ids) > 30:
+                raise ValueError("В этом режиме можно выбрать до 30 приложений")
+        elif (self.mode != "self" or self.for_self or not self.account_id
+              or len(set(self.app_ids)) != len(self.app_ids)
+              or [row.id for row in self.selection] != self.app_ids):
+            raise ValueError("Проверьте список приложений для QR")
+        return self
 
     @field_validator("customer_name", "customer_phone", "note", mode="before")
     @classmethod
