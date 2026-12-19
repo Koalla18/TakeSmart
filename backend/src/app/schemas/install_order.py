@@ -454,6 +454,7 @@ class PublicOrderOut(BaseModel):
     seconds_left: int | None
     window_minutes: int
     apple_id: str | None        # только пока идёт установка
+    history_account_hint: str | None = None
     code: PublicCodeState
     payment_text: str
     support_phone: str

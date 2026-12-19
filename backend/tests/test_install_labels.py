@@ -354,6 +354,7 @@ async def test_desk_shares_only_explicitly_checked_service(db, app):
         "status": "confirmed", "label": item.service, "at": "now", "by": "reviewer"}}
     item.review_at = "now"
     snapshot = api._desk_snapshot([app], [item], app.account_id, {})
+    db.install_accounts.get_by_id = AsyncMock(return_value=SimpleNamespace(apple_id="demo@example.org", is_active=True))
     order = SimpleNamespace(apps=snapshot, number=1, account_id=app.account_id, status="active", mode="self",
                             code_requested_at=None, code_requests=0, price=0, paid_at=None,
                             created_at=api._now(), expires_at=None, rating=None)
@@ -368,3 +369,42 @@ async def test_desk_shares_only_explicitly_checked_service(db, app):
     app.review_record = None
     with pytest.raises(api.HTTPException):
         api._desk_snapshot([app], [item], app.account_id, {})
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("source,history,expected", [
+    ("archive", None, True), ("import", True, True), ("import", None, False), ("manual", None, False),
+])
+async def test_active_qr_only_identifies_purchases_with_a_mask(db, app, source, history, expected):
+    app.source, app.in_history = source, history
+    item = api.DeskRelease(id=app.id, store_id=app.store_id, name=app.name, bundle_id=app.bundle_id, review_at=None)
+    snapshot = api._desk_snapshot([app], [item], app.account_id, {})
+    account = SimpleNamespace(apple_id="shop@example.org", is_active=True)
+    db.install_accounts.get_by_id = AsyncMock(return_value=account)
+    order = SimpleNamespace(apps=snapshot, number=1, account_id=app.account_id, status="ready", mode="self",
+                            code_requested_at=None, code_requests=0, price=0, paid_at=None,
+                            created_at=api._now(), expires_at=None, rating=None)
+    for status in ("ready", "active", "expired", "cancelled", "done"):
+        order.status = status
+        result = await api._public_out(db, order, api.Response())
+        assert result.apple_id is None and account.apple_id not in result.model_dump_json()
+        assert result.history_account_hint == ("sh***@example.org" if expected and status == "active" else None)
+        assert result.apps[0]["history_source"] == (source if expected else None)
+    order.status = "active"
+    account.is_active = False
+    assert (await api._public_out(db, order, api.Response())).history_account_hint is None
+    if not expected:
+        db.install_accounts.get_by_id.assert_not_awaited()
+
+
+@pytest.mark.anyio
+async def test_pending_help_is_idempotent(db, monkeypatch):
+    order = SimpleNamespace(apps=[], number=2, account_id=None, status="active", mode="self",
+                            code_requested_at=api._now(), code_delivered_at=None, code_requests=1,
+                            price=0, paid_at=None, created_at=api._now(), expires_at=None, rating=None)
+    monkeypatch.setattr(api, "_public_order", AsyncMock(return_value=order))
+    tasks = api.BackgroundTasks()
+    result = await api.public_request_code("token", api.Response(), tasks)
+    assert result.code.waiting and result.code.value is None
+    assert result.code.requests == 1 and not tasks.tasks
+    db.commit.assert_not_awaited()

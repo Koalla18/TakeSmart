@@ -802,6 +802,11 @@ def _desk_snapshot(apps: list[InstallApp], selected: list[DeskRelease], account_
                 or (app.id, app.store_id, app.bundle_id, app.name) != (item.id, item.store_id, item.bundle_id, item.name)
                 or (app.source == "manual" and app.in_store is not True)):
             raise HTTPException(409, "Данные приложения изменились. Обновите каталог и повторите выбор.")
+        # A manually added store listing is not evidence of an account purchase.
+        if app.source == "import" and app.in_history is True:
+            snapshot["history_source"] = "import"
+        elif app.source == "archive" and app.in_history is not False:
+            snapshot["history_source"] = "archive"
         if item.service:
             if review.get("status") != "confirmed" or review.get("label") != item.service:
                 raise HTTPException(409, "Подтвердите название приложения в каталоге.")
@@ -899,6 +904,7 @@ async def order_action(order_id: UUID, body: OrderActionIn) -> OrderOut:
             if order.status not in ("done", "cancelled", "expired"):
                 raise HTTPException(status.HTTP_409_CONFLICT, "Заказ и так открыт")
             data = {"status": "ready", "finished_at": None, "expires_at": None,
+                    "code_requests": 0, "code_requested_at": None, "code_delivered_at": None,
                     "events": _events(order, "admin", "Заказ открыт заново")}
         elif act == "ack_help":
             if not _code_waiting(order):
@@ -1091,16 +1097,24 @@ async def _public_order(uow: UnitOfWork, token: str) -> InstallOrder:
 async def _public_out(uow: UnitOfWork, order: InstallOrder, response: Response) -> PublicOrderOut:
     response.headers["Cache-Control"] = "no-store"
     cfg = await _config(uow)
+    apps = order.apps or []
+    has_history = any(a.get("history_source") in ("archive", "import") for a in apps)
     account = (await uow.install_accounts.get_by_id(order.account_id)
-               if order.mode == "staff" and order.status == "active" and order.account_id else None)
+               if order.status == "active" and order.account_id and (order.mode == "staff" or has_history) else None)
+    hint = None
+    if has_history and order.mode == "self" and account and account.is_active:
+        login, _, domain = account.apple_id.partition("@")
+        if login and domain:
+            hint = login[:min(2, len(login)-1)] + "***@" + domain
     since_request = (_now() - order.code_requested_at).total_seconds() if order.code_requested_at else None
     retry_in = max(0, int(CODE_REQUEST_GAP_SECONDS - since_request)) if since_request is not None else 0
     return PublicOrderOut(
         number=order.number, status=order.status, mode=order.mode,
-        apps=[{k: a.get(k) for k in ("key", "bundle_id", "store_id", "name", "purchase_name", "icon_url", "version", "status", "in_store", "service")} for a in order.apps or []],
+        apps=[{k: a.get(k) for k in ("key", "bundle_id", "store_id", "name", "purchase_name", "icon_url", "version", "status", "in_store", "service", "history_source")} for a in apps],
         price=order.price, paid=order.paid_at is not None, created_at=order.created_at, expires_at=order.expires_at,
         seconds_left=_seconds_left(order), window_minutes=cfg.window_minutes,
-        apple_id=(account.apple_id if account and order.status == "active" else None),
+        apple_id=(account.apple_id if account and order.mode == "staff" else None),
+        history_account_hint=hint,
         code=PublicCodeState(requests=order.code_requests, limit=cfg.code_limit, waiting=_code_waiting(order),
                              value=None, age_seconds=None,
                              fresh_seconds=0, retry_in=retry_in),
@@ -1142,6 +1156,8 @@ async def public_request_code(token: str, response: Response, background: Backgr
         cfg = await _config(uow)
         if order.status != "active":
             raise HTTPException(status.HTTP_409_CONFLICT, "Помощь доступна во время установки")
+        if _code_waiting(order):
+            return await _public_out(uow, order, response)
         if order.code_requests >= cfg.code_limit:
             raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Попытки закончились — свяжитесь с менеджером, он выдаст ещё")
         now = _now()
