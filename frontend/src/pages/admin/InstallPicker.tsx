@@ -1,4 +1,4 @@
-import { releaseFor } from './releaseGuide'
+import { prepare } from './purchaseModel'
 import { useState } from 'react'
 import { resolveApp } from '../../lib/appCatalog'
 import { catalogWinners, categoriesOf, orderPrice, rub, type CatalogApp, type InstallAccount, type InstallOrder, type InstallsConfig, type OrderMode } from '../../lib/installs'
@@ -17,9 +17,9 @@ const modes: Record<OrderMode, string> = { staff: 'В салоне', self: 'Уд
 
 function present(app: CatalogApp) {
   const view = resolveApp({ name: staffName(app), bundle_id: app.bundle_id, icon: app.icon_url, genre: app.genre })
-  const pendingReview = releaseFor(app.store_id)?.check || app.staff_label?.includes('· проверить')
+  const { review: pendingReview, confirmed } = prepare(app)
   const link = storeLink(app)
-  return { ...app, view, link, pendingReview, service: normalizeAppQuery(view.name) || app.id, owned: hasPurchaseRecord(app), lead: app.staff_label ? undefined : historicalLead(app.name) }
+  return { ...app, view, link, pendingReview, service: normalizeAppQuery(view.name) || app.id, owned: hasPurchaseRecord(app), lead: app.staff_label || confirmed ? undefined : historicalLead(app.name) }
 }
 type Item = ReturnType<typeof present>
 

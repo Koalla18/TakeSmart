@@ -7,7 +7,7 @@ import {renderToStaticMarkup as render} from 'react-dom/server'
 import {RemoteSteps} from '../src/pages/InstallOrderPage'
 import {PurchaseDesk} from '../src/pages/admin/PurchaseDesk'
 import {QrCode} from '../src/pages/admin/installsUi'
-import {prepare,storeId} from '../src/pages/admin/purchaseModel'
+import {accepts,prepare,storeId} from '../src/pages/admin/purchaseModel'
 import {customerRelease} from '../src/lib/customerRelease'
 import {serviceIcon} from '../src/pages/admin/releaseGuide'
 
@@ -51,4 +51,26 @@ test('tiles, QR, private catalogs, alias logos',()=>{
   const qr=render(<QrCode value="https://takesmart.ru/i/example-token"/>)
   assert.match(qr,/data-qr="https:\/\/takesmart.ru\/i\/example-token"/)
   assert.match(qr,/<path d="M/)
+})
+
+
+test('staff decisions are separate from picking and do not create a download link',()=>{
+  const row = {...apps[2],id:'test',account_id:'one',source:'archive'} as unknown as CatalogApp
+  const markup = (app: CatalogApp) => render(<PurchaseDesk {...{rows:[app],owner:'one'} as ComponentProps<typeof PurchaseDesk>}/>)
+  const pending = prepare(row)
+  assert.ok(accepts(pending,'На проверке'))
+  assert.match(markup(row),/<button class="rd-review"[^>]*>Проверить<\/button>/)
+  assert.doesNotMatch(markup(row),/Сверить с издателем/)
+  const decision = {status:'confirmed' as const, at:'2026-01-01T12:00:00Z', by:'staff', label:pending.name}
+  const checked = {...row,publisher_review:decision}
+  assert.equal(prepare(checked).link,null)
+  assert.ok(!accepts(prepare(checked),'На проверке'))
+  assert.match(markup(checked),/Сверено/)
+  assert.ok(prepare({...checked,staff_label:'Другая подпись'}).review)
+  const hidden = {...row,publisher_review:{...decision,status:'hidden' as const}}
+  assert.ok(accepts(prepare(hidden),'Скрытые'))
+  for(const tab of ['Все приложения','Банки','Восстановление','На проверке'] as const)
+    assert.ok(!accepts(prepare(hidden),tab))
+  assert.doesNotMatch(markup(hidden),/rd-tile/)
+  assert.ok(accepts(prepare({...hidden,publisher_review:null}),'На проверке'))
 })

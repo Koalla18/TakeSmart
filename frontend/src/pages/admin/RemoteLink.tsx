@@ -1,3 +1,4 @@
+import { PublisherReview } from './PublisherReview'
 import { useRef, useState } from 'react'
 import { orderPrice, orderUrl, rub, type CatalogApp, type InstallOrder, type InstallsConfig } from '../../lib/installs'
 import { AppIcon, INPUT, Modal, QrCode } from './installsUi'
@@ -36,16 +37,17 @@ export function AddRelease({api,owner,initial,close,saved}: Common & {initial:st
   </Modal>
 }
 
-type Selection = Common & {items:Item[]; config:InstallsConfig; remove:(id:string)=>void; created:(order:InstallOrder)=>void}
-export function RemoteLink({api,owner,items,config,close,remove,created}: Selection) {
+type Selection = Common & {items:Item[]; updated:(row:CatalogApp)=>void; config:InstallsConfig; remove:(id:string)=>void; created:(order:InstallOrder)=>void}
+export function RemoteLink({api,owner,items,config,close,remove,created,updated}: Selection) {
   const lock = useRef(false)
   const [busy,setBusy] = useState(false)
   const [error,setError] = useState('')
   const [uncertain,setUncertain] = useState(false)
   const [paid,setPaid] = useState(false)
-  const [verified,setVerified] = useState(false)
+  const [checking,setChecking] = useState('')
+  const current = items.find(x=>x.app.id===checking)
   const review = items.some(x=>x.review)
-  const canSend = items.length>0 && items.length<=30 && (!review||verified) && !busy && !uncertain
+  const canSend = items.length>0 && items.length<=30 && !review && !busy && !uncertain
   async function submit() {
     if (!canSend || lock.current) return
     lock.current=true
@@ -63,15 +65,21 @@ export function RemoteLink({api,owner,items,config,close,remove,created}: Select
     } catch {setError('Ответ не получен. Проверь «Ещё → Заказы», чтобы не создать дубликат.');setUncertain(true)}
     finally {lock.current=false;setBusy(false)}
   }
+  if(current) return <PublisherReview key={current.app.id} item={current} api={api} close={()=>setChecking('')} saved={row=>{
+    updated(row)
+    if(row.publisher_review?.status==='hidden') remove(row.id)
+    setChecking('')
+  }}/>
   return <Modal title="Ссылка для клиента" onClose={()=>{if(!busy)close()}}>
     <div className="ss-form">
       <small>Один QR для всех выбранных приложений. Клиент откроет инструкцию на iPhone. Данные Apple ID салона останутся в админке.</small>
       <div className="rd-list">{items.map(x=><div className="rd-row" key={x.app.id}>
         <AppIcon app={x.view} size={39}/><div><b>{x.name}</b><small>{x.app.name} · {x.link?'App Store':'Только из своих покупок'}</small></div>
+        {x.review && <button className="rd-review" disabled={busy || uncertain} onClick={()=>setChecking(x.app.id)}>Проверить</button>}
         <button disabled={busy} aria-label={'Убрать '+x.app.name} onClick={()=>remove(x.app.id)}><AdminIcon name="x"/></button>
       </div>)}</div>
       {items.some(x=>!x.link) && <p className="rd-warn">Для восстановления у клиента должна быть своя покупка с кнопкой загрузки. Наличие в каталоге салона этого не гарантирует.</p>}
-      {review && <label className="ss-verify"><input type="checkbox" checked={verified} onChange={e=>setVerified(e.target.checked)}/>Я сверил спорные названия и ID с издателями</label>}
+      {review && <small>Перед созданием QR нажми «Проверить» у спорных приложений или убери их из заказа крестиком.</small>}
       <label className="ss-verify"><input type="checkbox" checked={paid} onChange={e=>setPaid(e.target.checked)}/>Оплата получена · {rub(orderPrice(config,items.length))}</label>
       {error && <p role="alert">{error}</p>}
       <button className="ts-main" disabled={!canSend} onClick={submit}>{busy?'Создаём…':'Создать заказ и QR'}</button>

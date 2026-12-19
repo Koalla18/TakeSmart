@@ -35,7 +35,10 @@ const leads = new Map([
 export const historicalLead = (name: string) => leads.get(name.trim().toLowerCase())
 export const staffName = (a: CatalogApp) => a.staff_label || a.title || a.name
 export const renamed = (a: CatalogApp) => staffName(a) !== a.name
-export const needsReview = (a: CatalogApp) => !a.staff_label && (Boolean(historicalLead(a.name)) || (hasPurchaseRecord(a) && !a.is_active))
+export const needsReview = (a: CatalogApp) => !a.publisher_review && Boolean(
+  releaseFor(a.store_id)?.check || a.staff_label?.includes('· проверить') ||
+  (!a.staff_label && (historicalLead(a.name) || (hasPurchaseRecord(a) && !a.is_active)))
+)
 
 // Imported rows can be used for a single admin order independently of storefront visibility.
 export const hasPurchaseRecord = (a: CatalogApp) =>

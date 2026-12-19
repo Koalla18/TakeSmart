@@ -6,7 +6,9 @@ export type OrderStatus = 'new' | 'ready' | 'active' | 'done' | 'expired' | 'can
 export type OrderMode = 'staff' | 'self'
 
 export interface InstallAccount { id: string; label: string; apple_id: string; note: string | null; is_active: boolean; apps_total: number; apps_active: number; created_at: string }
-export interface CatalogApp { in_history?: boolean | null; history_checked_at?: string | null; staff_label?: string | null; search_aliases?: string | null; staff_note?: string | null; id: string; account_id: string | null; store_id: number | null; bundle_id: string; name: string; title: string | null; icon_url: string | null; version: string | null; genre: string | null; category: string | null; is_bank: boolean; source: string; in_store: boolean | null; is_active: boolean; sort: number }
+export interface CatalogApp {
+  publisher_review?: {status:'confirmed'|'hidden'; label:string; at:string; by:string} | null
+  in_history?: boolean | null; history_checked_at?: string | null; staff_label?: string | null; search_aliases?: string | null; staff_note?: string | null; id: string; account_id: string | null; store_id: number | null; bundle_id: string; name: string; title: string | null; icon_url: string | null; version: string | null; genre: string | null; category: string | null; is_bank: boolean; source: string; in_store: boolean | null; is_active: boolean; sort: number }
 export interface InstallsConfig {
   price: number; bulk_price: number; bulk_min: number; window_minutes: number; code_limit: number
   storefront_enabled: boolean; requests_enabled: boolean; show_price: boolean; menu_link: boolean

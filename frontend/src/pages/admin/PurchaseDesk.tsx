@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { historyOf, prepare, filters, accepts, type Item, type Filter } from './purchaseModel'
 import { AddRelease, RemoteLink, ReadyLink } from './RemoteLink'
+import { PublisherReview } from './PublisherReview'
 import { storeId } from './purchaseModel'
 import type { CatalogApp, InstallAccount, InstallOrder, InstallsConfig } from '../../lib/installs'
 import { toast } from '../../lib/toast'
@@ -12,8 +13,8 @@ import { CableInstall } from './CableInstall'
 import './PurchaseDesk.css'
 
 const pageSize = 48
-type Save = (id: string,label: string | null)=>void
-type Props = { rows: CatalogApp[]; owner: string; api: Api; accounts: InstallAccount[]; onLabel: Save; config:InstallsConfig; added:(row:CatalogApp)=>void; refreshOrders:()=>void }
+type Save = (row: CatalogApp)=>void
+type Props = { rows: CatalogApp[]; owner: string; api: Api; accounts: InstallAccount[]; updated: Save; config:InstallsConfig; added:(row:CatalogApp)=>void; refreshOrders:()=>void }
 
 function Editor({item,api,close,saved}: {item:Item;api:Api;close:()=>void;saved:Save}) {
   const {app,name,info} = item
@@ -32,7 +33,7 @@ function Editor({item,api,close,saved}: {item:Item;api:Api;close:()=>void;saved:
       if (row.id!==app.id || row.account_id!==app.account_id || row.store_id!==app.store_id) {
         setError('Запись изменилась. Обнови каталог.'); return
       }
-      saved(row.id,row.staff_label || null)
+      saved(row)
       toast(value ? 'Название сохранено' : 'Подпись сброшена','success')
     } catch { setError('Не удалось сохранить. Проверь соединение и повтори.') }
     finally { setBusy(false) }
@@ -51,8 +52,8 @@ function Editor({item,api,close,saved}: {item:Item;api:Api;close:()=>void;saved:
   </Modal>
 }
 
-function Download({item,close,edit,accounts,api}: {item:Item;close:()=>void;edit:()=>void} & Pick<Props,'accounts'|'api'>) {
-  const {app,info,link,review,view,name} = item
+function Download({item,close,edit,check,accounts,api}: {check:()=>void;item:Item;close:()=>void;edit:()=>void} & Pick<Props,'accounts'|'api'>) {
+  const {app,link,review,view,name} = item
   const [wired,setWired] = useState(false)
   return <Modal title={item.missing ? 'Ранее в покупках' : wired ? 'В салоне' : link ? 'Загрузка из App Store' : 'Повторная загрузка'} onClose={close}>
     <div className="ts-codes ss-download">
@@ -60,7 +61,7 @@ function Download({item,close,edit,accounts,api}: {item:Item;close:()=>void;edit
         {name !== app.name && <small>{app.name}</small>}
         {app.store_id && <small>App Store ID {app.store_id}</small>}</div>
         <button className="ss-pencil" aria-label="Изменить название" onClick={edit}><AdminIcon name="edit"/></button></div>
-      {review && <p>Связь с сервисом не подтверждена. Сверь исходное приложение с издателем до установки. {info?.official && <a className="underline" href={info.official} target="_blank" rel="noreferrer">Сайт издателя</a>}</p>}
+      {review && <button className="ts-alt" onClick={check}>Проверить название и ID</button>}
       {item.missing ? <p>Mac не подтвердил эту покупку при обновлении. Добавь свежую выгрузку через «Из IPA Downloader» или обнови покупки.</p> : !link && !wired ? <><p>У выпуска нет проверенной ссылки. На iPhone открой App Store → профиль → «Приложения и история покупок» → «Мои приложения». Найди «{app.name}».</p><button className="ts-alt" onClick={()=>copyText(app.name,'Название скопировано')}>Скопировать название</button>{app.source!=='manual' && <button className="ts-link" onClick={()=>setWired(true)}>В салоне · по кабелю</button>}</> : wired ? <>
         <CableInstall api={api} accounts={accounts} app={app} review={review}/>
         <details><summary>Как вернуть через покупки на iPhone</summary>
@@ -78,11 +79,11 @@ function Download({item,close,edit,accounts,api}: {item:Item;close:()=>void;edit
   </Modal>
 }
 
-export function PurchaseDesk({ rows, owner, accounts, api, onLabel, config, added, refreshOrders }: Props) {
+export function PurchaseDesk({ rows, owner, accounts, api, updated, config, added, refreshOrders }: Props) {
   const [query,setQuery] = useState('')
   const [filter,setFilter] = useState<Filter>('Все приложения')
   const [selected,setSelected] = useState('')
-  const [editing,setEditing] = useState(false)
+  const [panel,setPanel] = useState<'edit'|'review'|'download'>('download')
   const [basket,setBasket] = useState<string[]>([])
   const [dialog,setDialog] = useState<'add'|'send'|null>(null)
   const [ready,setReady] = useState<InstallOrder|null>(null)
@@ -94,9 +95,9 @@ export function PurchaseDesk({ rows, owner, accounts, api, onLabel, config, adde
   const item = all.find(x=>x.app.id===selected)
   const change = (s:string) => { setQuery(s); setLimit(pageSize) }
   const reset = () => { change(''); setFilter('Все приложения') }
-  const open = (id:string,edit:boolean) => { setSelected(id); setEditing(edit) }
+  const open = (id:string,mode:typeof panel) => { setSelected(id); setPanel(mode) }
   const close = ()=>setSelected('')
-  const chosen = basket.flatMap(id=>all.filter(x=>x.app.id===id && !x.missing))
+  const chosen = basket.flatMap(id=>all.filter(x=>x.app.id===id && !x.missing && !x.hidden))
   function toggle(id:string) {
     if (basket.includes(id)) setBasket(basket.filter(k=>k!==id))
     else if (basket.length>=30) toast('Максимум 30 приложений в заказе','info')
@@ -104,50 +105,59 @@ export function PurchaseDesk({ rows, owner, accounts, api, onLabel, config, adde
   }
   return <section className="simplestore" data-purchase-desk="">
     <div className="rd-head">
-      <div><b>{chosen.length ? 'Выбрано · '+chosen.length : 'Выбери приложения'}</b><small>Отправь клиенту одну ссылку или QR</small></div>
+      <label className="ss-search"><AdminIcon name="search"/><input type="search" aria-label="Найти в истории" placeholder="Название, банк или App Store ID" value={query} onChange={e=>change(e.target.value)}/>
+        {query && <button aria-label="Очистить поиск" onClick={()=>change('')}><AdminIcon name="x"/></button>}
+      </label>
       <button className="ts-alt" onClick={()=>setDialog('add')}><AdminIcon name="plus"/>Добавить по ссылке</button>
-      <button className="ts-main" disabled={!chosen.length} onClick={()=>setDialog('send')}><AdminIcon name="link"/>Ссылка и QR{chosen.length ? ' · '+chosen.length : ''}</button>
+      <button className="ts-main" title={chosen.length ? "Открыть подборку" : "Нажми на иконку приложения, чтобы выбрать его"} disabled={!chosen.length} onClick={()=>setDialog('send')}><AdminIcon name="link"/>Ссылка и QR{chosen.length ? ' · '+chosen.length : ''}</button>
     </div>
     <div className="ss-tools">
-      <label className="ss-search"><AdminIcon name="search"/><input aria-label="Найти в истории" placeholder="Название, банк или App Store ID" value={query} onChange={e=>change(e.target.value)}/>
-      {query && <button aria-label="Очистить поиск" onClick={()=>change('')}><AdminIcon name="x"/></button>}</label>
       <div className="ss-filters">{filters.map(f=><button key={f} aria-pressed={filter===f} onClick={()=>{setFilter(f);setLimit(pageSize)}}>{f} <span>{hits.filter(x=>accepts(x,f)).length}</span></button>)}</div>
     </div>
-    <p className="ss-note">{filter==='Восстановление' ? 'Клиент сможет повторно загрузить выпуск, только если он доступен в его покупках Apple.' :
-      filter==='App Store' ? 'Здесь только проверенные ссылки. Удалённые приложения ищи в «Восстановлении».' :
-      '«Скачать» открывает App Store. «В покупках» показывает клиенту, где найти выпуск. Карандаш меняет подпись.'}</p>
-    {!visible.length && <div className="ss-empty"><b>{hits.length ? 'В этом разделе совпадений нет' : 'Совпадений нет'}</b>
-      {hits.length ? <button className="ts-alt" onClick={()=>setFilter('Все приложения')}>Показать во всех покупках · {hits.length}</button> : <button className="ts-alt" onClick={reset}>Сбросить поиск</button>}</div>}
-    <div className="rd-grid">{visible.slice(0,limit).map(({app,link,review,name,view,missing})=>{
-      const picked = basket.includes(app.id)
+    {filter==='Восстановление' && <p className="ss-note">Повторная загрузка возможна, если у клиента в покупках есть кнопка с облаком.</p>}
+    {filter==='На проверке' && <p className="ss-note">Нажми «Проверить», чтобы подтвердить название или убрать приложение из подбора.</p>}
+    {!visible.length && <div className="ss-empty"><b>{!hits.length ? 'Совпадений нет' : filter==='На проверке' ? 'Всё проверено' : filter==='Скрытые' ? 'Скрытых приложений нет' : 'В этом разделе совпадений нет'}</b>
+      {hits.some(x=>x.hidden) && filter!=='Скрытые' && <button className="ts-alt" onClick={()=>setFilter('Скрытые')}>Открыть скрытые · {hits.filter(x=>x.hidden).length}</button>}
+      <button className="ts-alt" onClick={reset}>Все приложения</button></div>}
+    <div className="rd-grid">{visible.slice(0,limit).map(({app,link,review,confirmed,hidden,name,view,missing})=>{
+      const picked = basket.includes(app.id) && !missing && !hidden
       return <div className="rd-tile" key={app.id} data-selected={picked}>
-        <button className="rd-pick" aria-pressed={picked} disabled={missing} onClick={()=>toggle(app.id)}>
-          <span className="rd-tick">{picked && <AdminIcon name="check"/>}</span>
-          <AppIcon key={view.icon || name} app={view} size={66}/>
+        <button className="rd-pick" aria-pressed={picked} aria-label={(picked?'Убрать из заказа · ':'Выбрать · ')+name+' · '+app.name} disabled={missing||hidden} onClick={()=>toggle(app.id)}>
+          {!hidden && !missing && <span className="rd-tick">{picked && <AdminIcon name="check"/>}</span>}
+          <AppIcon key={view.icon || name} app={view} size={58}/>
           <b title={name}>{name}</b>
           <small title={app.name}>{name===app.name ? app.store_id ? 'ID '+app.store_id : app.genre : app.name}</small>
-          {review && <span className="rd-review">Сверить с издателем</span>}
-          <span className="rd-select">{picked ? 'Выбрано' : missing ? 'Нет данных' : 'Выбрать'}</span>
         </button>
-        <button className="ss-pencil" aria-label={'Изменить название '+app.name} title="Изменить название" onClick={()=>open(app.id,true)}><AdminIcon name="edit"/></button>
-        <button className="rd-secondary" data-direct={!!link} aria-label={'Подробнее · '+app.name} onClick={()=>open(app.id,false)}>
-          {missing?'Проверить':link?'Скачать':'В покупках'} <AdminIcon name="chevronRight"/>
-        </button>
+        {!hidden && <button className="ss-pencil" aria-label={'Изменить название '+app.name} title="Изменить название" onClick={()=>open(app.id,'edit')}><AdminIcon name="edit"/></button>}
+        <div className="rd-actions">
+          {(review || confirmed || hidden) && <button className="rd-review" data-confirmed={confirmed} title={confirmed?'Посмотреть проверку или снять подтверждение':'Проверка названия'} onClick={()=>open(app.id,'review')}>
+            {confirmed && <AdminIcon name="check"/>}{hidden?'Вернуть в подбор':confirmed?'Сверено':'Проверить'}
+          </button>}
+          {!hidden && <button className="rd-secondary" data-direct={!!link} aria-label={'Подробнее · '+app.name} onClick={()=>open(app.id,'download')}>
+            {missing?'Нет данных':link?'Скачать':'В покупках'} <AdminIcon name="chevronRight"/>
+          </button>}
+        </div>
       </div>
     })}</div>
     {dialog==='add' && <AddRelease initial={storeId(query)?query:''} api={api} owner={owner} close={()=>setDialog(null)} saved={row=>{
       added(row);reset();change(String(row.store_id));setDialog(null);toast('Выпуск добавлен','success')
     }}/>}
-    {dialog==='send' && <RemoteLink items={chosen} config={config} owner={owner} api={api} close={()=>setDialog(null)}
+    {dialog==='send' && <RemoteLink items={chosen} updated={updated} config={config} owner={owner} api={api} close={()=>setDialog(null)}
       remove={id=>{toggle(id);if(chosen.length===1)setDialog(null)}}
       created={order=>{setReady(order);setBasket([]);setDialog(null);refreshOrders()}}/>}
     {ready && <ReadyLink order={ready} close={()=>{setReady(null);reset()}}/>}
     {limit<visible.length && <button className="ts-alt ss-more" onClick={()=>setLimit(limit+pageSize)}>Показать ещё · {visible.length-limit}</button>}
-    {item && (editing ? <Editor item={item} api={api} close={close} saved={(id,label)=>{
-      onLabel(id,label)
-      const next = prepare({...item.app,staff_label:label})
+    {item && panel==='review' && <PublisherReview key={item.app.id} item={item} api={api} close={close} edit={()=>setPanel('edit')} saved={row=>{
+      updated(row)
+      if(row.publisher_review?.status==='hidden') setBasket(prev=>prev.filter(id=>id!==row.id))
+      close()
+    }}/>}
+    {item && panel==='edit' && <Editor item={item} api={api} close={close} saved={row=>{
+      updated(row)
+      const next = prepare(row)
       if (!accepts(next,filter) || !matchesApp(next.app,next.name,needle)) {setFilter('Все приложения');change(item.app.name)}
       close()
-    }}/> : <Download item={item} api={api} accounts={accounts} edit={()=>setEditing(true)} close={close}/>)}
+    }}/>}
+    {item && panel==='download' && <Download item={item} api={api} accounts={accounts} edit={()=>setPanel('edit')} check={()=>setPanel('review')} close={close}/>}
   </section>
 }
