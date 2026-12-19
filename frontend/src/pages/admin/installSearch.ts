@@ -43,7 +43,7 @@ export const hasPurchaseRecord = (a: CatalogApp) =>
 
 export function storeLink(app: CatalogApp) {
   const release = releaseFor(app.store_id)
-  if (release?.check || app.staff_label?.includes('· проверить') || (!release && !app.staff_label && historicalLead(app.name))) return null
+  if (release?.check || app.staff_label?.includes('· проверить') || (!release && historicalLead(app.name))) return null
   if (app.in_history === false || app.source === 'archive' || app.in_store !== true || !app.store_id || !Number.isSafeInteger(app.store_id) || app.store_id <= 0) return null
   return 'https://apps.apple.com/ru/app/id' + app.store_id
 }

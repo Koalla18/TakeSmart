@@ -120,7 +120,8 @@ export function InstallsSection({ authFetch }: { authFetch: AuthFetch }) {
         <>
           <AccountsSection key={deskAccount?.id || 'empty'} quick={setSelectedAccount} api={api} accounts={accounts} catalog={catalog} reload={reload}
             initialAccount={deskAccount?.id} onView={(next,id)=>{setSelectedAccount(id);go(next)}}>{null}</AccountsSection>
-          {deskAccount && <PurchaseDesk key={'list-' + deskAccount.id} owner={deskAccount.id} rows={catalog}/>}
+          {deskAccount && <PurchaseDesk key={'list-' + deskAccount.id} owner={deskAccount.id} rows={catalog} accounts={accounts} api={api}
+            onLabel={(id,label)=>setCatalog(prev=>prev.map(a=>a.id===id ? {...a,staff_label:label} : a))}/>}
         </>
       ) : view === 'new' ? (
         <NewOrderTab initialApp={fromCatalog} initialAccount={selected} api={api} reload={reload} accounts={accounts} catalog={catalog} config={config} goCatalog={() => go('catalog')} goSettings={() => go('settings')}

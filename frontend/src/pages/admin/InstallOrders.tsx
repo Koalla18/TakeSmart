@@ -1,3 +1,4 @@
+import { maskEmail } from './cable'
 import { PurchaseArchiveDialog } from './PurchaseArchiveDialog'
 import { matchesApp, normalizeAppQuery, needsReview, historicalLead, renamed, staffName, hasPurchaseRecord } from './installSearch'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -322,11 +323,6 @@ interface StationLite { id: string; name: string; online: boolean; is_active: bo
   apple?: { logged_in?: boolean; email?: string | null; purchases_count?: number | null } | null } }
 type CatalogFilter = 'archive' | 'all' | 'shown' | 'hidden' | 'removed' | 'owned' | 'renamed' | 'review'
 const PAGE = 120
-
-function maskEmail(email: string): string {
-  const [name, domain] = email.split('@')
-  return domain ? `${name.slice(0, 2)}***@${domain}` : email
-}
 
 const SOURCE_LABEL: Record<string, string> = { seed: 'стандартный набор', manual: 'добавлено вручную', import: 'из истории покупок' }
 
@@ -725,7 +721,7 @@ export function AccountsSection({ api, accounts, catalog, reload, onView, childr
     }
     const importPanel = <div className="ss-connect">
       <strong>{busy ? 'Обновляем каталог…' : canRead && !ambiguous ? 'Аккаунт подключён' : 'Подключи покупки на Mac'}</strong>
-      <p>{busy ? 'Оставь страницу открытой до конца проверки.' : canRead && !ambiguous ? 'Нажми «Обновить покупки». Приложения появятся в каталоге автоматически.' : stationHint}</p>
+      <p>{busy ? 'Оставь страницу открытой до конца проверки.' : canRead && !ambiguous ? 'Нажми «Обновить покупки». Старые выпуски можно добавить из файла IPA Downloader.' : stationHint}</p>
       {available.length>1 && <select className="ts-alt" disabled={busy} value={station?.id || ''} aria-label="Рабочий Mac" onChange={e=>setStationId(e.target.value)}>
         {available.map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</select>}
       {!busy && <div className="ss-buttons">
@@ -742,10 +738,11 @@ export function AccountsSection({ api, accounts, catalog, reload, onView, childr
           <div className="ss-id">
             {active.length > 1 ? <select disabled={busy} aria-label="Аккаунт истории" value={account.id} onChange={e=>quick(e.target.value)}>
               {active.map(a=><option key={a.id} value={a.id}>{a.label} · {maskEmail(a.apple_id)}</option>)}</select> : <strong>{account.label}</strong>}
-            <small>{active.length === 1 && maskEmail(account.apple_id)+' · '}{first ? 'Нет покупок' : 'В каталоге · '+purchases.length}{latest && ' · '+timeAgo(latest)}</small>
+            <small>{active.length === 1 && maskEmail(account.apple_id)+' · '}{first ? 'Нет покупок' : 'С Mac · '+(purchases.length-fromFile)+' · Из файла · '+fromFile}{latest && ' · '+timeAgo(latest)}</small>
           </div>
           <div className="ss-buttons">
             {!first && <button className="ts-alt" disabled={busy} onClick={()=>{setResult('');setConnection('checking');setConnect(true)}}><AdminIcon name="refresh"/>Обновить</button>}
+            {!first && <button className="ts-alt" disabled={busy} onClick={()=>setFileOpen(true)}>Из IPA Downloader</button>}
             <button className="ts-alt" disabled={busy} onClick={()=>setAddOpen(true)}><AdminIcon name="plus"/>Apple ID</button>
           </div>
         </div>
