@@ -21,3 +21,9 @@
 .rx-meter progress{flex:1;min-width:0;height:8px;accent-color:#298258}
 .rx-help{padding:8px 14px;background:white;border:1px solid #e5e6ec;border-radius:15px}
 .rx-flow button{min-height:44px}
+
+.rx-preview{max-height:37dvh;overflow-y:auto}
+.rx-card .rx-copy{white-space:normal;overflow-wrap:anywhere;color:#334155}
+.rx-card .rx-copy:hover{background:#e9edf2}
+.rx-instructions{gap:8px;background:#f0f5ff;border-color:#dbe6ff}
+.rx-title>div{min-width:0}

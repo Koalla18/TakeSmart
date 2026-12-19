@@ -7,7 +7,7 @@ import {renderToStaticMarkup as render} from 'react-dom/server'
 import {RemoteSteps} from '../src/pages/InstallOrderPage'
 import {PurchaseDesk} from '../src/pages/admin/PurchaseDesk'
 import {QrCode} from '../src/pages/admin/installsUi'
-import {accepts,prepare,storeId} from '../src/pages/admin/purchaseModel'
+import {accepts,prepare,storeId,searchDesk,deskSelection} from '../src/pages/admin/purchaseModel'
 import {customerRelease} from '../src/lib/customerRelease'
 import {serviceIcon} from '../src/pages/admin/releaseGuide'
 
@@ -44,7 +44,9 @@ test('tiles, QR, private catalogs, alias logos',()=>{
     assert.ok(serviceIcon(id)?.startsWith('/app-icons/'+key+'.'))
   const rows=apps.map(a=>({...a,id:a.key,account_id:'one',source:a.bundle_id?'import':'archive',in_history:true}))
   const html=render(<PurchaseDesk {...{rows:[...rows,{...rows[0],name:'not-for-this-account',account_id:'two'}],owner:'one'} as unknown as ComponentProps<typeof PurchaseDesk>}/>)
-  assert.match(html,/Ссылка и QR/)
+  assert.match(html,/Создать ссылку и QR/)
+  assert.match(html,/Выбрать все/)
+  assert.doesNotMatch(html,/В покупках/)
   assert.match(html,/rd-tile/)
   assert.match(html,/Альфа-Банк/)
   assert.doesNotMatch(html,/not-for-this-account|Через Mac/)
@@ -73,4 +75,29 @@ test('staff decisions are separate from picking and do not create a download lin
     assert.ok(!accepts(prepare(hidden),tab))
   assert.doesNotMatch(markup(hidden),/rd-tile/)
   assert.ok(accepts(prepare({...hidden,publisher_review:null}),'На проверке'))
+})
+
+test('group and rank consumer apps ahead of job and partner apps',()=>{
+  const data:[[number,string],...[number,string][]]=[[1,'Вкусно — и точка'],[1499529976,'WB Job'],[1054372220,'VK Музыка'],[6498711171,'Ozon Job'],[564177498,'VK: social network'],[597880187,'WILDBERRIES'],[407804998,'OZON: товары'],[6812428354,'Yaqin Messenger']]
+  const rows=data.map(([store_id,name])=>prepare({id:String(store_id),store_id,name,bundle_id:'',source:'archive',account_id:'one'} as CatalogApp))
+  for(const [key, id] of [['вк',564177498],['вб',597880187],['озон',407804998],['vk',564177498],['wb',597880187],['ozon',407804998],['макс',6812428354]] as const){
+    assert.equal(searchDesk(rows,key,'Основные сверху',new Set())[0].app.store_id,id)
+  }
+  assert.ok(!searchDesk(rows,'вк','Основные сверху',new Set()).some(x=>x.app.store_id===1))
+  assert.deepEqual(rows.filter(x=>accepts(x,'Маркетплейсы')).map(x=>x.app.store_id),[597880187,407804998])
+  assert.equal(rows.filter(x=>accepts(x,'Мессенджеры')).length,1)
+  assert.equal(rows.filter(x=>accepts(x,'Соцсети')).length,1)
+  assert.equal(searchDesk(rows,'','Выбранные сверху',new Set(['407804998']))[0].app.store_id,407804998)
+  assert.equal(deskSelection(rows).length,data.length)
+})
+test('confirmed releases keep the exact title and manual recovery when no listing exists',()=>{
+  const app={...apps[2],service:'Альфа-Банк'} as unknown as OrderApp
+  const release=customerRelease(app)
+  assert.equal(release.service,'Альфа-Банк')
+  assert.equal(release.original,apps[2].name)
+  assert.equal(release.direct,null)
+  assert.equal(customerRelease({...app,service:'Wrong'}).review,true)
+  assert.match(show(3),/Открыть профиль App Store/)
+  assert.doesNotMatch(show(3),/Настройки|Контент и покупки/)
+  assert.match(show(2),/https:\/\/apps.apple.com\/account/)
 })

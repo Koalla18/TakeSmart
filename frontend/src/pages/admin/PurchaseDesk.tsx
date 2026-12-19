@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { historyOf, prepare, filters, accepts, type Item, type Filter } from './purchaseModel'
+import { historyOf, prepare, groups, otherGroups, filters, accepts, searchDesk, sorts, type Sort, type Item, type Filter } from './purchaseModel'
 import { AddRelease, RemoteLink, ReadyLink } from './RemoteLink'
 import { PublisherReview } from './PublisherReview'
 import { storeId } from './purchaseModel'
@@ -82,6 +82,7 @@ function Download({item,close,edit,check,accounts,api}: {check:()=>void;item:Ite
 export function PurchaseDesk({ rows, owner, accounts, api, updated, config, added, refreshOrders }: Props) {
   const [query,setQuery] = useState('')
   const [filter,setFilter] = useState<Filter>('Все приложения')
+  const [sort,setSort] = useState<Sort>('Основные сверху')
   const [selected,setSelected] = useState('')
   const [panel,setPanel] = useState<'edit'|'review'|'download'>('download')
   const [basket,setBasket] = useState<string[]>([])
@@ -90,37 +91,65 @@ export function PurchaseDesk({ rows, owner, accounts, api, updated, config, adde
   const [limit,setLimit] = useState(pageSize)
   const all = useMemo(()=>historyOf(rows,owner), [rows,owner])
   const needle = normalizeAppQuery(query)
-  const hits = needle ? all.filter(x=>matchesApp(x.app,x.name,needle)) : all
+  const selectedIds = useMemo(()=>new Set(basket),[basket])
+  const hits = useMemo(()=>searchDesk(all,needle,sort,selectedIds),[all,needle,sort,selectedIds])
   const visible = hits.filter(x=>accepts(x,filter))
   const item = all.find(x=>x.app.id===selected)
   const change = (s:string) => { setQuery(s); setLimit(pageSize) }
   const reset = () => { change(''); setFilter('Все приложения') }
   const open = (id:string,mode:typeof panel) => { setSelected(id); setPanel(mode) }
   const close = ()=>setSelected('')
-  const chosen = basket.flatMap(id=>all.filter(x=>x.app.id===id && !x.missing && !x.hidden))
+  const byId = useMemo(()=>new Map(all.map(x=>[x.app.id,x])),[all])
+  const chosen = basket.flatMap(id=>{
+    const x=byId.get(id)
+    return x && !x.missing && !x.hidden ? [x] : []
+  })
+  const eligible = visible.filter(x=>!x.hidden && !x.missing && !x.review)
+  const complete = eligible.length>0 && eligible.every(x=>selectedIds.has(x.app.id))
+  function bulkPick(){
+    const ids=new Set(eligible.map(x=>x.app.id))
+    const next=complete ? basket.filter(id=>!ids.has(id)) : [...new Set([...basket,...ids])]
+    if(next.length>3000) {toast('Выбери группу до 3 000 приложений','info');return}
+    setBasket(next)
+    if(!complete && visible.some(x=>x.review)) toast('Спорные названия остались на проверке','info')
+  }
+  const choose = (f:Filter) => {setFilter(f);setLimit(pageSize)}
+  const count = (f:Filter) => hits.filter(x=>accepts(x,f)).length
   function toggle(id:string) {
     if (basket.includes(id)) setBasket(basket.filter(k=>k!==id))
-    else if (basket.length>=30) toast('Максимум 30 приложений в заказе','info')
+    else if (basket.length>=3000) toast('До 3 000 приложений в подборке','info')
     else setBasket([...basket,id])
   }
   return <section className="simplestore" data-purchase-desk="">
     <div className="rd-head">
-      <label className="ss-search"><AdminIcon name="search"/><input type="search" aria-label="Найти в истории" placeholder="Название, банк или App Store ID" value={query} onChange={e=>change(e.target.value)}/>
+      <label className="ss-search"><AdminIcon name="search"/><input type="search" aria-label="Найти в истории" placeholder="Поиск по названию или ID" value={query} onChange={e=>{change(e.target.value);if(!query && filter!=='Скрытые') setFilter('Все приложения')}}/>
         {query && <button aria-label="Очистить поиск" onClick={()=>change('')}><AdminIcon name="x"/></button>}
       </label>
-      <button className="ts-alt" onClick={()=>setDialog('add')}><AdminIcon name="plus"/>Добавить по ссылке</button>
-      <button className="ts-main" title={chosen.length ? "Открыть подборку" : "Нажми на иконку приложения, чтобы выбрать его"} disabled={!chosen.length} onClick={()=>setDialog('send')}><AdminIcon name="link"/>Ссылка и QR{chosen.length ? ' · '+chosen.length : ''}</button>
+      <button className="ts-alt" title="Добавить по ссылке" onClick={()=>setDialog('add')}><AdminIcon name="plus"/>Добавить по ссылке</button>
+      <RemoteLink open={dialog==='send'} show={()=>setDialog('send')} items={chosen} updated={updated} config={config} owner={owner} api={api} close={()=>setDialog(null)}
+      remove={id=>{toggle(id);if(chosen.length===1)setDialog(null)}}
+      created={order=>{setReady(order);setBasket([]);setDialog(null);refreshOrders()}}/>
     </div>
-    <div className="ss-tools">
-      <div className="ss-filters">{filters.map(f=><button key={f} aria-pressed={filter===f} onClick={()=>{setFilter(f);setLimit(pageSize)}}>{f} <span>{hits.filter(x=>accepts(x,f)).length}</span></button>)}</div>
+    <div className="rd-nav">
+      <div className="ss-filters">{groups.map(f=><button key={f} aria-pressed={filter===f} onClick={()=>choose(f)}>{f==='Все приложения'?'Все':f} <span>{count(f)}</span></button>)}</div>
+      <select className="rd-dropdown" title="Другие группы и фильтры" aria-label="Другие группы и фильтры" value={groups.some(g=>g===filter)?'':filter} onChange={e=>choose(e.target.value as Filter)}>
+        <option value="" disabled>Ещё</option>
+        <optgroup label="Группы">{otherGroups.map(f=><option key={f} value={f}>{f} · {count(f)}</option>)}</optgroup>
+        <optgroup label="Фильтры">{filters.map(f=><option key={f} value={f}>{f} · {count(f)}</option>)}</optgroup>
+      </select>
+      <select className="rd-dropdown" aria-label="Сортировка" value={sort} onChange={e=>{setSort(e.target.value as Sort);setLimit(pageSize)}}>
+        {sorts.map(s=><option key={s}>{s}</option>)}
+      </select>
+      {!!eligible.length && <button className="rd-all" onClick={bulkPick}>{complete?'Снять выбор':'Выбрать все'} · {eligible.length}</button>}
+      {!!chosen.length && <button className="rd-clear" onClick={()=>setBasket([])}>Сбросить · {chosen.length}</button>}
     </div>
-    {filter==='Восстановление' && <p className="ss-note">Повторная загрузка возможна, если у клиента в покупках есть кнопка с облаком.</p>}
+    {filter==='Восстановление' && <p className="ss-note">Для повторной загрузки App Store должен предложить облако в аккаунте с покупкой.</p>}
     {filter==='На проверке' && <p className="ss-note">Нажми «Проверить», чтобы подтвердить название или убрать приложение из подбора.</p>}
     {!visible.length && <div className="ss-empty"><b>{!hits.length ? 'Совпадений нет' : filter==='На проверке' ? 'Всё проверено' : filter==='Скрытые' ? 'Скрытых приложений нет' : 'В этом разделе совпадений нет'}</b>
       {hits.some(x=>x.hidden) && filter!=='Скрытые' && <button className="ts-alt" onClick={()=>setFilter('Скрытые')}>Открыть скрытые · {hits.filter(x=>x.hidden).length}</button>}
       <button className="ts-alt" onClick={reset}>Все приложения</button></div>}
-    <div className="rd-grid">{visible.slice(0,limit).map(({app,link,review,confirmed,hidden,name,view,missing})=>{
-      const picked = basket.includes(app.id) && !missing && !hidden
+    <div className="rd-grid">{visible.slice(0,limit).map(({app,review,confirmed,hidden,name,view,missing})=>{
+      const picked = selectedIds.has(app.id) && !missing && !hidden
       return <div className="rd-tile" key={app.id} data-selected={picked}>
         <button className="rd-pick" aria-pressed={picked} aria-label={(picked?'Убрать из заказа · ':'Выбрать · ')+name+' · '+app.name} disabled={missing||hidden} onClick={()=>toggle(app.id)}>
           {!hidden && !missing && <span className="rd-tick">{picked && <AdminIcon name="check"/>}</span>}
@@ -133,18 +162,16 @@ export function PurchaseDesk({ rows, owner, accounts, api, updated, config, adde
           {(review || confirmed || hidden) && <button className="rd-review" data-confirmed={confirmed} title={confirmed?'Посмотреть проверку или снять подтверждение':'Проверка названия'} onClick={()=>open(app.id,'review')}>
             {confirmed && <AdminIcon name="check"/>}{hidden?'Вернуть в подбор':confirmed?'Сверено':'Проверить'}
           </button>}
-          {!hidden && <button className="rd-secondary" data-direct={!!link} aria-label={'Подробнее · '+app.name} onClick={()=>open(app.id,'download')}>
-            {missing?'Нет данных':link?'Скачать':'В покупках'} <AdminIcon name="chevronRight"/>
+          {!hidden && <button className="rd-secondary" aria-pressed={picked} disabled={missing} onClick={()=>toggle(app.id)}>
+            {missing?'Нет данных':picked?'Выбрано':'Выбрать'}
           </button>}
+          {!hidden && <button className="rd-details" title="Подробнее и установка в салоне" aria-label={'Подробнее · '+app.name} onClick={()=>open(app.id,'download')}>•••</button>}
         </div>
       </div>
     })}</div>
     {dialog==='add' && <AddRelease initial={storeId(query)?query:''} api={api} owner={owner} close={()=>setDialog(null)} saved={row=>{
       added(row);reset();change(String(row.store_id));setDialog(null);toast('Выпуск добавлен','success')
     }}/>}
-    {dialog==='send' && <RemoteLink items={chosen} updated={updated} config={config} owner={owner} api={api} close={()=>setDialog(null)}
-      remove={id=>{toggle(id);if(chosen.length===1)setDialog(null)}}
-      created={order=>{setReady(order);setBasket([]);setDialog(null);refreshOrders()}}/>}
     {ready && <ReadyLink order={ready} close={()=>{setReady(null);reset()}}/>}
     {limit<visible.length && <button className="ts-alt ss-more" onClick={()=>setLimit(limit+pageSize)}>Показать ещё · {visible.length-limit}</button>}
     {item && panel==='review' && <PublisherReview key={item.app.id} item={item} api={api} close={close} edit={()=>setPanel('edit')} saved={row=>{

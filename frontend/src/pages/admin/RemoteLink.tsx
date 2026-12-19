@@ -3,7 +3,7 @@ import { useRef, useState } from 'react'
 import { orderPrice, orderUrl, rub, type CatalogApp, type InstallOrder, type InstallsConfig } from '../../lib/installs'
 import { AppIcon, INPUT, Modal, QrCode } from './installsUi'
 import { type Api, copyText, readError } from './installsApi'
-import { type Item, storeId } from './purchaseModel'
+import { deskSelection, type Item, storeId } from './purchaseModel'
 import { AdminIcon } from './AdminIcons'
 
 type Common = { api: Api; owner: string; close: ()=>void }
@@ -37,8 +37,8 @@ export function AddRelease({api,owner,initial,close,saved}: Common & {initial:st
   </Modal>
 }
 
-type Selection = Common & {items:Item[]; updated:(row:CatalogApp)=>void; config:InstallsConfig; remove:(id:string)=>void; created:(order:InstallOrder)=>void}
-export function RemoteLink({api,owner,items,config,close,remove,created,updated}: Selection) {
+type Selection = Common & {open:boolean; show:()=>void; items:Item[]; updated:(row:CatalogApp)=>void; config:InstallsConfig; remove:(id:string)=>void; created:(order:InstallOrder)=>void}
+export function RemoteLink({api,owner,items,config,close,remove,created,updated,open,show}: Selection) {
   const lock = useRef(false)
   const [busy,setBusy] = useState(false)
   const [error,setError] = useState('')
@@ -47,44 +47,55 @@ export function RemoteLink({api,owner,items,config,close,remove,created,updated}
   const [checking,setChecking] = useState('')
   const current = items.find(x=>x.app.id===checking)
   const review = items.some(x=>x.review)
-  const canSend = items.length>0 && items.length<=30 && !review && !busy && !uncertain
+  const canSend = items.length>0 && items.length<=3000 && !review && !busy && !uncertain
   async function submit() {
     if (!canSend || lock.current) return
     lock.current=true
+    show()
     setBusy(true)
     setError('')
     try {
       const r = await api('/orders',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
-        mode:'self',account_id:owner,app_ids:items.map(x=>x.app.id),paid,
+        mode:'self',account_id:owner,app_ids:items.map(x=>x.app.id),selection:deskSelection(items),paid,
       })})
       if (!r.ok && r.status<500) {setError(await readError(r));return}
       if (!r.ok) throw new Error()
       const order:InstallOrder = await r.json()
       if (!order.token || order.mode!=='self') throw new Error()
+      setPaid(false)
       created(order)
     } catch {setError('Ответ не получен. Проверь «Ещё → Заказы», чтобы не создать дубликат.');setUncertain(true)}
     finally {lock.current=false;setBusy(false)}
   }
+  const controls = <>
+    {items.length>0 && <button className="ts-alt rd-basket" onClick={show} aria-label={'Посмотреть выбранные приложения · '+items.length}>Выбрано · {items.length}</button>}
+    <button className="ts-main" disabled={!items.length || busy} onClick={()=>{
+      if(review || error || uncertain || items.length>30) show()
+      else void submit()
+    }} title="Создать заказ с одной ссылкой и QR-кодом"><AdminIcon name="link"/>Создать ссылку и QR</button>
+  </>
+  if(!open) return controls
   if(current) return <PublisherReview key={current.app.id} item={current} api={api} close={()=>setChecking('')} saved={row=>{
     updated(row)
-    if(row.publisher_review?.status==='hidden') remove(row.id)
+    if(row.publisher_review?.status==='hidden'){setPaid(false);remove(row.id)}
     setChecking('')
   }}/>
-  return <Modal title="Ссылка для клиента" onClose={()=>{if(!busy)close()}}>
+  return <>{controls}<Modal title="Подборка для клиента" onClose={()=>{if(!busy){setPaid(false);close()}}}>
     <div className="ss-form">
-      <small>Один QR для всех выбранных приложений. Клиент откроет инструкцию на iPhone. Данные Apple ID салона останутся в админке.</small>
+      <small>В подборке · {items.length}. Клиент увидит выбранные приложения и инструкцию для iPhone.</small>
       <div className="rd-list">{items.map(x=><div className="rd-row" key={x.app.id}>
-        <AppIcon app={x.view} size={39}/><div><b>{x.name}</b><small>{x.app.name} · {x.link?'App Store':'Только из своих покупок'}</small></div>
+        <AppIcon app={x.view} size={39}/><div><b>{x.name}</b><small>{x.name!==x.app.name && x.app.name}</small></div>
         {x.review && <button className="rd-review" disabled={busy || uncertain} onClick={()=>setChecking(x.app.id)}>Проверить</button>}
-        <button disabled={busy} aria-label={'Убрать '+x.app.name} onClick={()=>remove(x.app.id)}><AdminIcon name="x"/></button>
+        <button disabled={busy} aria-label={'Убрать '+x.app.name} onClick={()=>{setPaid(false);remove(x.app.id)}}><AdminIcon name="x"/></button>
       </div>)}</div>
-      {items.some(x=>!x.link) && <p className="rd-warn">Для восстановления у клиента должна быть своя покупка с кнопкой загрузки. Наличие в каталоге салона этого не гарантирует.</p>}
+      {items.length>30 && <p className="rd-warn">В ссылку попадут все {items.length} приложений, включая те, которые не видны на экране. Проверь список перед отправкой.</p>}
+      {items.some(x=>!x.link) && <small>Если у приложения нет прямой ссылки, клиент увидит исходное название и шаги для повторной загрузки. Доступность определяет Apple.</small>}
       {review && <small>Перед созданием QR нажми «Проверить» у спорных приложений или убери их из заказа крестиком.</small>}
-      <label className="ss-verify"><input type="checkbox" checked={paid} onChange={e=>setPaid(e.target.checked)}/>Оплата получена · {rub(orderPrice(config,items.length))}</label>
+      <label className="ss-verify"><input type="checkbox" disabled={busy || uncertain} checked={paid} onChange={e=>setPaid(e.target.checked)}/>Оплата получена · {rub(orderPrice(config,items.length))}</label>
       {error && <p role="alert">{error}</p>}
       <button className="ts-main" disabled={!canSend} onClick={submit}>{busy?'Создаём…':'Создать заказ и QR'}</button>
     </div>
-  </Modal>
+  </Modal></>
 }
 
 export function ReadyLink({order,close}: {order:InstallOrder;close:()=>void}) {
@@ -92,7 +103,7 @@ export function ReadyLink({order,close}: {order:InstallOrder;close:()=>void}) {
   return <Modal title={'Заказ №'+order.number+' · QR готов'} onClose={close}>
     <div className="ts-codes">
       <QrCode value={url} size={206}/>
-      <p>Покажи QR или отправь ссылку клиенту. Открыть её нужно на iPhone. Таймер запустится после нажатия «Начать».</p>
+      <p>Выбрано приложений · {order.apps.length}. Покажи QR или отправь ссылку клиенту. Таймер запустится после нажатия «Начать».</p>
       <button className="ts-main w-full" onClick={()=>copyText(url,'Ссылка скопирована')}>Скопировать ссылку</button>
       <a className="ts-link" target="_blank" rel="noreferrer" href={url}>Посмотреть страницу клиента <AdminIcon name="external"/></a>
       <button className="ts-alt w-full" onClick={close}>Новый подбор</button>

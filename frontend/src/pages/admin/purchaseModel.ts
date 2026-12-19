@@ -1,13 +1,49 @@
-import { findCatalogEntry, resolveApp } from '../../lib/appCatalog'
+import { classifyApp, findCatalogEntry, resolveApp, type AppGroup, GROUP_LABELS } from '../../lib/appCatalog'
 import type { CatalogApp } from '../../lib/installs'
-import { hasPurchaseRecord, historicalLead, storeLink } from './installSearch'
+import { hasPurchaseRecord, historicalLead, matchesApp, normalizeAppQuery, storeLink } from './installSearch'
 import { releaseFor, serviceIcon } from './releaseGuide'
 
-export const filters = ['Все приложения','Банки','Восстановление','App Store','Свои названия','Российские','На проверке','Скрытые'] as const
-export type Filter = typeof filters[number]
+export const groups = ['Все приложения','Банки','Мессенджеры','Маркетплейсы','Соцсети'] as const
+export const otherGroups = ['Транспорт','Медиа','Связь','Яндекс','Госуслуги','Сервисы','Другое'] as const
+export const filters = ['На проверке','Скрытые','Свои названия','Российские','App Store','Восстановление'] as const
+export type Filter = typeof groups[number] | typeof filters[number] | typeof otherGroups[number]
+export const sorts = ['Основные сверху','По алфавиту','Выбранные сверху'] as const
+export type Sort = typeof sorts[number]
+
+const shortcuts = new Map<number,string[]>([
+  [564177498,['вк','vk','вконтакте','vkontakte','контакт']],
+  [597880187,['wb','вб','вайлдберриз','вайлдберис','валберис','валдберис','вбш','wildberries']],
+  [407804998,['ozon','озон','озонру']],
+  [686449807,['телеграм','telegram','тг','tg','телега']],
+  [310633997,['ватсап','вотсап','вацап','whatsapp']],
+  [6812428354,['max','макс','якин','yaqin']],
+])
+const mainIds = [6832936660,6774629936,6478108541,6812428354,564177498,597880187,407804998,6786287240,686449807,310633997,6748913132]
+
+function category(app:CatalogApp, name:string, bank:boolean, group?: AppGroup): AppGroup {
+  const id=app.store_id
+  if(bank) return 'bank'
+  if(id===564177498) return 'social'
+  if(id===1054372220) return 'media'
+  if([1130805026,1499529976,6498711171,1661093227].includes(id||0)) return 'service'
+  if([597880187,407804998,417281773,6786287240].includes(id||0)) return 'market'
+  if([6812428354,686449807,310633997,382617920].includes(id||0)) return 'messenger'
+  if(/^(вк|vk) (мессенджер|messenger)/i.test(name)) return 'messenger'
+  if(/^(вк|vk) (музыка|music|видео|video)/i.test(name)) return 'media'
+  if(/^(?:вк|вконтакте|instagram|facebook|threads|twitter|tiktok|тикток|одноклассники)(?:$|[ :,.—-])/i.test(name)) return 'social'
+  if(/^(?:signal|discord|wechat|imo|imo hd|snapchat|skype|line|вк мессенджер|vk messenger)(?:$|[ :,.—-])/i.test(name)) return 'messenger'
+  if(/^(?:вб|валберис|яндекс[. ]маркет|aliexpress|юла|мегамаркет|temu)(?:$|[ :,.—-])/i.test(name)) return 'market'
+  if(/^(?:ютуб|youtube|spotify|вк музыка|vk music|rutube)(?:$|[ :,.—-])/i.test(name)) return 'media'
+  if(id===6756371742) return 'transport'
+  if(group && group!=='other') return group
+  if(['Entertainment','Music','Photo & Video','Подкасты','Музыка','Развлечения','Фото и видео'].includes(app.genre||'')) return 'media'
+  if(['Navigation','Travel','Навигация','Путешествия'].includes(app.genre||'')) return 'transport'
+  if(['Social Networking','Социальные сети'].includes(app.genre||'')) return 'social'
+  return 'other'
+}
 const foreign = new Set(['whatsapp','telegram','viber'])
 const clean = (s?: string | null) => s?.replace(/\s*·\s*проверить\s*$/iu,'').trim()
-const featured = [6832936660,6774629936,6478108541,6812428354,6748913132]
+
 
 export function prepare(app: CatalogApp) {
   const info = releaseFor(app.store_id)
@@ -25,10 +61,12 @@ export function prepare(app: CatalogApp) {
   const link = storeLink(app)
   const view = resolveApp(input)
   view.icon = serviceIcon(app.store_id,name) || view.icon
-  const top = featured.indexOf(app.store_id || 0)
+  const top = mainIds.indexOf(app.store_id || 0)
+  const group = category(app,name,bank,entry?.group || classifyApp(input).group)
+  const keys = shortcuts.get(app.store_id || 0) || []
   const missing = app.source==='manual' ? !link : !hasPurchaseRecord(app)
-  const rank = missing ? 99 : top>=0 ? top : app.staff_label ? 10 : info?.alias ? 11 : bank && russian ? 12 : link ? 13 : 14
-  return {app,info,review,hidden,confirmed,name,link,view,russian,bank,rank,missing}
+  const rank = missing ? 99 : top>=0 ? top : app.staff_label ? 20 : info?.alias ? 21 : bank && russian ? 22 : link ? 23 : 24
+  return {app,info,review,hidden,confirmed,name,link,view,russian,bank,rank,missing,group,keys}
 }
 export type Item = ReturnType<typeof prepare>
 export function accepts(x: Item, filter: Filter) {
@@ -41,8 +79,41 @@ export function accepts(x: Item, filter: Filter) {
     case 'Банки': return x.bank
     case 'Восстановление': return !x.link && !x.missing
     case 'Свои названия': return !!clean(x.app.staff_label)
-    default: return true
+    case 'Все приложения': return true
+    default: return GROUP_LABELS[x.group]===filter
   }
+}
+
+export function searchDesk(all:Item[], needle:string, sort:Sort, selected:Set<string>) {
+  const hits = needle ? all.filter(x=>{
+    if(x.keys.includes(needle)) return true
+    const titles=[x.name,x.app.name,x.app.staff_label||'']
+    if(needle==='вк' || needle==='vk') return titles.some(n=>/^(?:вк|vk|вконтакте|vkontakte)(?:$|[ :,.—-])/i.test(n))
+    if(needle==='вб' || needle==='wb') return titles.some(n=>/^(?:wb|вб|wildberries|вайлдберриз)(?:$|[ :,.—-])/i.test(n))
+    return x.keys.some(k=>k.startsWith(needle)) || matchesApp(x.app,x.name,needle)
+  }) : [...all]
+  function relevance(x:Item) {
+    if (!needle) return 0
+    if (x.keys.includes(needle) || String(x.app.store_id)===needle) return 0
+    if ([x.name,x.app.name].some(n=>normalizeAppQuery(n).startsWith(needle))) return 1
+    return 2
+  }
+  return hits.sort((a,b)=>{
+    if(sort==='Выбранные сверху' && selected.has(a.app.id)!==selected.has(b.app.id)) return selected.has(a.app.id)?-1:1
+    if(sort!=='По алфавиту') {
+      const priority = relevance(a)-relevance(b) || a.rank-b.rank
+      if(priority) return priority
+    }
+    return a.name.localeCompare(b.name,'ru',{numeric:true}) || a.app.name.localeCompare(b.app.name,'ru')
+  })
+}
+
+export function deskSelection(items:Item[]) {
+  return items.map(({app,confirmed,info,name})=>({
+    id:app.id,store_id:app.store_id,name:app.name,bundle_id:app.bundle_id,
+    review_at:app.publisher_review?.at ?? null,
+    service:confirmed && info?.service===name ? name : null,
+  }))
 }
 
 export function historyOf(rows: CatalogApp[], owner: string) {
