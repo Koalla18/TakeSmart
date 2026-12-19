@@ -101,3 +101,12 @@ test('confirmed releases keep the exact title and manual recovery when no listin
   assert.doesNotMatch(show(3),/Настройки|Контент и покупки/)
   assert.match(show(2),/https:\/\/apps.apple.com\/account/)
 })
+
+test('marketplaces exclude food and warehouse apps, banks exclude exchanges',()=>{
+  for (const [name,tab] of [['Dodo Pizza Delivery','Еда и доставка'],['Drinkit — order your coffee','Еда и доставка'],['Скан-приёмка','Работа'],['Bybit: Crypto & Stocks Trading','Финансы'],['Альфа-Бизнес','Банки'],['Google Meet','Сервисы']] as const) {
+    const x=prepare({name,bundle_id:'',account_id:'one',source:'archive',is_bank:name.startsWith('Bybit')} as CatalogApp)
+    assert.ok(accepts(x,tab))
+    assert.ok(!accepts(x,'Маркетплейсы'))
+    assert.equal(accepts(x,'Банки'),tab==='Банки')
+  }
+})
