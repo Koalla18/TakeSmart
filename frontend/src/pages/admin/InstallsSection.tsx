@@ -89,7 +89,8 @@ export function InstallsSection({ authFetch }: { authFetch: AuthFetch }) {
 
   // Установки на свой iPhone — не работа с покупателями: в счётчик вкладки не идут
   const openCount = (orders || []).filter(o => o.source !== 'own' && (o.status === 'new' || o.status === 'ready' || o.status === 'active')).length
-  const needAttention = (orders || []).some(o => o.code_waiting || o.status === 'new')
+  const waiting = (orders || []).filter(o=>o.code_waiting)
+  const needAttention = waiting.length>0 || openCount>0
 
   return (
     <div data-installs-root data-view={view}>
@@ -103,6 +104,9 @@ export function InstallsSection({ authFetch }: { authFetch: AuthFetch }) {
       <div className="ts-install-head">
         <h1>{view==='desk' ? 'Приложения' : view==='new' ? 'Новый заказ' : view==='orders' ? 'Заказы' : view==='manage' ? 'Редактор каталога' : 'Настройки приложений'}</h1>
         <div className="ss-nav" onBlur={e=>{if (!e.currentTarget.contains(e.relatedTarget)) setMore(false)}} onKeyDown={e=>{if(e.key==='Escape')setMore(false)}}>
+          {waiting.length>0 && <button className="ts-main" onClick={()=>openOrder(waiting[0].id)}>
+            <AdminIcon name="chat"/>Нужна помощь · {waiting.length}
+          </button>}
           {view!=='desk' && <button className="ts-main" onClick={()=>go('desk')}>К приложениям</button>}
           <button className="ts-alt" aria-expanded={more} onClick={()=>setMore(!more)}><AdminIcon name="menu"/>Ещё{needAttention ? ' •' : ''}</button>
           {more && <div className="ss-nav-list">

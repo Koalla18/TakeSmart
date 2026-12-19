@@ -32,20 +32,24 @@ function useHeadTags(title: string) {
 
 function CopyButton({ text, label = 'Скопировать', className = '' }: { text: string; label?: string; className?: string }) {
   const [done, setDone] = useState(false)
+  const [failed, setFailed] = useState(false)
   const copy = async () => {
     try { await navigator.clipboard.writeText(text) } catch {
       const el = document.createElement('textarea')
       el.value = text; el.style.position = 'fixed'; el.style.opacity = '0'
       document.body.appendChild(el); el.select()
-      try { document.execCommand('copy') } catch { /* не вышло — пользователь перепишет вручную */ }
+      let copied = false
+      try { copied = document.execCommand('copy') } catch { /* iOS may restrict clipboard access */ }
       el.remove()
+      if (!copied) { setDone(false); setFailed(true); return }
     }
+    setFailed(false)
     setDone(true)
     window.setTimeout(() => setDone(false), 1600)
   }
   return (
     <button type="button" onClick={copy} className={`shrink-0 rounded-xl px-3 py-2 text-sm font-medium transition ${done ? 'bg-emerald-100 text-emerald-800' : 'bg-gray-100 text-gray-900 hover:bg-gray-200'} ${className}`}>
-      {done ? 'Скопировано' : label}
+      {done ? 'Скопировано' : failed ? 'Не удалось скопировать. Повторить' : label}
     </button>
   )
 }
@@ -72,8 +76,8 @@ function AppTile({ app, size = 44 }: { app: OrderApp; size?: number }) {
 }
 
 function Contacts({ order, title = 'Нужна помощь?' }: { order: PublicOrder; title?: string }) {
-  const tg = order.support_telegram.trim().replace(/^@/, '').replace(/^https?:\/\/t\.me\//, '')
-  const phone = order.support_phone.trim()
+  const tg = (order.support_telegram || '').trim().replace(/^@/, '').replace(/^https?:\/\/t\.me\//, '')
+  const phone = (order.support_phone || '').trim()
   if (!tg && !phone) return <p className="text-center text-sm text-gray-500">{title} Обратитесь к сотруднику TakeSmart.</p>
   return (
     <div className="text-center" data-contacts>
@@ -86,14 +90,15 @@ function Contacts({ order, title = 'Нужна помощь?' }: { order: Public
   )
 }
 
-const STORE_PROFILE = 'https://apps.apple.com/account'
-
 function ReturnAccount() {
-  return <div className="space-y-3 text-[15px] text-gray-700">
-    <p>Если на время загрузки вы меняли аккаунт, откройте App Store и нажмите фото профиля. Прокрутите вниз и нажмите «Выйти». Затем войдите в свой обычный аккаунт.</p>
-    <a className={BTN_GHOST} href={STORE_PROFILE} target="_blank" rel="noreferrer">Открыть профиль App Store ↗</a>
-    <p>Если ссылка не открылась, запустите App Store вручную. Из iCloud выходить не нужно.</p>
-  </div>
+  return <details className="rx-profile">
+    <summary>Как выйти из App Store</summary>
+    <ol>
+      <li>Откройте App Store с экрана «Домой» и нажмите фото профиля вверху.</li>
+      <li>Если меняли аккаунт, прокрутите страницу до конца и нажмите «Выйти».</li>
+      <li>Войдите в свой обычный аккаунт и вернитесь сюда. Выходить из iCloud не нужно.</li>
+    </ol>
+  </details>
 }
 
 function AppsSummary({ order }: { order: PublicOrder }) {
@@ -285,6 +290,18 @@ function Frame({ children, right, number }: { children: React.ReactNode; right?:
 
 type Run = (name: string, fn: () => Promise<PublicOrder>) => Promise<void>
 
+function HistoryHint({order}: {order:PublicOrder}) {
+  const recorded = order.apps.filter(app=>app.history_source && !customerRelease(app).direct)
+  if(!recorded.length || !order.history_account_hint || order.status!=='active') return null
+  const names = recorded.slice(0,3).map(app=>customerRelease(app).service || app.purchase_name || app.name)
+  return <div className="rx-source" data-history-source>
+    <small>История загрузок · {recorded.length}</small>
+    <strong>{order.history_account_hint}</strong>
+    <span>{names.join(', ')}{recorded.length>3 ? ' и ещё '+(recorded.length-3) : ''}</span>
+    <p>Если это ваш аккаунт, проверьте его в App Store. Не узнаёте адрес? Оставайтесь в своём аккаунте и позовите сотрудника.</p>
+  </div>
+}
+
 export function RemoteSteps({order,token,step,setStep,busy,run,elapsed,installed}: {
   order:PublicOrder; token:string; step:number; setStep:(n:number)=>void; busy:string|null; run:Run; elapsed:number; installed:number
 }) {
@@ -306,34 +323,36 @@ export function RemoteSteps({order,token,step,setStep,busy,run,elapsed,installed
       <h1>{ready?'Ваши приложения':'Проверьте App Store'}</h1>
       {ready ? <>
         <div className="rx-card rx-preview"><AppsSummary order={order}/></div>
-        <p>Откройте эту страницу на iPhone. Оставьте вкладку открытой, чтобы вернуться к списку после каждого скачивания.</p>
-        {repeat && <div className="rx-tip">Для части приложений нужна повторная загрузка. Её доступность определяет App Store для выбранного аккаунта.</div>}
+        <p>Откройте эту страницу на iPhone или iPad. Оставьте вкладку открытой, чтобы вернуться к списку после каждого скачивания.</p>
+        {repeat && <div className="rx-tip">В подборке есть приложения без прямой ссылки. App Store покажет, можно ли загрузить их снова.</div>}
         <button className={BTN_MAIN} data-start disabled={!!busy} onClick={go}>{busy?'Открываем…':'Начать'}</button>
         <small>На прохождение шагов — {order.window_minutes} мин с момента старта.</small>
       </> : <>
+        <HistoryHint order={order}/>
         <div className="rx-card">
           <b>1. Нажмите на фото в App Store</b>
           <p>{repeat ? 'Для повторной загрузки нужен аккаунт, с которого приложение уже скачивали. Используйте только свой аккаунт.' : 'Если вы уже вошли в свой аккаунт, сразу переходите к приложениям.'}</p>
-          <a className={BTN_GHOST} href={STORE_PROFILE} target="_blank" rel="noreferrer">Открыть App Store ↗</a>
-          <small>Если ссылка не сработала, откройте App Store с экрана «Домой».</small>
+          <details className="rx-profile"><summary>Где найти профиль</summary>
+            <ol>
+              <li>Сверните браузер. На экране «Домой» смахните вниз и введите «App Store».</li>
+              <li>Откройте синюю иконку с буквой A. Нажмите на фото вверху и проверьте аккаунт.</li>
+              <li>Вернитесь в браузер к этой вкладке.</li>
+            </ol>
+          </details>
           {repeat && <details><summary>Покупка на другом моём аккаунте</summary>
             <p>В профиле App Store прокрутите вниз до «Выйти». Войдите в свой аккаунт с покупкой. Если Apple предложит привязать iPhone, остановитесь. Смена привязки может занять до 90 дней.</p>
           </details>}
-          <b>2. Вернитесь на эту страницу</b>
-          <p>Нажмите «Я вошёл в App Store», чтобы перейти к списку.</p>
+          <b>2. Если Apple запросит код</b>
+          <p>Подтвердите свой вход на доверенном устройстве. Введите код только в окне Apple, затем вернитесь сюда. Если вы уже вошли, переходите к приложениям.</p>
         </div>
-        <div className="rx-tip">Не меняйте iCloud. Пароль и код вводите только в окне Apple. Никому их не сообщайте.</div>
+        <small>Оставьте iCloud без изменений. Никому не сообщайте пароль и код Apple.</small>
         <button className={BTN_MAIN} onClick={go} data-next="2">Я вошёл в App Store</button>
+        <CodeBox order={order} token={token} run={run} busy={busy} elapsed={elapsed}/>
       </>}
     </>}
     {current===2 && <>
       <h1>Загрузите приложения</h1>
       <p>После каждой загрузки вернитесь сюда и отметьте приложение, если оно открывается.</p>
-      {repeat && <div className="rx-card rx-instructions">
-        <b>Как скачать повторно</b>
-        <p>Скопируйте название из карточки. В App Store нажмите фото профиля → «Приложения и история покупок» → «Мои приложения» → «Не на этом iPhone».</p>
-        <p>Вставьте название в поиск и нажмите облако со стрелкой. Если его нет, App Store пока не предлагает эту загрузку.</p>
-      </div>}
       <div className="rx-meter"><b>Установлено {installed} из {order.apps.length}</b><progress value={installed} max={order.apps.length}/></div>
       {order.apps.map(app=>{
         const on = app.status==='installed'
@@ -346,15 +365,24 @@ export function RemoteSteps({order,token,step,setStep,busy,run,elapsed,installed
           {checked && <small>Название сверил сотрудник TakeSmart. Перед входом в приложение проверьте разработчика у издателя.{info?.official && <> <a className="underline" href={info.official} target="_blank" rel="noreferrer">Сайт издателя ↗</a></>}</small>}
           {review && <div className="rx-alert">Принадлежность выпуска сервису не подтверждена. Сначала сверьте название, ID и разработчика с издателем. {info?.official && <a href={info.official} target="_blank" rel="noreferrer">Сайт издателя ↗</a>}</div>}
           {!on && (direct ? <>
-            <a className={BTN_MAIN} href={direct} target="_blank" rel="noreferrer">Скачать в App Store ↗</a>
+            <a className={BTN_MAIN} href={direct} rel="noreferrer">Скачать в App Store ↗</a>
             <small>Проверьте разработчика и нажмите «Загрузить». Затем вернитесь на эту страницу.</small>
           </> : <>
-            <CopyButton text={original} label={'Скопировать «'+original+'»'} className="rx-copy"/>
-            <a className={BTN_MAIN} href={STORE_PROFILE} target="_blank" rel="noreferrer">Открыть App Store ↗</a>
-            <small>В «Моих приложениях» найдите «{original}» и нажмите облако.</small>
+            <details className="rx-redownload">
+              <summary>Как скачать повторно</summary>
+              <p>1. Скопируйте точное название из истории.</p>
+              <CopyButton text={original} label={'Скопировать «'+original+'»'} className="rx-copy"/>
+              <p>2. Откройте App Store с экрана «Домой». Нажмите фото → «Приложения и история покупок» или «Приложения» → «Мои приложения» → «Не на этом iPhone» или «Не на этом iPad».</p>
+              <p>3. Вставьте название в поиск и нажмите облако со стрелкой. Если облака нет, проверьте аккаунт и доступность приложения.</p>
+            </details>
           </>)}
           {!on && <details><summary>{direct?'Ссылка не открывается':'Нет приложения или облака'}</summary>
-            <p>Проверьте покупки аккаунта, с которого вы загружали приложение. Если Apple не предлагает загрузить его снова, пропустите этот выпуск или обратитесь за помощью.</p>
+            {direct && <>
+              <p>Откройте App Store с экрана «Домой» и вставьте исходное название в «Поиск». Сверьте разработчика. Если выпуск недоступен в вашем регионе, обратитесь к издателю.</p>
+              <CopyButton text={original} label={'Скопировать «'+original+'»'} className="rx-copy"/>
+            </>}
+            <p>Проверьте свой аккаунт в App Store. Если Apple не предлагает повторную загрузку, обратитесь к издателю или пропустите приложение.</p>
+            {info?.official && <div><a href={info.official} target="_blank" rel="noreferrer">Сайт издателя ↗</a></div>}
             <a href="https://support.apple.com/ru-ru/108105" target="_blank" rel="noreferrer">Помощь Apple ↗</a>
           </details>}
           <button type="button" aria-pressed={on} className={on?BTN+' bg-emerald-100 text-emerald-800':BTN_GHOST} disabled={!!busy} data-mark-app
@@ -365,9 +393,10 @@ export function RemoteSteps({order,token,step,setStep,busy,run,elapsed,installed
       <button className={BTN_GHOST} onClick={()=>next(1)}>Назад к входу</button>
     </>}
     {current===3 && <>
-      <h1>Проверьте профиль</h1>
+      <h1>Проверка и выход</h1>
       <div className="rx-card">
         <b>Установлено {installed} из {order.apps.length}</b>
+        <p>Откройте загруженные приложения с экрана «Домой». Если что-то не работает, вернитесь к списку и снимите отметку.</p>
         <p>Если в App Store уже ваш обычный аккаунт, просто завершите заказ.</p>
         <ReturnAccount/>
         <small>Завершение заказа на сайте не выполняет выход из App Store.</small>
@@ -377,7 +406,7 @@ export function RemoteSteps({order,token,step,setStep,busy,run,elapsed,installed
         {confirm&&incomplete?'Завершить без оставшихся':'Профиль проверен · завершить'}</button>
       <button className={BTN_GHOST} onClick={()=>{setConfirm(false);next(2)}}>Вернуться к приложениям</button>
     </>}
-    {!ready && <details className="rx-help"><summary>Нужна помощь сотрудника?</summary>
+    {current!==1 && <details className="rx-help" open={order.code.waiting || order.code.requests>0 || undefined}><summary>Нужна помощь сотрудника?</summary>
       <CodeBox order={order} token={token} run={run} busy={busy} elapsed={elapsed}/>
     </details>}
   </div>
@@ -534,14 +563,19 @@ function CodeBox({ order, token, busy, run, elapsed }: { order: PublicOrder; tok
   const canRequest = code.requests < code.limit
   return (
     <div className="space-y-2 rounded-2xl bg-gray-50 p-4 text-center text-sm text-gray-700" data-login-help>
-      <p role="status">{code.waiting ? 'Запрос отправлен сотруднику' : code.requests ? 'Сотрудник принял запрос' : 'Нужна помощь со входом?'}</p>
-      {canRequest ? (
+      <div role="status" aria-live="polite" className="rx-support" data-waiting={code.waiting}>
+        {code.waiting ? <><b>Ждём ответа сотрудника</b><p>Запрос по заказу №{order.number} отправлен. Оставьте страницу открытой, ответ появится здесь.</p></>
+          : code.requests ? <><b>Сотрудник принял запрос</b><p>Назовите номер заказа №{order.number} при обращении в салон. Подтверждение входа выполняется только в App Store.</p></>
+          : <b>Не получается войти или найти приложение?</b>}
+      </div>
+      {code.waiting ? null : canRequest ? (
         <button type="button" disabled={busy !== null || retryIn > 0} className={BTN_MAIN}
           onClick={() => run('help', () => publicInstalls.requestCode(token))} data-request-help>
           {retryIn ? 'Повторить через ' + retryIn + ' с' : code.requests ? 'Позвать ещё раз' : 'Позвать сотрудника'}
         </button>
       ) : <p>При необходимости свяжитесь с салоном напрямую.</p>}
-      <p>Вводите код только в системном окне Apple. Не сообщайте его другим людям.</p>
+      {code.requests>0 && <Contacts order={order} title="Связаться с салоном"/>}
+      <small>Сотрудник может подсказать шаги. Код Apple через сайт не приходит.</small>
     </div>
   )
 }

@@ -1,3 +1,5 @@
+import { LabelSuggestions } from './LabelSuggestions'
+import { customerRelease } from '../../lib/customerRelease'
 import { PublisherReview } from './PublisherReview'
 import { useRef, useState } from 'react'
 import { orderPrice, orderUrl, rub, type CatalogApp, type InstallOrder, type InstallsConfig } from '../../lib/installs'
@@ -30,7 +32,8 @@ export function AddRelease({api,owner,initial,close,saved}: Common & {initial:st
       <label>Ссылка App Store или ID<input className={INPUT} autoFocus value={input} placeholder="https://apps.apple.com/ru/app/…/id123456789" onChange={e=>{setInput(e.target.value);setError('')}}/></label>
       {input && !id && <small>Нужна ссылка apps.apple.com или только цифры ID.</small>}
       <label>Название для сотрудников<input className={INPUT} value={label} maxLength={120} placeholder="Например, Т-Банк" onChange={e=>setLabel(e.target.value)}/></label>
-      <small>Проверим выпуск в российском App Store. Сохраним оригинал и твою подпись в закрытом каталоге. Для снятых с публикации версий используй «Из IPA Downloader».</small>
+      <LabelSuggestions value={label} storeId={id} choose={setLabel} disabled={busy}/>
+      <small>Проверим выпуск в российском App Store. Сохраним оригинал и твою подпись в закрытом каталоге. Для снятых с публикации версий выбери «Из IPA Downloader» и загрузи список .txt. Сам файл .ipa не нужен.</small>
       {error && <p role="alert">{error}</p>}
       <button className="ts-main" disabled={!id || busy}>{busy?'Проверяем…':'Проверить и добавить'}</button>
     </form>
@@ -98,15 +101,30 @@ export function RemoteLink({api,owner,items,config,close,remove,created,updated,
   </Modal></>
 }
 
+export function OrderAccountSummary({order}: {order:InstallOrder}) {
+  const recorded = order.apps.filter(app=>app.history_source)
+  const direct = order.apps.filter(app=>customerRelease(app).direct).length
+  return <div className="w-full rounded-2xl border border-white/10 bg-white/5 p-3 text-left text-sm text-slate-300">
+    <div className="text-white font-semibold">Прямая ссылка · {direct} &nbsp; Повторная загрузка · {order.apps.length-direct}</div>
+    {recorded.length>0 && <>
+      <div className="mt-2">В истории {recorded.length} из {order.apps.length} · {order.account_label}</div>
+      <div className="break-all font-mono text-white">{order.apple_id || 'Аккаунт недоступен'}</div>
+      <div className="mt-1 text-xs text-slate-400">Полный адрес виден только сотрудникам. Запись в истории не гарантирует повторную загрузку.</div>
+    </>}
+  </div>
+}
+
 export function ReadyLink({order,close}: {order:InstallOrder;close:()=>void}) {
   const url = orderUrl(order.token)
   return <Modal title={'Заказ №'+order.number+' · QR готов'} onClose={close}>
     <div className="ts-codes">
       <QrCode value={url} size={206}/>
-      <p>Выбрано приложений · {order.apps.length}. Покажи QR или отправь ссылку клиенту. Таймер запустится после нажатия «Начать».</p>
+      <OrderAccountSummary order={order}/>
+      <p>Покажи QR или отправь ссылку. Если клиент попросит помощи, открой заказ №{order.number}.</p>
       <button className="ts-main w-full" onClick={()=>copyText(url,'Ссылка скопирована')}>Скопировать ссылку</button>
       <a className="ts-link" target="_blank" rel="noreferrer" href={url}>Посмотреть страницу клиента <AdminIcon name="external"/></a>
-      <button className="ts-alt w-full" onClick={close}>Новый подбор</button>
+      <a className="ts-alt w-full" href={'/admin?tab=installs&view=orders&order='+order.id}>Открыть заказ №{order.number}</a>
+      <button className="ts-link" onClick={close}>Новый подбор</button>
     </div>
   </Modal>
 }

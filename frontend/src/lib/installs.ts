@@ -15,7 +15,7 @@ export interface InstallsConfig {
   page_title: string; page_subtitle: string
   payment_text: string; support_phone: string; support_telegram: string; staff_code_set: boolean
 }
-export interface OrderApp { service?: string | null; in_store?: boolean | null; purchase_name?: string | null; staff_label?: string | null; key: string; app_id?: string; bundle_id: string; store_id: number | null; name: string; icon_url: string | null; version: string | null; status: 'pending' | 'installed' }
+export interface OrderApp { history_source?: 'import' | 'archive' | null; service?: string | null; in_store?: boolean | null; purchase_name?: string | null; staff_label?: string | null; key: string; app_id?: string; bundle_id: string; store_id: number | null; name: string; icon_url: string | null; version: string | null; status: 'pending' | 'installed' }
 export interface OrderEvent { t: string; who: string; msg: string }
 export interface InstallOrder {
   id: string; number: number; token: string; account_id: string | null; account_label: string | null; apple_id: string | null
@@ -32,7 +32,7 @@ export interface PublicCodeState { requests: number; limit: number; waiting: boo
 export interface PublicOrder {
   number: number; status: OrderStatus; mode: OrderMode; apps: OrderApp[]; price: number; paid: boolean
   created_at: string; expires_at: string | null; seconds_left: number | null; window_minutes: number
-  apple_id: string | null; code: PublicCodeState; payment_text: string; support_phone: string; support_telegram: string; rating: number | null
+  history_account_hint?: string | null; apple_id: string | null; code: PublicCodeState; payment_text: string; support_phone: string; support_telegram: string; rating: number | null
 }
 export interface PublicCatalogApp { id: string; name: string; bundle_id: string; icon_url: string | null; version: string | null; genre: string | null; category: string | null; is_bank: boolean }
 export interface PublicCatalog { enabled: boolean; requests_enabled: boolean; staff_mode: boolean; show_price: boolean; page_title: string; page_subtitle: string; price: number; bulk_price: number; bulk_min: number; window_minutes: number; support_phone: string; support_telegram: string; apps: PublicCatalogApp[] }

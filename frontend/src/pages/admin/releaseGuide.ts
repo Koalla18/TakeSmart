@@ -34,6 +34,10 @@ add(686449807,'Telegram','','','Связь','телеграм')
 add(564177498,'ВКонтакте','','vk','Связь','вк vk')
 add(1054372220,'VK Музыка','','vk','Музыка','вк vk')
 add(1438554015,'Привет Мир','','','Бонусы','мир сбп')
+export function releaseNames() {
+  return Array.from(releases.values(), ({service, alias, keywords, icon}) => ({service, alias, keywords, icon}))
+}
+
 export function releaseFor(id?: number | null) { return id ? releases.get(id) : undefined }
 export function releaseSearch(id?: number | null) {
   const r = releaseFor(id)

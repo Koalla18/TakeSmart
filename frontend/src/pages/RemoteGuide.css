@@ -25,5 +25,22 @@
 .rx-preview{max-height:37dvh;overflow-y:auto}
 .rx-card .rx-copy{white-space:normal;overflow-wrap:anywhere;color:#334155}
 .rx-card .rx-copy:hover{background:#e9edf2}
-.rx-instructions{gap:8px;background:#f0f5ff;border-color:#dbe6ff}
+.rx-source,.rx-support{display:grid;gap:6px}
+.rx-source{background:#eef4ff;border:1px solid #d5e4ff;padding:16px;border-radius:18px}
+.rx-source strong{font-size:20px;letter-spacing:-.4px}
+.rx-source span{font-size:14px;font-weight:600}
+.rx-source p,.rx-support p{font-size:14px}
+.rx-support[data-waiting=true]{background:#fff3c8;color:#735107;border-radius:14px;padding:14px}
+.rx-redownload>summary{padding:14px;background:#ffcc27;text-align:center;border-radius:16px;font-size:16px}
+.rx-redownload[open]>summary{margin-bottom:14px}
+.rx-redownload>*+*{margin-top:12px}
+.rx-redownload .rx-copy{width:100%}
+.rx-flow .rx-card .rx-redownload a{display:inline-flex;text-decoration:none}
 .rx-title>div{min-width:0}
+
+.rx-profile{border-radius:15px;background:#f2f5f9}
+.rx-flow .rx-profile summary{padding:14px;font-size:15px;color:#1a345b}
+.rx-flow .rx-profile[open] summary{margin-bottom:0}
+.rx-profile ol{padding:0 16px 14px 34px;list-style:decimal;color:#49515e;font-size:15px}
+.rx-profile li+li{margin-top:8px}
+.rx-profile li::marker{font-weight:700;color:#1a345b}

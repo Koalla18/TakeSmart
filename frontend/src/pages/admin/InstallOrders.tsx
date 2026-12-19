@@ -1,4 +1,7 @@
+import { labelIcon } from './purchaseModel'
+import { LabelSuggestions } from './LabelSuggestions'
 import { serviceIcon } from './releaseGuide'
+import { OrderAccountSummary } from './RemoteLink'
 import { maskEmail } from './cable'
 import { PurchaseArchiveDialog } from './PurchaseArchiveDialog'
 import { matchesApp, normalizeAppQuery, needsReview, historicalLead, renamed, staffName, hasPurchaseRecord } from './installSearch'
@@ -241,8 +244,8 @@ export function OrderCard({ api, orderId, onClose, onChanged }: {
             </div>
 
             <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4">
-              {order.mode==='self' ? <><div className={LABEL}>Удалённо · без Mac</div>
-                <p className="mt-2 text-sm text-slate-300">Отправьте клиенту ссылку на заказ. Он откроет App Store под своим аккаунтом. Для старых выпусков нужна кнопка загрузки в его покупках.</p></> : <>
+              {order.mode==='self' ? <><OrderAccountSummary order={order}/>
+                <p className="mt-2 text-sm text-slate-300">Клиент открывает App Store на своём iPhone. При запросе помощи нажмите «Принять запрос». Клиент увидит ответ на своей странице.</p></> : <>
               <div className={LABEL}>Apple ID салона</div>
               {order.apple_id ? (
                 <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -963,7 +966,7 @@ function AppEditor({ api, app, categories, onClose, onSaved, onDelete }: {
     <Modal title={app ? 'Карточка приложения' : 'Добавить приложение'} onClose={onClose} wide>
       <form onSubmit={submit} className="ts-identity" data-add-app-form={!app || undefined}>
         <header>
-          <AppIcon key={staff} app={resolveApp({ name: staff || 'А', icon: app?.icon_url || null, bundle_id: bundle })} size={52} />
+          <AppIcon key={staff} app={resolveApp({ name: staff || 'А', icon: labelIcon(label) || app?.icon_url || null, bundle_id: bundle })} size={52} />
           <div><small>В админке</small><b>{staff || 'Название сервиса'}</b></div>
           <AdminIcon name="arrowRight" className="h-5 w-5 text-slate-500" />
           <div><small>На витрине</small><b>{customer || 'Как в покупках'}</b></div>
@@ -975,6 +978,7 @@ function AppEditor({ api, app, categories, onClose, onSaved, onDelete }: {
             <label>Что это за приложение
               <input value={label} onChange={e => setLabel(e.target.value)} maxLength={120} placeholder="Например, Т-Банк" className={INPUT} data-staff-label />
             </label>
+            <LabelSuggestions value={label} storeId={Number(storeId)} choose={setLabel} disabled={saving}/>
             {lead && !label.trim() && <div className="ts-lead">
               <button type="button" onClick={() => setLabel(lead.label)} data-use-lead>Указать «{lead.label}»</button>
               <a href={lead.url} target="_blank" rel="noreferrer">{lead.source} ↗</a>

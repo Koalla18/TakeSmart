@@ -48,6 +48,7 @@ export function PurchaseArchiveDialog({ accounts, catalog, api, close, saved }: 
   return <Modal title="Покупки из IPA Downloader" onClose={() => { if (!busy) close() }}>
     <div className="space-y-4 text-sm text-slate-300">
       <p>В папке IPA Downloader откройте <b>Files</b> и выберите <b className="break-all">AppsListAccount_…txt</b>. Сверим покупки по App Store ID на этом устройстве.</p>
+      <p className="rounded-xl bg-white/5 p-3">Файл содержит названия и ID приложений. Сами файлы .ipa сюда не загружаются. Возможность повторной загрузки проверяется на iPhone в App Store.</p>
       <label className="ts-alt relative cursor-pointer overflow-hidden focus-within:ring-2 focus-within:ring-yellow-400">
         {data ? 'Выбрать другой файл' : 'Выбрать файл покупок'}
         <input type="file" accept=".txt" aria-label="Файл покупок" disabled={busy} data-archive-file className="absolute inset-0 w-full cursor-pointer opacity-0"

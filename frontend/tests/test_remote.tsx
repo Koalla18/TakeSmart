@@ -7,7 +7,8 @@ import {renderToStaticMarkup as render} from 'react-dom/server'
 import {RemoteSteps} from '../src/pages/InstallOrderPage'
 import {PurchaseDesk} from '../src/pages/admin/PurchaseDesk'
 import {QrCode} from '../src/pages/admin/installsUi'
-import {accepts,prepare,storeId,searchDesk,deskSelection} from '../src/pages/admin/purchaseModel'
+import {LabelSuggestions} from '../src/pages/admin/LabelSuggestions'
+import {accepts,prepare,suggestLabels,labelIcon,storeId,searchDesk,deskSelection} from '../src/pages/admin/purchaseModel'
 import {customerRelease} from '../src/lib/customerRelease'
 import {serviceIcon} from '../src/pages/admin/releaseGuide'
 
@@ -97,9 +98,12 @@ test('confirmed releases keep the exact title and manual recovery when no listin
   assert.equal(release.original,apps[2].name)
   assert.equal(release.direct,null)
   assert.equal(customerRelease({...app,service:'Wrong'}).review,true)
-  assert.match(show(3),/Открыть профиль App Store/)
+  assert.match(show(3),/Как выйти из App Store/)
   assert.doesNotMatch(show(3),/Настройки|Контент и покупки/)
-  assert.match(show(2),/https:\/\/apps.apple.com\/account/)
+  assert.match(show(1),/Где найти профиль/)
+  assert.match(show(2),/Не на этом iPad/)
+  assert.match(show(2),/Скопировать «Original»/)
+  for(const page of [show(1),show(2),show(3)]) assert.doesNotMatch(page,/apps\.apple\.com\/account|itms-apps:|finance-app\.itunes|href="[^"]+\/app\/id\d+" target="_blank"/)
 })
 
 test('marketplaces exclude food and warehouse apps, banks exclude exchanges',()=>{
@@ -109,4 +113,49 @@ test('marketplaces exclude food and warehouse apps, banks exclude exchanges',()=
     assert.ok(!accepts(x,'Маркетплейсы'))
     assert.equal(accepts(x,'Банки'),tab==='Банки')
   }
+})
+
+test('QR identifies recorded releases only, with live staff support but no credentials',()=>{
+  const renderGuide=(status:string,waiting:boolean,requests:number,source:string|null='archive')=>{
+    const order={status,number:321,mode:'self',apps:[{...apps[2],history_source:source},apps[0]],
+      apple_id:'hidden@example.org',history_account_hint:'sh***@example.org',
+      code:{requests,waiting,limit:3,retry_in:0,value:'secret-value'}} as unknown as PublicOrder
+    return render(<RemoteSteps order={order} step={1} token="token" setStep={()=>{}} busy={null} run={async()=>{}} elapsed={0} installed={0}/>)
+  }
+  const active=renderGuide('active',false,0)
+  assert.ok(active.includes('sh***@example.org') && active.includes('Arena Spy Mystery Game'))
+  assert.match(active,/Позвать сотрудника/)
+  assert.doesNotMatch(active,/hidden@example|secret-value|type="password"/)
+  assert.ok(!renderGuide('ready',false,0).includes('sh***'))
+  assert.ok(!renderGuide('active',false,0,null).includes('sh***'))
+  const waiting=renderGuide('active',true,1)
+  assert.match(waiting,/Ждём ответа сотрудника/)
+  assert.doesNotMatch(waiting,/data-request-help|secret-value/)
+  assert.match(renderGuide('active',false,1),/Сотрудник принял запрос/)
+  const downloads=show(2)
+  assert.equal((downloads.match(/Как скачать повторно/g)||[]).length,2)
+  assert.equal((downloads.match(/Скачать в App Store/g)||[]).length,1)
+  assert.doesNotMatch(downloads,/\.ipa["?]/)
+})
+
+test('staff suggestions match Alfa products and aliases but do not replace release IDs',()=>{
+  for(const value of ['альфа','АльФа','alfa']){
+    const names=suggestLabels(value).map(row=>row.name)
+    assert.deepEqual(names.slice(0,2),['Альфа-Банк','Альфа-Бизнес'])
+    assert.equal(new Set(names).size,names.length)
+  }
+  assert.equal(suggestLabels('вб')[0].name,'Wildberries')
+  assert.equal(suggestLabels('Arena')[0].name,'Альфа-Банк')
+  assert.equal(suggestLabels('',6819707864)[0].name,'Альфа-Бизнес')
+  assert.deepEqual(suggestLabels(''),[])
+  assert.equal(labelIcon('неизвестная программа'),null)
+  const html=render(<LabelSuggestions value="альфа" choose={()=>{}}/>)
+  assert.match(html,/Альфа-Бизнес/)
+  assert.ok((html.match(/app-icons\/alfa.png/g)||[]).length>=2)
+  const app={...apps[0],staff_label:'Альфа-Бизнес',source:'manual',icon_url:'https://example.org/original.png'} as unknown as CatalogApp
+  const view=prepare(app)
+  assert.equal(view.view.icon,'/app-icons/alfa.png')
+  assert.ok(view.bank)
+  assert.equal(view.app.name,'Original')
+  assert.equal( customerRelease({...apps[0],staff_label:'Альфа-Бизнес'} as unknown as OrderApp).service,undefined)
 })

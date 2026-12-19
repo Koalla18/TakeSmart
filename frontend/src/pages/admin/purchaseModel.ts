@@ -1,7 +1,7 @@
-import { classifyApp, findCatalogEntry, resolveApp, type AppGroup, GROUP_LABELS } from '../../lib/appCatalog'
+import { APP_CATALOG, AVAILABLE_ICONS, classifyApp, findCatalogEntry, resolveApp, type AppGroup, GROUP_LABELS } from '../../lib/appCatalog'
 import type { CatalogApp } from '../../lib/installs'
 import { hasPurchaseRecord, historicalLead, matchesApp, normalizeAppQuery, storeLink } from './installSearch'
-import { releaseFor, serviceIcon } from './releaseGuide'
+import { releaseFor, releaseNames, serviceIcon } from './releaseGuide'
 
 export const groups = ['Все приложения','Банки','Мессенджеры','Маркетплейсы','Соцсети'] as const
 const extra = {food:'Еда и доставка',finance:'Финансы',games:'Игры',work:'Работа'} as const
@@ -57,6 +57,34 @@ const foreign = new Set(['whatsapp','telegram','viber'])
 const clean = (s?: string | null) => s?.replace(/\s*·\s*проверить\s*$/iu,'').trim()
 
 
+// Suggestions affect the private label only. They never assert a purchase or publisher identity.
+const names = new Map<string, {name:string; icon:string|null; terms:string[]}>()
+function register(name:string, key:string, ...terms:string[]) {
+  const id = normalizeAppQuery(name)
+  const entry = names.get(id) || {name, icon:key==='gpn'?'/app-icons/gpn.svg':AVAILABLE_ICONS.has(key)?'/app-icons/'+key+'.png':null, terms:[]}
+  entry.terms.push(...[key,...terms].map(normalizeAppQuery).filter(Boolean))
+  names.set(id,entry)
+}
+for (const row of releaseNames()) register(row.service,row.icon,row.alias,...row.keywords.split(' '))
+for (const row of APP_CATALOG) register(row.name,row.key)
+
+export function suggestLabels(value:string, storeId?:number|null) {
+  const query=normalizeAppQuery(value)
+  const known = releaseFor(storeId)?.service
+  if (!query) return known ? [names.get(normalizeAppQuery(known))!] : []
+  const result = []
+  for (const [id,entry] of names) {
+    const score = id===query ? 0 : id.startsWith(query) ? 1 : entry.terms.some(t=>t.startsWith(query)) ? 2 :
+      query.length>=3 && (id.includes(query) || entry.terms.some(t=>t.includes(query))) ? 3 : 4
+    if (score<4) result.push({score,entry})
+  }
+  return result.sort((a,b)=>a.score-b.score).slice(0,6).map(x=>x.entry)
+}
+
+export function labelIcon(value:string) {
+  return names.get(normalizeAppQuery(value))?.icon || null
+}
+
 export function prepare(app: CatalogApp) {
   const info = releaseFor(app.store_id)
   const hint = historicalLead(app.name)
@@ -72,7 +100,7 @@ export function prepare(app: CatalogApp) {
     (app.is_bank && !entry) || /bank/i.test(name))
   const link = storeLink(app)
   const view = resolveApp(input)
-  view.icon = serviceIcon(app.store_id,name) || view.icon
+  view.icon = (app.staff_label && labelIcon(name)) || serviceIcon(app.store_id,name) || view.icon
   const top = mainIds.indexOf(app.store_id || 0)
   const group = category(app,name,bankHint,entry?.group || classifyApp(input).group)
   const bank = group==='bank'

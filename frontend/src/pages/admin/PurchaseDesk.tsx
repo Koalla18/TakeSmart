@@ -1,3 +1,4 @@
+import { LabelSuggestions } from './LabelSuggestions'
 import { useMemo, useState } from 'react'
 import { historyOf, prepare, groups, otherGroups, filters, accepts, searchDesk, sorts, type Sort, type Item, type Filter } from './purchaseModel'
 import { AddRelease, RemoteLink, ReadyLink } from './RemoteLink'
@@ -44,6 +45,7 @@ function Editor({item,api,close,saved}: {item:Item;api:Api;close:()=>void;saved:
       <label>Как показывать сотрудникам
         <input className={INPUT} autoFocus value={label} onFocus={e=>e.target.select()} maxLength={120-marker.length} placeholder="Например, Альфа-Банк" onChange={e=>setLabel(e.target.value)}/>
       </label>
+      <LabelSuggestions value={label} storeId={app.store_id} choose={setLabel} disabled={busy}/>
       <small>Поиск найдёт оба названия. Клиент увидит исходное название из App Store.</small>
       {error && <p role="alert">{error}</p>}
       <button className="ts-main" disabled={busy || !label.trim()}>{busy ? 'Сохраняем…' : 'Сохранить'}</button>
