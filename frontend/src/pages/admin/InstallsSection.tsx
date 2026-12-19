@@ -4,23 +4,16 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { API_BASE_URL } from '../../lib/config'
 import { toast } from '../../lib/toast'
-import { catalogWinners, withPoolMeta, type CatalogApp, type InstallAccount, type InstallOrder, type InstallsConfig, type OrderStats } from '../../lib/installs'
-import { SegmentedTabs } from './AdminShell'
-import { CatalogTab, OrderCard, OrdersTab, SettingsTab } from './InstallOrders'
+import { withPoolMeta, type CatalogApp, type InstallAccount, type InstallOrder, type InstallsConfig, type OrderStats } from '../../lib/installs'
+import { AdminIcon } from './AdminIcons'
+import { AccountsSection, CatalogTab, OrderCard, OrdersTab, SettingsTab } from './InstallOrders'
 import { NewOrderTab } from './InstallPicker'
 import './InstallPicker.css'
 import { CARD } from './installsUi'
 import { type Api, type AuthFetch } from './installsApi'
 
-// ─────────────────────────────────────────────────────────────────────────────
-// «Приложения на iPhone». Схема «аккаунт салона» (InstallOrders.tsx): приложения
-// ставятся на телефон покупателя из истории покупок Apple ID салона. Вкладки:
-//   «Новый заказ», «Заказы», «Каталог», «Настройки».
-// ─────────────────────────────────────────────────────────────────────────────
-
-// ── Раздел ───────────────────────────────────────────────────────────────────
-type View = 'desk' | 'new' | 'orders' | 'catalog' | 'settings'
-const VIEWS: readonly View[] = ['desk', 'new', 'orders', 'catalog', 'settings']
+type View = 'desk' | 'new' | 'orders' | 'catalog' | 'settings' | 'manage'
+const VIEWS: readonly View[] = ['desk', 'new', 'orders', 'catalog', 'settings', 'manage']
 const ORDERS_POLL_MS = 5000
 
 export function InstallsSection({ authFetch }: { authFetch: AuthFetch }) {
@@ -30,7 +23,7 @@ export function InstallsSection({ authFetch }: { authFetch: AuthFetch }) {
   const [catalog, setCatalog] = useState<CatalogApp[]>([])
   const [config, setConfig] = useState<InstallsConfig | null>(null)
   const [loadFailed, setLoadFailed] = useState(false)
-  const [startedEmpty, setStartedEmpty] = useState<boolean>()
+  const [more, setMore] = useState(false)
   const [fromCatalog, setFromCatalog] = useState<string>()
   const [selectedAccount, setSelectedAccount] = useState<string>()
   const [orders, setOrders] = useState<InstallOrder[] | null>(null)
@@ -45,8 +38,6 @@ export function InstallsSection({ authFetch }: { authFetch: AuthFetch }) {
       const [list, apps, settings] = await Promise.all([a.json(), c.json(), s.json()])
       setCatalog(withPoolMeta(apps))
       setAccounts(list)
-      // При добавлении первого адреса остаёмся в мастере до явного перехода.
-      setStartedEmpty(previous => previous ?? !apps.some((app: CatalogApp) => hasPurchaseRecord(app)))
       setConfig(settings)
       setLoadFailed(false)
     } catch { setLoadFailed(true) }
@@ -76,16 +67,12 @@ export function InstallsSection({ authFetch }: { authFetch: AuthFetch }) {
     return () => { window.clearTimeout(first); window.clearInterval(id) }
   }, [reload, loadOrders])
 
-  const activeIds = new Set(accounts?.filter(a => a.is_active).map(a => a.id))
-  const count = catalogWinners(catalog, activeIds).length
-  const hasCatalog = catalog.some(a => a.account_id && activeIds.has(a.account_id) && hasPurchaseRecord(a))
   const selected = accounts?.find(a => a.id === selectedAccount)?.id
   const deskAccount = accounts?.find(a => a.is_active && a.id === selected)
     || accounts?.find(a => a.is_active && catalog.some(c => c.account_id === a.id && hasPurchaseRecord(c))) || accounts?.find(a => a.is_active)
   const openOrderId = params.get('order')
   const viewParam = params.get('view') as View | null
-  // Пустой список аккаунтов открывает мастер подключения.
-  const view: View | null = openOrderId ? 'orders' : viewParam && VIEWS.includes(viewParam) ? viewParam : accounts === null ? null : startedEmpty || !accounts.length || !hasCatalog ? 'settings' : 'desk'
+  const view: View = openOrderId ? 'orders' : viewParam && viewParam !== 'catalog' && VIEWS.includes(viewParam) ? viewParam : 'desk'
   const patchParams = useCallback((patch: Record<string, string | null>) => {
     setParams(prev => {
       const next = new URLSearchParams(prev)
@@ -95,7 +82,8 @@ export function InstallsSection({ authFetch }: { authFetch: AuthFetch }) {
   }, [setParams])
   const go = useCallback((v: View) => {
     setFromCatalog(undefined)
-    patchParams({ view: v, order: null })
+    setMore(false)
+    patchParams({ view: v === 'catalog' ? 'manage' : v, order: null })
   }, [patchParams])
   const openOrder = useCallback((id: string | null) => patchParams({ view: 'orders', order: id }), [patchParams])
 
@@ -104,43 +92,36 @@ export function InstallsSection({ authFetch }: { authFetch: AuthFetch }) {
   const needAttention = (orders || []).some(o => o.code_waiting || o.status === 'new')
 
   return (
-    <div data-installs-root data-view={view || 'loading'}>
+    <div data-installs-root data-view={view}>
       {loadFailed ? (
         <div role="alert" className={CARD}>
           Не удалось загрузить аккаунты, каталог и настройки.
           <button type="button" className="ml-3 text-yellow-300" onClick={reload}>Повторить</button>
         </div>
-      ) : view === null ? (
-        <div className={`${CARD} flex items-center gap-3 text-slate-300`}><span className="h-2.5 w-2.5 animate-pulse rounded-full bg-yellow-400" />Загружаем раздел…</div>
       ) : (
       <>
       <div className="ts-install-head">
-        <h1>Приложения <span>на iPhone</span></h1>
-        <SegmentedTabs<View>
-          items={[
-            { id: 'desk', label: 'Мои приложения' },
-            { id: 'new', label: 'Новый заказ' },
-            { id: 'orders', label: needAttention ? 'Заказы •' : 'Заказы', count: openCount || undefined },
-            { id: 'catalog', label: 'Каталог', count: count || undefined },
-            { id: 'settings', label: 'Настройки' },
-          ]}
-          value={view}
-          onChange={go}
-        />
+        <h1>{view==='desk' ? 'Приложения' : view==='new' ? 'Новый заказ' : view==='orders' ? 'Заказы' : view==='manage' ? 'Редактор каталога' : 'Настройки приложений'}</h1>
+        <div className="ss-nav" onBlur={e=>{if (!e.currentTarget.contains(e.relatedTarget)) setMore(false)}} onKeyDown={e=>{if(e.key==='Escape')setMore(false)}}>
+          {view!=='desk' && <button className="ts-main" onClick={()=>go('desk')}>К приложениям</button>}
+          <button className="ts-alt" aria-expanded={more} onClick={()=>setMore(!more)}><AdminIcon name="menu"/>Ещё{needAttention ? ' •' : ''}</button>
+          {more && <div className="ss-nav-list">
+            <button onClick={()=>go('new')}>Новый заказ</button>
+            <button onClick={()=>go('orders')}>Заказы{openCount ? ' · '+openCount : ''}</button>
+            <button onClick={()=>go('manage')}>Редактор каталога</button>
+            <button onClick={()=>go('settings')}>Настройки</button>
+          </div>}
+        </div>
       </div>
 
       {accounts === null || config === null ? (
         <div className={`${CARD} flex items-center gap-3 text-slate-300`}><span className="h-2.5 w-2.5 animate-pulse rounded-full bg-yellow-400" />Загружаем раздел…</div>
       ) : view === 'desk' ? (
-        deskAccount ? <>
-          {activeIds.size > 1 && <select aria-label="Аккаунт истории" className="ts-alt" value={deskAccount.id} onChange={e=>setSelectedAccount(e.target.value)}>
-            {accounts.filter(a=>a.is_active).map(a=><option key={a.id} value={a.id}>{a.label}</option>)}
-          </select>}
-          <PurchaseDesk key={deskAccount.id} account={deskAccount.label}
-            rows={catalog.filter(a => a.account_id === deskAccount.id && (hasPurchaseRecord(a) || a.in_history === false))}
-            setup={()=>{ setSelectedAccount(deskAccount.id); go('settings') }}
-            choose={a=>{ setSelectedAccount(deskAccount.id); go('new'); setFromCatalog(a.id) }} />
-        </> : <button className="ts-main" onClick={()=>go('settings')}>Подключить Apple ID</button>
+        <>
+          <AccountsSection key={deskAccount?.id || 'empty'} quick={setSelectedAccount} api={api} accounts={accounts} catalog={catalog} reload={reload}
+            initialAccount={deskAccount?.id} onView={(next,id)=>{setSelectedAccount(id);go(next)}}>{null}</AccountsSection>
+          {deskAccount && <PurchaseDesk key={'list-' + deskAccount.id} owner={deskAccount.id} rows={catalog}/>}
+        </>
       ) : view === 'new' ? (
         <NewOrderTab initialApp={fromCatalog} initialAccount={selected} api={api} reload={reload} accounts={accounts} catalog={catalog} config={config} goCatalog={() => go('catalog')} goSettings={() => go('settings')}
           onCreated={order => { setFromCatalog(undefined); loadOrders(); openOrder(order.id) }} />

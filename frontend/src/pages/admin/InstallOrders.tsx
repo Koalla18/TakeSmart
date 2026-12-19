@@ -545,9 +545,11 @@ function StaffCodeCard({ api, config, onSaved }: { api: Api; config: InstallsCon
 // ── Apple ID салона: с них на самом деле скачиваются приложения ──────────────
 type OpenView = (view: 'new' | 'catalog', accountId?: string) => void
 
-function AccountsSection({ api, accounts, catalog, reload, onView, children, initialAccount }: { onView: OpenView; children: React.ReactNode; initialAccount?: string; api: Api; accounts: InstallAccount[]; catalog: CatalogApp[]; reload: () => Promise<void> }) {
+export function AccountsSection({ api, accounts, catalog, reload, onView, children, initialAccount, quick }: { quick?: (id:string)=>void; onView: OpenView; children: React.ReactNode; initialAccount?: string; api: Api; accounts: InstallAccount[]; catalog: CatalogApp[]; reload: () => Promise<void> }) {
   const [accountId, setAccountId] = useState<string | null>(initialAccount ?? null)
   const [choosing, setChoosing] = useState(false)
+  const [connect, setConnect] = useState(false)
+  const [fileOpen, setFileOpen] = useState(false)
   const account = accounts.find(a => a.id === accountId) || accounts.find(a => a.is_active) || accounts[0] || null
   const [stations, setStations] = useState<StationLite[]>([])
   const [addOpen, setAddOpen] = useState(false)
@@ -570,9 +572,10 @@ function AccountsSection({ api, accounts, catalog, reload, onView, children, ini
       } catch { if (alive) setConnection('error') }
       if (alive) timer = window.setTimeout(load, 3000)
     }
+    if (quick && !connect && catalog.some(a=>a.account_id === initialAccount && hasPurchaseRecord(a))) return
     void load()
     return () => { alive = false; window.clearTimeout(timer) }
-  }, [api])
+  }, [api, quick, connect, catalog, initialAccount])
 
   const match = (s: StationLite) => account && s.state.apple?.email?.toLowerCase() === maskEmail(account.apple_id).toLowerCase()
   const available = stations.filter(s => s.online && s.is_active)
@@ -624,6 +627,7 @@ function AccountsSection({ api, accounts, catalog, reload, onView, children, ini
         setResult(message + ' ' + detail)
         toast(message + ' ' + detail, !store || store.failed ? 'info' : 'success')
         await reload()
+        if (quick) setConnect(false)
         return
       }
       setResult('Mac не прислал свежий список за 4 минуты. Проверьте вход и повторите сверку.')
@@ -702,12 +706,67 @@ function AccountsSection({ api, accounts, catalog, reload, onView, children, ini
     ['Загрузите покупки', latest ? 'Последняя сверка · ' + timeAgo(latest) : 'Получите список приложений из истории'],
     ['Выберите приложения для заказов', purchases.length ? 'В покупках · ' + purchases.length : 'Отметьте нужные в каталоге'],
   ]
+  if (quick) {
+    const active = accounts.filter(a=>a.is_active)
+    const first = !purchases.length
+    const checkStore = async () => {
+      if (busy || !account?.is_active) return
+      setBusy(true)
+      setResult('Проверяем ссылки App Store…')
+      try {
+        const response = await call<{failed:number}>(api, '/catalog/check-store', {
+          method: 'POST', body: { account_id: account.id },
+        })
+        if (!response) { setResult('Не удалось проверить ссылки. Попробуй ещё раз.'); return }
+        await reload()
+        setResult(response.failed ? 'Часть ссылок не удалось проверить.' : 'Ссылки на приложения обновлены.')
+        setConnect(false)
+      } finally { setBusy(false) }
+    }
+    const importPanel = <div className="ss-connect">
+      <strong>{busy ? 'Обновляем каталог…' : canRead && !ambiguous ? 'Аккаунт подключён' : 'Подключи покупки на Mac'}</strong>
+      <p>{busy ? 'Оставь страницу открытой до конца проверки.' : canRead && !ambiguous ? 'Нажми «Обновить покупки». Приложения появятся в каталоге автоматически.' : stationHint}</p>
+      {available.length>1 && <select className="ts-alt" disabled={busy} value={station?.id || ''} aria-label="Рабочий Mac" onChange={e=>setStationId(e.target.value)}>
+        {available.map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</select>}
+      {!busy && <div className="ss-buttons">
+        {canRead && !ambiguous ? sync : helper}
+        {!first && <button className="ts-alt" onClick={checkStore}>Проверить ссылки без Mac</button>}
+        <button className="ts-alt" onClick={()=>{setConnect(false);setFileOpen(true)}}>Из IPA Downloader</button>
+      </div>}
+      {result && <p role="status">{result}</p>}
+    </div>
+    return <div className="ss-accounts">
+      {account?.is_active ? <>
+        <div className="ss-owner">
+          <span className="ss-user"><AdminIcon name="users"/></span>
+          <div className="ss-id">
+            {active.length > 1 ? <select disabled={busy} aria-label="Аккаунт истории" value={account.id} onChange={e=>quick(e.target.value)}>
+              {active.map(a=><option key={a.id} value={a.id}>{a.label} · {maskEmail(a.apple_id)}</option>)}</select> : <strong>{account.label}</strong>}
+            <small>{active.length === 1 && maskEmail(account.apple_id)+' · '}{first ? 'Нет покупок' : 'В каталоге · '+purchases.length}{latest && ' · '+timeAgo(latest)}</small>
+          </div>
+          <div className="ss-buttons">
+            {!first && <button className="ts-alt" disabled={busy} onClick={()=>{setResult('');setConnection('checking');setConnect(true)}}><AdminIcon name="refresh"/>Обновить</button>}
+            <button className="ts-alt" disabled={busy} onClick={()=>setAddOpen(true)}><AdminIcon name="plus"/>Apple ID</button>
+          </div>
+        </div>
+        {first ? importPanel : connect && <Modal title="Обновить каталог" onClose={()=>{if(!busy)setConnect(false)}}>{importPanel}</Modal>}
+        {!connect && !first && result && <p role="status" className="ss-note">{result}</p>}
+        {fileOpen && <PurchaseArchiveDialog accounts={[account]} catalog={catalog} api={api} close={()=>setFileOpen(false)}
+          saved={async()=>{setFileOpen(false);await reload()}}/>}
+      </> : <div className="ss-empty"><strong>Подключи аккаунт с покупками</strong>
+        <p>Добавь почту Apple ID. После входа на Mac здесь появится список приложений.</p>
+        {add}
+        {accounts.length>0 && <p>Чтобы включить сохранённый аккаунт, открой «Ещё» → «Настройки».</p>}
+      </div>}
+      {addOpen && <AddAccountModal api={api} onClose={()=>setAddOpen(false)} onAdded={async a=>{setAddOpen(false);quick(a.id);await reload()}}/>}
+    </div>
+  }
   return (
     <div className="ts-onboard" data-accounts data-setup-guide>
       <div className="ts-guide-panel" data-no-accounts={!account || undefined}>
         <header>
           <div><h2>{ready ? 'Можно оформить заказ' : 'Настройка приложений'}</h2>
-            <p>{ready ? 'Откройте «Мои приложения». Выберите карточку и посмотрите, доступна ли прямая ссылка.' : 'Помощник на Mac читает покупки. Загрузку подтверждает владелец iPhone в App Store.'}</p>
+            <p>{ready ? 'Нажми «К приложениям» и выбери «Скачать».' : 'Помощник на Mac читает покупки. Загрузку подтверждает владелец iPhone в App Store.'}</p>
           </div>
           <div className="ts-meter" aria-label={'Выполнено шагов ' + current + ' из 4'}>
             <b>{current} из 4</b><span>{steps.map(([name], i) => <i key={name} data-done={i < current} />)}</span>
@@ -830,7 +889,7 @@ function AddAccountModal({ api, onClose, onAdded }: { api: Api; onClose: () => v
   return (
     <Modal title="Добавить Apple ID в TakeSmart" onClose={onClose}>
       <form onSubmit={submit} className="space-y-3" data-account-form>
-        <p className="text-sm text-slate-400">Укажите существующий аккаунт с покупками. Клиент увидит его почту во время установки. Пароль и коды здесь не нужны.</p>
+        <p className="text-sm text-slate-400">Добавь почту, затем войди на рабочем Mac. Список покупок увидят сотрудники. При оформлении заказа клиент может увидеть адрес. Пароль и коды здесь не нужны.</p>
         <label className="block text-sm text-slate-300">Почта Apple ID
           <input value={appleId} onChange={e => setAppleId(e.target.value)} type="email" required maxLength={160} autoFocus autoComplete="off" placeholder="name@example.com" className={INPUT + ' mt-1'} data-account-email />
         </label>

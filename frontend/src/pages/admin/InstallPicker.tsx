@@ -6,7 +6,7 @@ import { toast } from '../../lib/toast'
 import { AdminIcon } from './AdminIcons'
 import { AppIcon, Modal, PhoneGlyph, QrCode, Toggle } from './installsUi'
 import { call, copyText, type Api } from './installsApi'
-import { hasPurchaseRecord, historicalLead, matchesApp, normalizeAppQuery, renamed, staffName } from './installSearch'
+import { storeLink, hasPurchaseRecord, historicalLead, matchesApp, normalizeAppQuery, renamed, staffName } from './installSearch'
 import { pluralRu } from './format'
 
 const limit = 30
@@ -18,8 +18,7 @@ const modes: Record<OrderMode, string> = { staff: 'В салоне', self: 'Уд
 function present(app: CatalogApp) {
   const view = resolveApp({ name: staffName(app), bundle_id: app.bundle_id, icon: app.icon_url, genre: app.genre })
   const pendingReview = releaseFor(app.store_id)?.check || app.staff_label?.includes('· проверить')
-  const link = !pendingReview && app.source !== 'archive' && app.in_store === true && app.store_id && Number.isSafeInteger(app.store_id) && app.store_id > 0
-    ? 'https://apps.apple.com/ru/app/id' + app.store_id : null
+  const link = storeLink(app)
   return { ...app, view, link, pendingReview, service: normalizeAppQuery(view.name) || app.id, owned: hasPurchaseRecord(app), lead: app.staff_label ? undefined : historicalLead(app.name) }
 }
 type Item = ReturnType<typeof present>

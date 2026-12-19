@@ -1,4 +1,4 @@
-import { releaseSearch } from './releaseGuide'
+import { releaseFor, releaseSearch } from './releaseGuide'
 import { findCatalogEntry } from '../../lib/appCatalog'
 import type { CatalogApp } from '../../lib/installs'
 
@@ -40,3 +40,10 @@ export const needsReview = (a: CatalogApp) => !a.staff_label && (Boolean(histori
 // Imported rows can be used for a single admin order independently of storefront visibility.
 export const hasPurchaseRecord = (a: CatalogApp) =>
   a.account_id !== null && ((a.source === 'import' && a.in_history === true) || (a.source === 'archive' && a.in_history !== false))
+
+export function storeLink(app: CatalogApp) {
+  const release = releaseFor(app.store_id)
+  if (release?.check || app.staff_label?.includes('· проверить') || (!release && !app.staff_label && historicalLead(app.name))) return null
+  if (app.in_history === false || app.source === 'archive' || app.in_store !== true || !app.store_id || !Number.isSafeInteger(app.store_id) || app.store_id <= 0) return null
+  return 'https://apps.apple.com/ru/app/id' + app.store_id
+}

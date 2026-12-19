@@ -1,112 +1,104 @@
-import { useState, useRef } from 'react'
-import { QrCode } from './installsUi'
-import { releaseFor, releaseSearch } from './releaseGuide'
-import { normalizeAppQuery } from './installSearch'
+import { useMemo, useState } from 'react'
+import { findCatalogEntry, resolveApp } from '../../lib/appCatalog'
+import type { CatalogApp } from '../../lib/installs'
+import { AdminIcon } from './AdminIcons'
+import { AppIcon, Modal, QrCode } from './installsUi'
+import { copyText } from './installsApi'
+import { hasPurchaseRecord, historicalLead, matchesApp, normalizeAppQuery, storeLink } from './installSearch'
+import { releaseFor } from './releaseGuide'
 import './PurchaseDesk.css'
 
-export type DeskRow = { id: string; store_id: number | null; source: string; name: string; date?: string; in_store: boolean | null; in_history?: boolean | null; staff_label?: string | null; search_aliases?: string | null; bundle_id?: string }
-const current = (a: DeskRow) => a.source !== 'macOS' && a.in_history !== false
-function status(a: DeskRow) {
-  if (a.source === 'macOS') return 'Только Mac'
-  if (!current(a)) return 'Нет в свежей сверке'
-  if (a.in_store === false) return 'Вне App Store РФ'
-  if (a.source === 'archive' || !a.store_id || a.in_store !== true) return 'Проверить на iPhone'
-  return 'App Store РФ'
+const filters = ['Можно скачать', 'Российские', 'Банки', 'Все', 'Без ссылки'] as const
+type Filter = typeof filters[number]
+const foreign = new Set(['whatsapp', 'telegram', 'viber'])
+const pageSize = 48
+const onIPhone = typeof navigator !== 'undefined' && /iPhone|iPod/.test(navigator.userAgent)
+
+function prepare(app: CatalogApp) {
+  const info = releaseFor(app.store_id)
+  const hint = historicalLead(app.name)
+  const review = !!(info?.check || app.staff_label?.includes('· проверить') || (!info && hint && !app.staff_label))
+  const name = app.staff_label || info?.service || app.title || app.name
+  const input = { name, bundle_id: app.bundle_id, icon: app.icon_url, genre: app.genre }
+  const entry = findCatalogEntry(input)
+  const russian = Boolean((info && info.icon !== 'telegram') || (entry && !foreign.has(entry.key)) || /^ru\./i.test(app.bundle_id))
+  const bank = Boolean(app.is_bank || entry?.bank || entry?.group === 'bank' || info?.group === 'Банк')
+  const link = storeLink(app)
+  const view = resolveApp(input)
+  if (review) view.icon = null
+  const rank = (link ? 0 : 10) + (info && russian ? 0 : russian ? 1 : 2)
+  return { app, info, review, name, link, view, russian, bank, rank }
 }
-function DisplayIcon({ a, icons }: { a: DeskRow; icons?: Record<string, string> }) {
-  const key = releaseFor(a.store_id)?.icon
-  const src = key && (icons ? icons[key] : '/app-icons/' + key + '.png')
-  return src ? <img src={src} alt="" /> : <i>{a.name[0]}</i>
-}
-const filters = ['Все', 'Другие названия', 'Финансы', 'App Store РФ', 'Вне App Store РФ', 'Только Mac', 'Без подтверждения']
-function matches(a: DeskRow, key: string) {
-  const info = releaseFor(a.store_id)
-  if (key === 'Только Mac') return a.source === 'macOS'
-  if (key === 'Без подтверждения') return a.source !== 'macOS' && !current(a)
-  if (!current(a)) return false
-  if (key === 'Другие названия') return !!info?.alias || !!(a.staff_label && a.staff_label !== a.name)
-  if (key === 'Финансы') return ['Банк','Инвестиции','Бизнес','Детям'].includes(info?.group || '') || /банк|bank|инвестиц|кошелёк|wallet|кредит/i.test(a.name)
-  return key === 'Все' || status(a) === key
+type Item = ReturnType<typeof prepare>
+function accepts(x: Item, filter: Filter) {
+  switch (filter) {
+    case 'Можно скачать': return !!x.link
+    case 'Российские': return x.russian
+    case 'Банки': return x.bank
+    case 'Без ссылки': return !x.link
+    default: return true
+  }
 }
 
-export function PurchaseDesk({ rows, account, icons, choose, setup }: {
-  rows: DeskRow[]; account: string; icons?: Record<string, string>
-  choose?: (a: DeskRow) => void; setup?: () => void
-}) {
-  const [mode, setMode] = useState('Все')
-  const [q, setQ] = useState('')
+function Download({ item, close }: { item: Item; close: () => void }) {
+  const { app, info, link, review, view, name } = item
+  return <Modal title={link ? 'Скачать на iPhone' : review ? 'Проверьте приложение' : 'Повторная загрузка'} onClose={close}>
+    <div className="ts-codes">
+      <div className="flex items-center gap-3"><AppIcon app={view} size={52}/><div><b>{name}</b>
+        {name !== app.name && <small>{app.name}</small>}
+        {app.store_id && <small>App Store ID {app.store_id}</small>}</div></div>
+      {link ? <>
+        <QrCode value={link} size={218}/>
+        <p>Наведи камеру iPhone на QR, сверь разработчика и нажми «Загрузить» в App Store.</p>
+        <a className="ts-main" href={link} target="_blank" rel="noreferrer">Открыть App Store <AdminIcon name="external"/></a>
+        <button className="ts-link" onClick={()=>copyText(link, 'Ссылка скопирована')}>Скопировать ссылку</button>
+      </> : <>
+        {review ? <p>Название могло измениться. Уточни ID и разработчика у издателя. До проверки не устанавливай приложение и не вводи данные.</p> : <>
+          <p>Прямой ссылки нет. На iPhone владельца покупки открой App Store → профиль → «Приложения и история покупок» → «Мои приложения».</p>
+          <p>В разделе «Не на этом iPhone» найди <b>{app.name}</b>. Если издатель подтвердил версию и рядом есть облако, нажми его.</p>
+          <button className="ts-alt" onClick={()=>copyText(app.name, 'Название скопировано')}>Скопировать название</button>
+          <small>Если облака нет, загрузка может быть недоступна. Не меняй аккаунт клиента.</small>
+        </>}
+        {info?.official && <a href={info.official} className="ts-main" target="_blank" rel="noreferrer">Сайт издателя <AdminIcon name="external"/></a>}
+        {info?.evidence && <a href={info.evidence} className="ts-link" target="_blank" rel="noreferrer">Об истории названия</a>}
+      </>}
+    </div>
+  </Modal>
+}
+
+export function PurchaseDesk({ rows, owner }: { rows: CatalogApp[]; owner: string }) {
+  const [query, setQuery] = useState('')
+  const [filter, setFilter] = useState<Filter>('Можно скачать')
   const [selected, setSelected] = useState('')
-  const [client, setClient] = useState(false)
-  const [problem, setProblem] = useState('')
-  const [limit, setLimit] = useState(50)
-  const list = useRef<HTMLDivElement>(null)
-  const panel = useRef<HTMLElement>(null)
-  const normalized = normalizeAppQuery(q)
-  const active = rows.filter(current)
-  const filtered = rows.filter(a => matches(a,mode) && (!normalized || [a.name, a.staff_label, a.search_aliases, a.bundle_id, a.store_id, releaseSearch(a.store_id)]
-    .some(s => s && normalizeAppQuery(String(s)).includes(normalized))))
-  const rank = (a: DeskRow) => a.store_id === 407804998 && status(a) === 'App Store РФ' ? 0 : releaseFor(a.store_id)?.alias ? 1 : releaseFor(a.store_id) ? 2 : 3
-  filtered.sort((a,b) => rank(a)-rank(b) || a.name.localeCompare(b.name,'ru'))
-  const a = filtered.find(row => row.id === selected) || filtered[0]
-  const info = releaseFor(a?.store_id)
-  const uncertain = info?.check || a?.staff_label?.includes('· проверить')
-  const link = a && status(a) === 'App Store РФ' && !uncertain ? 'https://apps.apple.com/ru/app/id' + a.store_id : ''
-  const reset = (name: string, value = '') => { setQ(value); setMode(name); setSelected(''); setProblem(''); setLimit(50) }
-  const source = (item: DeskRow) => item.source === 'macOS' ? 'macOS' : item.source === 'archive' ? 'Из файла' : item.in_history === false ? 'Прошлая сверка' : 'Станция'
-  const help: Record<string, string> = {
-    'Вижу «Открыть»': 'Приложение уже стоит. Откройте его. Не удаляйте работающую версию для проверки.',
-    'Нет облака или приложения': 'В профиле App Store сверьте адрес владельца покупки. Посмотрите «Все» и «Скрытые покупки». Если загрузка недоступна, остановитесь и уточните у издателя.',
-    'Другой аккаунт или 90 дней': 'Отмените запрос. Смена привязки для покупок может занять до 90 дней. Не выходите из iCloud и не меняйте аккаунт клиента.',
-    'Apple просит код': 'Проверьте, что вход начали вы. Владелец вводит код только в системном окне Apple на своём устройстве. В админке вводить его не нужно.',
-    'Приложение выглядит иначе': 'Остановитесь. Не вводите данные. Проверьте у издателя название, разработчика и точный ID. Для банков используйте официальную поддержку.',
-  }
-  return <div className="tsdesk" data-purchase-desk="">
-    <header><div><strong>{account}</strong><p>Для iPhone · {active.length} &nbsp; / &nbsp; Станция · {active.filter(a=>a.source === 'import').length} &nbsp; / &nbsp; Из файла · {active.filter(a=>a.source === 'archive').length}</p></div>
-      <div className="ds-mode">{['Мой iPhone','Клиент'].map((m,i)=><button key={m} aria-pressed={client===!!i} onClick={()=>{setClient(!!i); setProblem('')}}>{m}</button>)}</div>
-    </header>
-    <details className="ds-guide"><summary>Как начать и обновить список</summary>
-      <ol><li>Откройте «Настройки» в разделе приложений. Выберите свой Apple ID и проверьте адрес в помощнике на рабочем Mac. Добавление адреса само по себе не выполняет вход.</li>
-      <li>В разделе «Загрузите покупки» нажмите «Обновить покупки». Если Mac не ответил, проверьте интернет и вход. Не удаляйте старый каталог.</li>
-      <li>Дополните список через «Каталог» → «Из IPA Downloader». В папке Files выберите оригинальный AppsListAccount_…txt, сверьте адрес и отметьте нужные строки. Их увидят сотрудники.</li>
-      <li>Для первого теста найдите Ozon, откройте QR и наведите камеру своего телефона. Для прошлых версий смотрите точное название в карточке. Выбор здесь ничего не устанавливает автоматически.</li></ol>
-      {setup ? <button onClick={setup}>Настройки Apple ID →</button> : <a href="https://takesmart.ru/admin?tab=installs&view=settings" target="_blank" rel="noreferrer">Настройки TakeSmart ↗</a>}
-    </details>
-    <div className="ds-layout"><section>
-      <div className="ds-query" ref={list}><input type="search" placeholder="Сервис, название или ID" aria-label="Найти в истории" value={q} onChange={e=>reset(mode,e.target.value)} />
-      <button onClick={()=>reset('Все')}>Сбросить</button></div>
-      <div className="ds-filter">{filters.map(f=>{const n=rows.filter(row=>matches(row,f)).length;return n || mode===f ? <button key={f} aria-pressed={mode===f} onClick={()=>reset(f,q)}>{f} <small>{n}</small></button> : null})}</div>
-      <div className="ds-meta" aria-live="polite">Найдено · {filtered.length}</div>
-      <div className="ds-list">{filtered.slice(0,limit).map(item=>{
-        const r=releaseFor(item.store_id)
-        const name=item.staff_label || r?.service || item.name
-        return <button key={item.id} aria-pressed={item.id===a?.id} onClick={()=>{setSelected(item.id); setProblem(''); if(window.innerWidth<840)panel.current?.scrollIntoView({block:'start'})}}>
-          <DisplayIcon a={item} icons={icons}/><span><b>{name}</b><small>{item.name!==name ? item.name : 'ID '+ (item.store_id || '—')}</small></span>
-          <em className={status(item)==='App Store РФ' && !r?.check ? 'ok' : ''}>{r?.check ? 'Сверить' : status(item)}</em>
-        </button>
-      })}</div>
-      {filtered.length>limit && <button className="ds-more" onClick={()=>setLimit(limit+80)}>Показать ещё · {filtered.length-limit}</button>}
-      {!a && <div className="ds-empty"><p>В этом фильтре совпадений нет.</p><button onClick={()=>reset('Все',q)}>Искать во всех покупках iPhone</button><button onClick={()=>reset('Все')}>Очистить поиск</button></div>}
-    </section>
-    <aside ref={panel}>{a ? <>
-      <button className="ds-back" onClick={()=>list.current?.scrollIntoView({block:'center'})}>↑ К списку</button>
-      <div className="ds-row"><DisplayIcon a={a} icons={icons}/><div><small>{source(a)}{a.date && ' · '+a.date}</small><h2>{a.staff_label || info?.service || a.name}</h2></div></div>
-      <div className="ds-exact"><small>Точное название в покупках</small><b>{a.name}</b><small>ID {a.store_id || 'не указан'} · {status(a)}</small></div>
-      {info?.alias && <p>{info.check ? 'Возможное совпадение' : 'Историческое название'} · <b>{info.alias}</b> {info.evidence && <a target="_blank" rel="noreferrer" href={info.evidence}>Источник ↗</a>}</p>}
-      {!current(a) ? <p className="ds-warn">{a.source==='macOS' ? 'Это приложение для Mac. Выберите версию iOS в списке «Все».' : 'Есть в старой выгрузке. Новая сверка не подтвердила этот ID. В заказ запись не попадает.'}</p>
-      : uncertain ? <p className="ds-warn">Издатель требует проверки. Сверьте точный ID с официальной поддержкой. До подтверждения не устанавливайте приложение и не вводите данные.</p>
-      : link ? <><div className="ds-qr"><QrCode value={link} size={160}/><div><b>Камера iPhone</b><p>Наведите на QR, проверьте издателя и подтвердите загрузку в App Store.</p><a href={link} target="_blank" rel="noreferrer">Открыть App Store ↗</a></div></div>
-        <p>{client ? 'Клиент подтверждает загрузку в своём аккаунте.' : 'Для прямой ссылки менять аккаунт не нужно.'}</p></>
-      : <><h3>{client ? 'Проверьте покупки клиента' : 'Проверьте историю на своём iPhone'}</h3>
-        <ol><li>App Store → профиль → «Приложения и история покупок» → «Мои приложения».</li>
-        <li>В разделе «Не на этом iPhone» найдите <b>{a.name}</b>. {info?.alias && 'Попробуйте также «'+info.alias+'».'}</li>
-        <li>Сверьте разработчика. Если есть облако со стрелкой и версия подтверждена издателем, нажмите на облако. Дождитесь «Открыть».</li></ol>
-        <p className="ds-warn">{client ? 'Используйте аккаунт клиента. Если покупки нет, обратитесь к издателю. Не привязывайте телефон к аккаунту салона.' : 'Запись в истории не гарантирует загрузку. Не удаляйте уже установленную версию.'}</p></>}
-      {info?.official && <a href={info.official} target="_blank" rel="noreferrer">Официальная страница сервиса ↗</a>}
-      {choose && current(a) && !uncertain && <button className="ds-main" onClick={()=>choose(a)}>Выбрать в новом заказе →</button>}
-      <h3>Что видно на телефоне?</h3><div className="ds-help">{Object.keys(help).map(k=><button key={k} aria-pressed={problem===k} onClick={()=>setProblem(problem===k?'':k)}>{k}</button>)}</div>
-      {problem && <p role="status" className="ds-warn">{help[problem]}</p>}
-      <small>Подсказки зависят от вашего выбора. Сайт не видит экран iPhone.</small>
-    </> : <p>Выберите приложение слева. Для проверки доступных версий откройте «App Store РФ».</p>}</aside></div>
-    <footer>Справка Apple · <a href="https://support.apple.com/ru-ru/102417" target="_blank" rel="noreferrer">Повторная загрузка</a> · <a href="https://support.apple.com/ru-ru/108091" target="_blank" rel="noreferrer">Скрытые покупки</a> · <a href="https://support.apple.com/ru-ru/118412" target="_blank" rel="noreferrer">Привязка устройств</a></footer>
-  </div>
+  const [limit, setLimit] = useState(pageSize)
+  const all = useMemo(() => rows.filter(a=>a.account_id === owner && hasPurchaseRecord(a)).map(prepare)
+    .sort((a,b)=>a.rank-b.rank || a.name.localeCompare(b.name,'ru')), [rows,owner])
+  const needle = normalizeAppQuery(query)
+  const hits = needle ? all.filter(x=>matchesApp(x.app,x.name,needle)) : all
+  const active = hits.some(x=>accepts(x,filter)) ? filter : 'Все'
+  const visible = hits.filter(x=>accepts(x,active))
+  const item = all.find(x=>x.app.id === selected)
+  const change = (s:string) => { setQuery(s); setFilter(normalizeAppQuery(s) ? 'Все' : 'Можно скачать'); setLimit(pageSize) }
+  if (!all.length) return null
+  return <section className="simplestore" data-purchase-desk="">
+    <div className="ss-tools">
+      <label className="ss-search"><AdminIcon name="search"/><input aria-label="Найти в истории" placeholder="Найти приложение, банк или ID" value={query} onChange={e=>change(e.target.value)}/>
+      {query && <button aria-label="Очистить поиск" onClick={()=>change('')}><AdminIcon name="x"/></button>}</label>
+      <div className="ss-filters">{filters.map(f=><button key={f} aria-pressed={active===f} disabled={!hits.some(x=>accepts(x,f))} onClick={()=>{setFilter(f);setLimit(pageSize)}}>{f} <span>{hits.filter(x=>accepts(x,f)).length}</span></button>)}</div>
+    </div>
+    {active==='Российские' && <p className="ss-note">Подборка по названию и идентификатору приложения. Остальные ищи во вкладке «Все».</p>}
+    {!visible.length && <div className="ss-empty"><b>Совпадений нет</b><button className="ts-alt" onClick={()=>change('')}>Сбросить поиск</button></div>}
+    <div className="ss-grid">{visible.slice(0,limit).map(({app,link,review,name,view,bank})=>
+      <button key={app.id} className="ss-card" data-ready={!!link} onClick={()=>{
+        if (link && onIPhone) window.location.assign(link)
+        else setSelected(app.id)
+      }}>
+        <AppIcon app={view} size={54}/>
+        <span className="ss-desc"><b title={name}>{name}</b>
+          <small title={app.name}>{name!==app.name ? app.name : bank ? 'Банк' : app.category || app.genre || (link ? 'App Store' : 'В истории')}</small></span>
+        <span className="ss-action">{link ? 'Скачать' : review ? 'Сверить' : 'Как вернуть'}</span>
+      </button>)}</div>
+    {limit<visible.length && <button className="ts-alt ss-more" onClick={()=>setLimit(limit+pageSize)}>Показать ещё · {visible.length-limit}</button>}
+    {item && <Download item={item} close={()=>setSelected('')}/>}
+  </section>
 }
