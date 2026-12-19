@@ -38,7 +38,7 @@ from src.app.schemas.install_order import (
     InstallsConfig, OrderActionIn, OrderAppPatch, OrderCreateIn, OrderOut, OrderStatsOut,
     PublicAppDoneIn, PublicCatalogApp, PublicCatalogOut, PublicCodeState, PublicFinishIn,
     PublicOrderCreatedOut, PublicOrderCreateIn, PublicOrderOut, PublicStaffCheckIn, PublicStaffOrderIn, StaffCodeIn,
-    StoreAddIn, StoreCheckIn, StoreCheckOut,
+    PublisherReviewIn, StoreAddIn, StoreCheckIn, StoreCheckOut,
 )
 
 logger = get_logger(__name__)
@@ -425,6 +425,7 @@ async def import_catalog(account_id: UUID, body: ImportIn) -> ImportOut:
                 if row is None:
                     # Настоящий bundle появился на Mac. Сохраняем UUID, подписи и приватность.
                     del known[archived.bundle_id]
+                    archived.review_record = None
                     archived.bundle_id = bundle
                     known[bundle] = row = archived
                 else:
@@ -453,6 +454,8 @@ async def import_catalog(account_id: UUID, body: ImportIn) -> ImportOut:
                 continue
             changed = row.in_history is not True
             row.in_history, row.history_checked_at = True, checked_at
+            if row.name != name or (store_id and row.store_id != store_id):
+                row.review_record = None
             if row.name != name:
                 row.search_aliases = _previous_names(row.search_aliases, row.name, name)
             if store_id and row.store_id != store_id:
@@ -652,10 +655,34 @@ async def patch_app(app_id: UUID, body: AppPatch) -> AppOut:
             else:
                 data["bundle_id"] = new_bundle
                 data["in_store"] = None
+        if any(k in data and data[k] != v for k, v in app.review_scope().items()):
+            data["review_record"] = None
         if data:
             app = await uow.install_apps.update(app_id, **data)
             await uow.commit()
         return AppOut.model_validate(app)
+
+
+@router.post("/catalog/{app_id}/review", response_model=AppOut)
+async def review_app(app_id: UUID, body: PublisherReviewIn, admin: Admin = Depends(get_current_admin)) -> AppOut:
+    """Private desk decision only. Does not change store availability or publication."""
+    async with UnitOfWork() as uow:
+        app = await uow.install_apps.session.scalar(select(InstallApp).where(InstallApp.id == app_id).with_for_update())
+        if app is None:
+            raise HTTPException(404, "Приложение не найдено")
+        scope = app.review_scope()
+        previous = (app.publisher_review or {}).get("at")
+        if body.model_dump(mode="json", include=set(scope)) != scope or body.previous_at != previous:
+            raise HTTPException(409, "Карточка изменилась. Обнови страницу и проверь её ещё раз.")
+        if body.action == "confirmed" and not app.store_id:
+            raise HTTPException(422, "Сначала уточни App Store ID приложения.")
+        app.review_record = None if body.action == "reset" else {
+            "scope": scope,
+            "decision": {"status": body.action, "at": _now().isoformat(), "by": admin.username, "label": body.label},
+        }
+        result = AppOut.model_validate(app)
+        await uow.commit()
+        return result
 
 
 @router.delete("/catalog/{app_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=ADMIN)

@@ -56,6 +56,19 @@ class InstallApp(Base):
     name: Mapped[str] = mapped_column(String(200), nullable=False, comment="Название как в истории покупок")
     title: Mapped[str | None] = mapped_column(String(120), nullable=True, comment="Название для каталога, если нужно своё")
     # Служебные поля не входят в публичный каталог и страницу заказа.
+    review_record: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
+
+    def review_scope(self) -> dict[str, Any]:
+        return {"account_id": str(self.account_id) if self.account_id else None, "store_id": self.store_id,
+                "bundle_id": self.bundle_id, "name": self.name, "staff_label": self.staff_label, "title": self.title}
+
+    @property
+    def publisher_review(self) -> dict[str, Any] | None:
+        # A decision on one alias or release never verifies a different one.
+        if self.review_record and self.review_record["scope"] == self.review_scope():
+            return self.review_record["decision"]
+        return None
+
     staff_label: Mapped[str | None] = mapped_column(String(120), nullable=True)
     search_aliases: Mapped[str | None] = mapped_column(String(500), nullable=True)
     staff_note: Mapped[str | None] = mapped_column(String(800), nullable=True)

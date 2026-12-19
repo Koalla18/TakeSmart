@@ -288,3 +288,45 @@ async def test_lookup_creates_private_listing_without_claiming_purchase(db, app,
         await api.add_from_store(body)
     assert mismatch.value.status_code == 404
     db.install_apps.create.assert_awaited_once()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("action", ["confirmed", "hidden"])
+async def test_private_release_decision_and_undo(db, app, action):
+    db.install_apps.session.scalar = AsyncMock(return_value=app)
+    admin = SimpleNamespace(username="private-manager")
+    body = api.PublisherReviewIn(**app.review_scope(), label=app.staff_label, action=action, previous_at=None)
+    result = await api.review_app(app.id, body, admin)
+    assert result.publisher_review["status"] == action
+    assert result.publisher_review["by"] == admin.username
+    assert (await api.list_catalog())[0].publisher_review == result.publisher_review
+    assert app.in_store and app.is_active and app.staff_label == "Т-Банк"
+    assert "publisher_review" not in api._order_apps([app])[0]
+    assert admin.username not in (await api.public_catalog()).model_dump_json()
+    with pytest.raises(api.HTTPException) as stale:
+        await api.review_app(app.id, body, admin)
+    assert stale.value.status_code == 409
+    body.action = "reset"
+    body.previous_at = result.publisher_review["at"]
+    assert (await api.review_app(app.id, body, admin)).publisher_review is None
+    assert db.commit.await_count == 2
+
+
+@pytest.mark.anyio
+async def test_release_change_requires_review_again(db, app):
+    db.install_apps.session.scalar = AsyncMock(return_value=app)
+    admin = SimpleNamespace(username="private-manager")
+    body = api.PublisherReviewIn(**app.review_scope(), label=app.staff_label, action="confirmed", previous_at=None)
+    app.store_id = 16
+    with pytest.raises(api.HTTPException) as stale:
+        await api.review_app(app.id, body, admin)
+    assert stale.value.status_code == 409
+    db.commit.assert_not_awaited()
+    app.store_id = 15
+    await api.review_app(app.id, body, admin)
+    app.bundle_id = "another.app"
+    assert app.publisher_review is None
+    app.bundle_id = body.bundle_id
+    db.install_apps.update = AsyncMock(return_value=app)
+    await api.patch_app(app.id, api.AppPatch(staff_label="Другое название"))
+    db.install_apps.update.assert_awaited_once_with(app.id, staff_label="Другое название", review_record=None)

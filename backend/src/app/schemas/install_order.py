@@ -79,7 +79,20 @@ class AppLabels(BaseModel):
         return _clean(value)
 
 
+class PublisherReviewIn(BaseModel):
+    action: Literal["confirmed", "hidden", "reset"]
+    previous_at: str | None
+    account_id: UUID | None
+    store_id: int | None
+    bundle_id: str
+    name: str
+    staff_label: str | None
+    title: str | None
+    label: str = Field(min_length=1, max_length=200)
+
+
 class AppOut(AppLabels):
+    publisher_review: dict[str, Any] | None = None
     id: UUID
     account_id: UUID | None
     store_id: int | None
