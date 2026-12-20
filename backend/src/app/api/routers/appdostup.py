@@ -114,9 +114,20 @@ async def apps():
 @router.get("/balance")
 async def balance():
     data = await call("balance")
-    enabled = field(data, "can_issue", "can_create_links", "can_generate", "allowed", "can_order")
-    return {"balance": amount(field(data, "balance", "advance", "amount")),
-            "can_issue": enabled if type(enabled) is bool else None}
+    enabled = field(data, "can_issue", "can_issue_links", "canIssue", "canIssueLinks",
+                    "can_create_links", "can_generate", "allowed", "can_order")
+    value = field(data, "balance_rub", "balanceRub", "advance_rub", "balance", "advance", "amount")
+    if isinstance(value, dict):
+        value = field(value, "rub", "amount_rub", "amount")
+    credit = amount(value)
+    if credit is None or type(enabled) is not bool:
+        # Owner-only diagnostics. Include field names and types, never upstream values.
+        schema = ", ".join(
+            f"{k} ({type(v).__name__})" for k, v in list(data.items())[:20]
+            if re.fullmatch(r"[a-zA-Z_]{1,40}", k)
+        ) if isinstance(data, dict) else type(data).__name__
+        raise HTTPException(502, f"Не удалось проверить баланс и доступность выдачи AppDostup. Поля ответа — {schema}.")
+    return {"balance": credit, "can_issue": enabled}
 
 
 def order_info(data):

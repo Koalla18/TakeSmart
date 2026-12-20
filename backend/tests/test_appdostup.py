@@ -64,6 +64,25 @@ def test_partner_lookup(client, upstream):
         assert c.kwargs["headers"]["Authorization"] == "Bearer dummy"
 
 
+@pytest.mark.parametrize("credit,enabled", [(0, False), ("350.50", True)])
+def test_partner_balance_rub(client, upstream, credit, enabled):
+    upstream.get.return_value = httpx.Response(200, json={
+        "data": {"balance_rub": credit, "can_issue_links": enabled},
+    })
+    assert client.get(BASE + "/balance").json() == {"balance": str(credit), "can_issue": enabled}
+    upstream.post.assert_not_called()
+
+
+def test_unknown_balance_does_not_grant_access_or_echo_values(client, upstream):
+    upstream.get.return_value = httpx.Response(200, json={
+        "balance": 900, "can_issue": "false", "extra": "confidential",
+    })
+    response = client.get(BASE + "/balance")
+    assert response.status_code == 502
+    assert "confidential" not in response.text
+    upstream.post.assert_not_called()
+
+
 def test_idempotency_and_errors(client, upstream):
     body = payload()
     upstream.post.side_effect = [
