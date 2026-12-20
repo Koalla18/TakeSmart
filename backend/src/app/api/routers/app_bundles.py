@@ -1,9 +1,12 @@
 """Каталог приложений и наборы TakeSmart. Никаких обращений к Apple или выдачи доступа."""
 from __future__ import annotations
 
+from os import getenv
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
+
+from src.app.core.config import settings
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
 from sqlalchemy import text
 
@@ -12,7 +15,15 @@ from src.app.core.app_catalog import APPS, UNIT_PRICE
 from src.app.database.unit_of_work import UnitOfWork
 
 router = APIRouter(prefix="/app-bundles", tags=["App bundles"])
-ADMIN = [Depends(get_current_admin)]
+async def owner_only(response: Response, admin=Depends(get_current_admin)):
+    response.headers["Cache-Control"] = "private, no-store"
+    owner = getenv("APPDOSTUP_OWNER", settings.ADMIN_USERNAME).strip()
+    if not owner or admin.username != owner:
+        raise HTTPException(403, "Раздел доступен только владельцу")
+    return admin
+
+
+ADMIN = [Depends(owner_only)]
 KEY = "app_bundles_v1"
 
 
@@ -78,7 +89,7 @@ async def _read(uow: UnitOfWork) -> BundleSettings:
     return BundleSettings(revision=0, bundles=[]) if raw is None else BundleSettings.model_validate(raw)
 
 
-@router.get("", response_model=Catalog)
+@router.get("", response_model=Catalog, dependencies=ADMIN)
 async def public_catalog() -> Catalog:
     async with UnitOfWork() as uow:
         catalog = _catalog(await _read(uow))

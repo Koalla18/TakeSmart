@@ -217,7 +217,7 @@ async def _build(path: str, query: dict[str, str]) -> PageMeta:
         categories = await uow.categories.get_active(limit=100)
         nav = _site_nav_html(categories)
 
-        if path != "/apps" and path.startswith(NOINDEX_PREFIXES):
+        if path.startswith(NOINDEX_PREFIXES):
             title = "Оформление заказа" if path.startswith("/cart") else SITE_NAME
             return PageMeta(title=f"{title} | {SITE_NAME}" if title != SITE_NAME else SITE_NAME,
                             robots="noindex, nofollow", canonical=None, body="")
@@ -413,8 +413,6 @@ async def _build(path: str, query: dict[str, str]) -> PageMeta:
                           "Доставка по Москве за 30 минут, по России — почтой и СДЭК. Самовывоз у м. Багратионовская. Оплата наличными, картой, по QR, рассрочка."),
             "/trade-in": ("Trade-in — сдать старый телефон в зачёт нового", "Trade-in",
                           "Оценим ваш смартфон, планшет или часы и зачтём стоимость в покупку нового устройства. Онлайн-калькулятор и оценка в магазине."),
-            "/apps": ("Скачать приложения на iPhone", "Приложения для iPhone",
-                      "Выберите приложения для iPhone, узнайте стоимость установки и получите инструкцию в TakeSmart."),
             "/offer": ("Публичная оферта", "Публичная оферта", "Условия продажи товаров в интернет-магазине TakeSmart."),
             "/privacy-policy": ("Политика конфиденциальности", "Политика конфиденциальности", "Как TakeSmart обрабатывает персональные данные."),
             "/cookie-policy": ("Политика использования cookie", "Политика cookie", "Какие cookie использует сайт TakeSmart."),

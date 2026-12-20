@@ -1,6 +1,7 @@
 """Catalog and admin contracts with isolated settings, no real orders."""
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -32,15 +33,24 @@ def client(monkeypatch):
     monkeypatch.setattr(api, "UnitOfWork", lambda: uow)
     monkeypatch.setattr(seo, "UnitOfWork", lambda: uow)
     app = create_app()
-    app.dependency_overrides[get_current_admin] = lambda: "test"
+    monkeypatch.setenv("APPDOSTUP_OWNER", "owner")
+    app.dependency_overrides[get_current_admin] = lambda: SimpleNamespace(username="owner")
     yield TestClient(app)
     assert store["installs_config"] == {"menu_link": False, "storefront_enabled": False}
 
 
-def test_read_only_without_auth(client):
+def test_no_access_without_owner(client):
     client.app.dependency_overrides.clear()
     assert client.get(ADMIN).status_code in {401, 403}
     assert client.put(ADMIN, json={"bundles": [], "revision": 0}).status_code in {401, 403}
+    assert client.get(BASE).status_code in {401, 403}
+    client.app.dependency_overrides[get_current_admin] = lambda: SimpleNamespace(username="staff")
+    assert client.get(BASE).status_code == client.get(ADMIN).status_code == 403
+    assert client.put(ADMIN, json={"bundles": [], "revision": 0}).status_code == 403
+
+
+def test_owner_preview(client):
+    assert "no-store" in client.get(BASE).headers["cache-control"]
     result = client.get(BASE).json()
     assert result["bundles"] == [] and result["unit_price"] == 500
     assert "revision" not in result
@@ -82,6 +92,6 @@ def test_no_ambiguous_live_price(client):
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("anyio_backend", ["asyncio"])
-async def test_public_apps_does_not_match_staff_pwa(client, anyio_backend):
-    assert (await seo._build("/apps", {})).title.startswith("Скачать приложения")
+async def test_private_apps_and_staff_pwa(client, anyio_backend):
+    assert "noindex" in (await seo._build("/apps", {})).robots
     assert "noindex" in (await seo._build("/app", {})).robots
