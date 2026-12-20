@@ -144,3 +144,59 @@ def test_fixed_promo_and_disabled_codes(client):
     assert client.put(ADMIN, json={**body, "revision": 2}).status_code == 200
     assert client.post(BASE + "/promo", json=cart).status_code == 400
     assert client.post(BASE + "/promo", json={**cart, "code": "unknown"}).status_code == 400
+
+
+def test_unpaid_draft_owner_verification(client, monkeypatch):
+    pack = sample(published=True)
+    promo = dict(code="Лето10", kind="percent", value=10, enabled=True)
+    update = dict(revision=0, bundles=[pack], promos=[promo])
+    assert client.put(ADMIN, json=update).status_code == 200
+    owner = client.app.dependency_overrides.pop(get_current_admin)
+    body = dict(singles=["vk_ole"], packs=[pack["id"]], promo={"code": "лето10"})
+    for field in ("price", "total", "discount", "paid", "links", "status"):
+        assert client.post(BASE + "/drafts", json={**body, field: 1}).status_code == 422
+    assert client.post(BASE + "/drafts", json={**body, "promo": {"code": "xXx"}}).status_code == 400
+    assert client.post(BASE + "/drafts", json={**body, "singles": ["online"]}).status_code == 409
+    res = client.post(BASE + "/drafts", json=body)
+    assert res.status_code == 200 and "no-store" in res.headers["cache-control"]
+    draft = res.json()
+    assert draft["total"] == 1530 and draft["discount"] == 170 and draft["status"] == "unpaid"
+    assert draft["lines"][0]["name"] == pack["name"] and len(draft["lines"][0]["apps"]) == 3
+    assert draft["lines"][1]["price"] == 500 and "links" not in draft
+    path = BASE + "/drafts/" + draft["number"]
+    assert client.get(path).status_code in {401, 403}
+    client.app.dependency_overrides[get_current_admin] = lambda: SimpleNamespace(username="staff")
+    assert client.get(path).status_code == 403
+    client.app.dependency_overrides[get_current_admin] = owner
+    lookup = client.get(path)
+    assert lookup.json() == {**draft, "current": True}
+    assert "no-store" in lookup.headers["cache-control"]
+    assert client.get(BASE + "/drafts/UNKNOWN").status_code == 404
+    assert client.put(ADMIN, json={**update, "revision": 1, "promos": []}).status_code == 200
+    assert client.get(path).json() == {**draft, "current": False}
+    assert client.post(BASE + "/drafts", json=body).status_code == 400
+    monkeypatch.setattr(api, "time", lambda: draft["created_at"] + 86401)
+    assert client.get(path).status_code == 404
+
+
+def test_standard_draft_and_limits(client, monkeypatch):
+    monkeypatch.setattr(api, "time", lambda: 1000)
+    cart = dict(singles=["online"], packs=[])
+    for _ in range(8):
+        receipt = client.post(BASE + "/drafts", json=cart).json()
+        assert receipt["total"] == 500 and receipt["discount"] == 0
+    assert client.post(BASE + "/drafts", json=cart).status_code == 429
+    monkeypatch.setattr(api, "time", lambda: 1061)
+    assert client.post(BASE + "/drafts", json=cart).status_code == 200
+
+
+def test_promo_limit_shared_with_drafts(client, monkeypatch):
+    monkeypatch.setattr(api, "time", lambda: 1000)
+    cart = dict(singles=["online"], packs=[])
+    for _ in range(12):
+        assert client.post(BASE + "/promo", json={**cart, "code": "EXAMPLE"}).status_code == 400
+    limited = client.post(BASE + "/drafts", json={**cart, "promo": {"code": "EXAMPLE"}})
+    assert limited.status_code == 429 and limited.headers["retry-after"] == "60"
+    assert client.post(BASE + "/drafts", json=cart).status_code == 200
+    monkeypatch.setattr(api, "time", lambda: 1061)
+    assert client.post(BASE + "/promo", json={**cart, "code": "EXAMPLE"}).status_code == 400

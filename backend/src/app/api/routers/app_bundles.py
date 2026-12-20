@@ -1,16 +1,17 @@
 """Витрина по прямой ссылке и закрытые настройки наборов TakeSmart."""
 from __future__ import annotations
 
+import re
 from base64 import b64decode
+from hashlib import sha256
 from io import BytesIO
 from os import getenv
+from time import time
 from typing import Literal
+from uuid import UUID, uuid4
 
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from PIL import Image
-from uuid import UUID
-
-from fastapi import APIRouter, Depends, HTTPException, Response
-
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator, model_validator
 from sqlalchemy import text
 
@@ -88,9 +89,18 @@ class Promotion(PromoCode):
         return self
 
 
-class PromoCart(PromoCode):
+class Basket(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     singles: list[str] = Field(max_length=len(APPS))
     packs: list[UUID] = Field(max_length=len(APPS) // 2)
+
+
+class PromoCart(Basket, PromoCode):
+    pass
+
+
+class DraftCart(Basket):
+    promo: PromoCode | None = None
 
 
 class BundleSettings(BaseModel):
@@ -166,33 +176,110 @@ async def admin_catalog() -> AdminCatalog:
         return _catalog(await _read(uow))
 
 
-@router.post("/promo")
-async def apply_promo(body: PromoCart, response: Response):
-    response.headers["Cache-Control"] = "no-store"
+LIMIT_KEY = "appcart:window"
+DRAFT_PREFIX = "appcart:order:"
+DRAFT_TTL = 24 * 60 * 60
+
+
+async def _limit(request: Request, operation: str):
+    # Share the quota across replicas. Count failed code checks even when pricing rolls back.
+    # Use the ASGI peer, never take an IP from an arbitrary forwarded header.
+    peer = request.client.host if request.client else "unknown"
+    peer = sha256(peer.encode()).hexdigest()[:24]
+    key = LIMIT_KEY + ":" + operation
+    per_peer, overall = (12, 120) if operation == "promo" else (8, 60)
     async with UnitOfWork() as uow:
-        settings = await _read(uow)
-    promo = next((p for p in settings.promos if p.enabled and p.code == body.code), None)
-    if not promo:
-        raise HTTPException(400, "Промокод не найден или отключён")
+        await uow.site_settings.session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": key}
+        )
+        now = int(time())
+        entries = [row for row in (await uow.site_settings.get(key) or []) if row[0] > now - 60]
+        if len(entries) >= overall or sum(row[1] == peer for row in entries) >= per_peer:
+            raise HTTPException(429, "Слишком много попыток. Подождите минуту.",
+                                headers={"Retry-After": "60", "Cache-Control": "no-store"})
+        await uow.site_settings.set(key, entries + [[now, peer]])
+        await uow.commit()
+
+
+def _price(body: Basket, settings: BundleSettings, code: str | None):
     live = {b.id: b for b in settings.bundles if b.published}
     invalid = HTTPException(409, "Состав корзины изменился. Обновите страницу.")
     seen = set(body.singles)
     if len(seen) != len(body.singles) or seen.difference(APPS):
         raise invalid
     subtotal = len(seen) * UNIT_PRICE
+    lines = []
     for pack_id in body.packs:
         pack = live.get(pack_id)
         if not pack or seen.intersection(pack.app_ids):
             raise invalid
         seen.update(pack.app_ids)
         subtotal += pack.price
+        lines.append({"name": pack.name, "price": pack.price, "apps": [APPS[a].name for a in pack.app_ids]})
     if not seen:
         raise invalid
-    # One discount on the current retail total, rounded to the nearest ruble.
-    discount = min(promo.value, subtotal) if promo.kind == "rub" else (subtotal * promo.value + 50) // 100
-    if not discount:
-        raise HTTPException(400, "Скидка меньше рубля. Добавьте приложение.")
-    return {"code": promo.code, "subtotal": subtotal, "discount": discount, "total": subtotal - discount}
+    lines.extend({"name": APPS[a].name, "price": UNIT_PRICE, "apps": []} for a in body.singles)
+    discount = 0
+    if code is not None:
+        promo = next((p for p in settings.promos if p.enabled and p.code == code), None)
+        if not promo:
+            raise HTTPException(400, "Промокод не найден или отключён", headers={"Cache-Control": "no-store"})
+        discount = min(promo.value, subtotal) if promo.kind == "rub" else (subtotal * promo.value + 50) // 100
+        if not discount:
+            raise HTTPException(400, "Скидка меньше рубля. Добавьте приложение.")
+    return {"code": code, "subtotal": subtotal, "discount": discount, "total": subtotal - discount}, lines
+
+
+@router.post("/promo")
+async def apply_promo(body: PromoCart, request: Request, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    await _limit(request, "promo")
+    async with UnitOfWork() as uow:
+        quote, _ = _price(body, await _read(uow), body.code)
+    return quote
+
+
+@router.post("/drafts")
+async def create_draft(body: DraftCart, request: Request, response: Response):
+    """Unpaid inquiry only. Never contact the partner or accept a client-supplied price."""
+    response.headers["Cache-Control"] = "no-store"
+    await _limit(request, "draft")
+    if body.promo:
+        await _limit(request, "promo")
+    async with UnitOfWork() as uow:
+        quote, lines = _price(body, await _read(uow), body.promo.code if body.promo else None)
+        number = uuid4().hex[:16].upper()
+        now = int(time())
+        receipt = {"number": number, "created_at": now, "status": "unpaid", "lines": lines, **quote}
+        # Only short-lived, non-PII drafts use this private namespace. Purge on the next write.
+        await uow.site_settings.session.execute(text(
+            "DELETE FROM site_settings WHERE key LIKE 'appcart:order:%' "
+            "AND updated_at < now() - interval '24 hours'"
+        ))
+        await uow.site_settings.set(DRAFT_PREFIX + number, {"cart": body.model_dump(mode="json"), "receipt": receipt})
+        await uow.commit()
+    return receipt
+
+
+@router.get("/drafts/{number}", dependencies=ADMIN)
+async def check_draft(number: str):
+    number = number.upper()
+    missing = HTTPException(404, "Заказ не найден или прошло больше суток.")
+    if not re.fullmatch(r"[A-F0-9]{16}", number):
+        raise missing
+    async with UnitOfWork() as uow:
+        stored = await uow.site_settings.get(DRAFT_PREFIX + number)
+        if not stored or stored["receipt"]["created_at"] <= time() - DRAFT_TTL:
+            raise missing
+        receipt = stored["receipt"]
+        body = DraftCart.model_validate(stored["cart"])
+        settings = await _read(uow)
+        try:
+            quote, lines = _price(body, settings, body.promo.code if body.promo else None)
+            current = lines == receipt["lines"] and all(receipt[k] == v for k, v in quote.items())
+        except HTTPException:
+            current = False
+    return {**receipt, "current": current}
 
 
 @router.put("/admin", dependencies=ADMIN)

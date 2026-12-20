@@ -16,7 +16,10 @@ class SiteSettingRepository:
 
     async def get_all(self) -> dict[str, Any]:
         result = await self.session.execute(
-            select(SiteSetting).where(SiteSetting.key.notin_(("app_bundles_v1", "appdostup_window")))
+            select(SiteSetting).where(
+                SiteSetting.key.notin_(("app_bundles_v1", "appdostup_window")),
+                ~SiteSetting.key.like("appcart:%"),
+            )
         )
         return {row.key: row.value for row in result.scalars().all()}
 

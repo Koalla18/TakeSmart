@@ -40,6 +40,10 @@ def payload():
 
 
 def test_guard(client, upstream, monkeypatch):
+    owner = client.app.dependency_overrides.pop(get_current_admin)
+    assert client.post(BASE + "/links", json=payload()).status_code in {401, 403}
+    assert client.get(BASE + "/orders/45").status_code in {401, 403}
+    client.app.dependency_overrides[get_current_admin] = owner
     monkeypatch.delenv("APPDOSTUP_API_KEY")
     assert client.get(BASE + "/apps").status_code == 503
     client.app.dependency_overrides[get_current_admin] = lambda: SimpleNamespace(username="staff")
