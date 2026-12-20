@@ -103,3 +103,44 @@ def test_no_ambiguous_live_price(client):
 async def test_noindex_apps_and_staff_pwa(client, anyio_backend):
     assert "noindex" in (await seo._build("/apps", {})).robots
     assert "noindex" in (await seo._build("/app", {})).robots
+
+
+def test_promo_checkout_and_privacy(client):
+    pack = sample(published=True)
+    promo = dict(code="Зима10", value=10, kind="percent", enabled=True)
+    update = {"revision": 0, "bundles": [pack], "promos": [promo]}
+    assert client.put(ADMIN, json=update).json()["promos"][0]["code"] == "ЗИМА10"
+    # An old tab editing bundles must not wipe codes.
+    assert client.put(ADMIN, json={"revision": 1, "bundles": [pack]}).json()["promos"]
+    assert client.put(ADMIN, json=update).status_code == 409
+    client.app.dependency_overrides.clear()
+    assert "promos" not in client.get(BASE).json()
+    assert client.put(ADMIN, json=update).status_code in (401, 403)
+    cart = dict(code=" зима10 ", singles=["vk_ole"], packs=[pack["id"]])
+    reply = client.post(BASE + "/promo", json=cart)
+    assert reply.headers["cache-control"] == "no-store"
+    assert reply.json() == dict(code="ЗИМА10", subtotal=1700, discount=170, total=1530)
+    assert client.post(BASE + "/promo", json={**cart, "discount": 1700}).status_code == 422
+    for items in ({"singles": ["online"]}, {"singles": ["unknown"]}, {"singles": ["vk_ole"] * 2},
+                  {"packs": [pack["id"]] * 2}, {"packs": [str(uuid4())]}, {"packs": [], "singles": []}):
+        assert client.post(BASE + "/promo", json={**cart, **items}).status_code == 409
+
+
+def test_fixed_promo_and_disabled_codes(client):
+    draft = sample()
+    promo = dict(code="Sale", value=150, kind="rub", enabled=True)
+    body = dict(revision=0, bundles=[draft], promos=[promo])
+    for invalid in ([promo, {**promo, "code": " SALE "}], [{**promo, "kind": "percent"}],
+                    [{**promo, "value": 0}], [{**promo, "code": "!"}]):
+        assert client.put(ADMIN, json={**body, "promos": invalid}).status_code == 422
+    assert client.put(ADMIN, json=body).status_code == 200
+    cart = dict(code="sale", singles=["online"], packs=[])
+    assert client.post(BASE + "/promo", json=cart).json()["total"] == 350
+    assert client.post(BASE + "/promo", json={**cart, "singles": [], "packs": [draft["id"]]}).status_code == 409
+    promo["value"] = 700
+    assert client.put(ADMIN, json={**body, "revision": 1}).status_code == 200
+    assert client.post(BASE + "/promo", json=cart).json()["total"] == 0
+    promo["enabled"] = False
+    assert client.put(ADMIN, json={**body, "revision": 2}).status_code == 200
+    assert client.post(BASE + "/promo", json=cart).status_code == 400
+    assert client.post(BASE + "/promo", json={**cart, "code": "unknown"}).status_code == 400

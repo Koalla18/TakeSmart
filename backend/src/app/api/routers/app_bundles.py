@@ -11,7 +11,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator, model_validator
 from sqlalchemy import text
 
 from src.app.api.admin.endpoints import get_current_admin
@@ -66,13 +66,43 @@ class Bundle(BaseModel):
         return self
 
 
+class PromoCode(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    code: str = Field(min_length=3, max_length=32, pattern=r"^[A-Za-zА-Яа-яЁё0-9_-]+$")
+
+    @field_validator("code")
+    @classmethod
+    def normalize(cls, value: str) -> str:
+        return value.upper()
+
+
+class Promotion(PromoCode):
+    kind: Literal["percent", "rub"]
+    value: StrictInt = Field(gt=0, le=UNIT_PRICE * len(APPS))
+    enabled: StrictBool
+
+    @model_validator(mode="after")
+    def percent_limit(self):
+        if self.kind == "percent" and self.value > 100:
+            raise ValueError("Скидка не может превышать 100%")
+        return self
+
+
+class PromoCart(PromoCode):
+    singles: list[str] = Field(max_length=len(APPS))
+    packs: list[UUID] = Field(max_length=len(APPS) // 2)
+
+
 class BundleSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
     revision: StrictInt = Field(ge=0)
     bundles: list[Bundle] = Field(max_length=100)
+    promos: list[Promotion] = Field(default_factory=list, max_length=100)
 
     @model_validator(mode="after")
     def check_unique(self) -> BundleSettings:
+        if len({p.code for p in self.promos}) != len(self.promos):
+            raise ValueError("Промокоды не должны повторяться")
         if len({b.id for b in self.bundles}) != len(self.bundles):
             raise ValueError("Наборы не должны повторяться")
         live = [b for b in self.bundles if b.published]
@@ -97,6 +127,7 @@ class Catalog(BaseModel):
 class AdminCatalog(Catalog):
     revision: int
     partner_configured: bool
+    promos: list[Promotion]
 
 
 def _catalog(settings: BundleSettings) -> AdminCatalog:
@@ -135,6 +166,35 @@ async def admin_catalog() -> AdminCatalog:
         return _catalog(await _read(uow))
 
 
+@router.post("/promo")
+async def apply_promo(body: PromoCart, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    async with UnitOfWork() as uow:
+        settings = await _read(uow)
+    promo = next((p for p in settings.promos if p.enabled and p.code == body.code), None)
+    if not promo:
+        raise HTTPException(400, "Промокод не найден или отключён")
+    live = {b.id: b for b in settings.bundles if b.published}
+    invalid = HTTPException(409, "Состав корзины изменился. Обновите страницу.")
+    seen = set(body.singles)
+    if len(seen) != len(body.singles) or seen.difference(APPS):
+        raise invalid
+    subtotal = len(seen) * UNIT_PRICE
+    for pack_id in body.packs:
+        pack = live.get(pack_id)
+        if not pack or seen.intersection(pack.app_ids):
+            raise invalid
+        seen.update(pack.app_ids)
+        subtotal += pack.price
+    if not seen:
+        raise invalid
+    # One discount on the current retail total, rounded to the nearest ruble.
+    discount = min(promo.value, subtotal) if promo.kind == "rub" else (subtotal * promo.value + 50) // 100
+    if not discount:
+        raise HTTPException(400, "Скидка меньше рубля. Добавьте приложение.")
+    return {"code": promo.code, "subtotal": subtotal, "discount": discount, "total": subtotal - discount}
+
+
 @router.put("/admin", dependencies=ADMIN)
 async def save_bundles(body: BundleSettings) -> AdminCatalog:
     async with UnitOfWork() as uow:
@@ -146,7 +206,8 @@ async def save_bundles(body: BundleSettings) -> AdminCatalog:
         current = await _read(uow)
         if body.revision != current.revision:
             raise HTTPException(409, "Наборы изменились. Обновите список перед сохранением.")
-        saved = BundleSettings(revision=current.revision + 1, bundles=body.bundles)
+        saved = BundleSettings(revision=current.revision + 1, bundles=body.bundles,
+                               promos=body.promos if "promos" in body.model_fields_set else current.promos)
         await uow.site_settings.set(KEY, saved.model_dump(mode="json"))
         await uow.commit()
     return _catalog(saved)
