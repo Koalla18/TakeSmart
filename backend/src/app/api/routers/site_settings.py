@@ -3,6 +3,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from src.app.api.admin.endpoints import get_current_admin
+from src.app.api.routers.app_bundles import router as app_bundles_router
 from src.app.api.routers.gta6 import parse_config as parse_gta6_config
 from src.app.core.logger import get_logger
 from src.app.database.unit_of_work import UnitOfWork
@@ -11,6 +12,7 @@ from src.app.schemas.site_setting import PublicSettingsOut, SettingUpdateIn
 logger = get_logger(__name__)
 
 router = APIRouter(prefix="/settings", tags=["Settings"])
+router.include_router(app_bundles_router)
 
 # Ключ → ожидаемый тип. Всё, чего нет в списке, снаружи не читается и не пишется.
 PUBLIC_KEYS: dict[str, type] = {

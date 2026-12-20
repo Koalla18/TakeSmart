@@ -131,7 +131,7 @@ async def track_visit(
 
     # Служебные разделы не считаем
     lowered = path.lower()
-    if any(lowered.startswith(prefix) for prefix in IGNORED_PATH_PREFIXES):
+    if lowered.rstrip("/") != "/apps" and lowered.startswith(IGNORED_PATH_PREFIXES):
         return None
 
     user_agent = request.headers.get("user-agent", "")
