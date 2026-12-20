@@ -6,7 +6,7 @@ import { PartnerPanel } from '../components/PartnerPanel'
 import { Container } from '../components/ui/Layout'
 import {
   ArrowRightIcon, CheckIcon, ChevronDownIcon, CloseIcon, GridIcon,
-  PlusIcon, SearchIcon, TelegramIcon,
+  PlusIcon, SearchIcon, SparklesIcon, TelegramIcon,
 } from '../components/ui/Icons'
 import {
   catalogUrl, emptyChoice, filterApps, iconUrl, itemsIn, money, prepareInquiry, summarize, toggleBundle, toggleId,
@@ -192,18 +192,34 @@ export function AppsPage() {
               const active = selected.packs.includes(pack.id)
               const conflict = !active && pack.app_ids.some(id => cart.included.has(id))
               const apps = itemsIn(catalog, pack.app_ids)
-              return <article className="downloads-pack" key={pack.id}>
-                <BundleCover pack={pack} />
-                <h3 className="mt-4 break-words text-xl font-bold">{pack.name}</h3>
-                <p className="mb-5 mt-1 text-sm text-gray-300">{apps.map(app => app.name).join(', ')}</p>
-                <div className="mt-auto flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xl font-bold">{money(pack.price)} <s className="ml-1 text-sm font-normal text-gray-400">{money(apps.length * catalog.unit_price)}</s></span>
-                  <button className="downloads-primary" aria-pressed={active} onClick={() => {
-                    if (conflict) setReview(true)
-                    else setSelected(toggleBundle(catalog, selected, pack))
-                  }}>{active ? 'Убрать набор' : conflict ? 'Открыть корзину' : 'В корзину'}</button>
+              const regular = apps.length * catalog.unit_price
+              return <article className="downloads-pack" key={pack.id} data-theme={pack.banner ? 'photo' : pack.theme || 'gold'}>
+                {pack.banner && <img className="pack-light" alt="" src={pack.banner} />}
+                <div className="pack-art"><BundleCover pack={pack} /></div>
+                <div className="pack-details">
+                  {regular > pack.price && <span className="pack-saving">
+                    <SparklesIcon className="h-4 w-4" />Экономия {money(regular - pack.price)}
+                  </span>}
+                  <h3>{pack.name}</h3>
+                  <p>{apps.map(app => app.name).join(' · ')}</p>
+                  <div className="pack-buy">
+                    <div className="pack-price">
+                      <strong>{money(pack.price)}</strong>
+                      {regular > pack.price && <s>{money(regular)}</s>}
+                    </div>
+                    <button className="downloads-primary" aria-pressed={active} onClick={() => {
+                      if (conflict) setReview(true)
+                      else setSelected(toggleBundle(catalog, selected, pack))
+                    }}>
+                      {active ? <CheckIcon /> : conflict ? <ArrowRightIcon /> : <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M5 7.5h14l1.25 11.2A2 2 0 0 1 18.26 21H5.74a2 2 0 0 1-1.99-2.3L5 7.5Z" />
+                        <path d="M8.5 10V6a3.5 3.5 0 0 1 7 0v4" />
+                      </svg>}
+                      {active ? 'Убрать набор' : conflict ? 'Открыть корзину' : 'В корзину'}
+                    </button>
+                  </div>
+                  {conflict && <small className="mt-3">Сначала уберите из корзины набор с теми же приложениями.</small>}
                 </div>
-                {conflict && <small className="mt-3">Сначала уберите из корзины набор с теми же приложениями.</small>}
               </article>
             })}
           </div>

@@ -333,15 +333,107 @@
   .downloads-sheet p { font-size: 13px; margin-bottom: 8px }
 }
 .downloads-pack {
+  --pack-halo: #41649c;
+  --pack-edge: to bottom;
+  position: relative;
+  isolation: isolate;
   display: flex;
   flex-direction: column;
-  border-radius: 24px;
-  padding: 24px;
-  color: white;
-  background: radial-gradient(circle at 90% -60%, #845f12, transparent 65%), #16181e;
+  overflow: hidden;
+  border-radius: 26px;
+  background: radial-gradient(ellipse at top, var(--pack-halo), transparent 88%), #101629;
+  box-shadow: 0 12px 30px -15px #121c3f44;
+  color: #fff;
 }
-.downloads-pack:nth-child(even) { background: radial-gradient(circle at 90% -70%, #6344a0, transparent 65%), #171923 }
-.downloads-pack button[aria-pressed=true] { color: white; background: #ffffff21 }
+.downloads-pack[data-theme=gold] { --pack-halo: #ab641b }
+.downloads-pack[data-theme=lilac] { --pack-halo: #784bb3 }
+.downloads-pack[data-theme=ocean] { --pack-halo: #036599 }
+.pack-light {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  filter: blur(42px) saturate(1.3);
+  z-index: -1;
+  opacity: .24;
+}
+.pack-art {
+  width: 100%;
+  align-self: center;
+  mask-image: linear-gradient(var(--pack-edge), #000 77%, transparent);
+}
+.pack-art > * { border-radius: 0 }
+.pack-details {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  flex: 1;
+  padding: 0 clamp(18px, 2.3vw, 28px) clamp(20px, 2.2vw, 28px);
+  margin-top: -10px;
+}
+.pack-saving {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #ffde62;
+  background: #101627ad;
+  border: 1px solid #ffe29540;
+  padding: 6px 11px;
+  border-radius: 100px;
+  font-weight: 650;
+  line-height: 1.25;
+  font-size: 13px;
+}
+.pack-details h3 { margin: 12px 0 6px; font-size: 30px; line-height: 1.1; font-weight: 760; letter-spacing: -.04em }
+.pack-details p { color: #eef3ff; font-size: 15px; line-height: 1.5; text-wrap: pretty }
+.pack-buy, .pack-price { display: flex; align-items: center; flex-wrap: wrap }
+.pack-buy { width: 100%; gap: 12px; margin-top: auto; padding-top: 24px }
+.pack-price { gap: 4px 10px; line-height: 1.1; font-size: 16px; flex: 1 0 min-content; white-space: nowrap }
+.pack-price strong { font-size: 28px; font-weight: 750; letter-spacing: -.045em }
+.pack-price s { color: #c4cde0 }
+.pack-buy button { gap: 8px; font-weight: 700; box-shadow: 0 5px 16px #0002 }
+.pack-buy button[aria-pressed=true] { color: white; box-shadow: inset 0 0 0 1px #ffffff50; background: #ffffff21 }
+@media (min-width: 900px) {
+  .downloads-pack:only-child {
+    --pack-edge: to left;
+    grid-column: 1 / -1;
+    flex-direction: row-reverse;
+    align-items: center;
+    border-radius: 32px;
+    background: radial-gradient(ellipse at 75% 18%, var(--pack-halo), transparent 80%), #101629;
+  }
+  .downloads-pack:only-child .pack-art { width: 61%; margin-left: -4%; align-self: stretch; display: grid; grid-template-columns: 100%; align-items: center }
+  .downloads-pack:only-child .pack-art > * { height: 100%; max-height: min(32vw, 400px); min-width: 0 }
+  .downloads-pack:only-child .pack-details { margin: 0; padding: 26px 0 26px clamp(28px,4vw,56px); min-width: 0 }
+  .downloads-pack:only-child h3 { font-size: clamp(36px, 3.65vw, 48px); margin-top: 16px }
+  .downloads-pack:only-child p { font-size: clamp(15px, 1.35vw, 17px) }
+  .downloads-pack:only-child .pack-buy { gap: clamp(18px, 2.5vw, 36px); padding-top: clamp(24px, 2.5vw, 36px) }
+  .downloads-pack:only-child .pack-price { flex: 0 1 auto }
+  .downloads-pack:only-child .pack-price strong { font-size: 32px }
+  .downloads-pack:only-child button { margin: 0; font-size: 16px; padding: 16px 24px; border-radius: 16px }
+}
+@media (min-width: 900px) and (max-width: 1060px) {
+  .downloads-pack:only-child .pack-details { padding-block: 20px }
+  .downloads-pack:only-child .pack-buy { padding-top: 18px; gap: 16px }
+  .downloads-pack:only-child .pack-price strong { font-size: 27px }
+  .downloads-pack:only-child button { padding: 14px 16px; font-size: 15px }
+}
+@media (max-width: 899px) {
+  .downloads-pack:only-child { grid-column: 1 / -1 }
+}
+@media (max-width: 480px) {
+  .pack-details h3 { font-size: 26px }
+  .pack-details p { font-size: 14px }
+  .pack-buy { padding-top: 18px }
+  .pack-buy button { padding: 13px 15px; font-size: 14px }
+  .pack-price strong { font-size: 24px }
+  .pack-price s { font-size: 14px }
+}
+@media (max-width: 359px) {
+  .pack-buy button { width: 100% }
+}
 .downloads-sheet li, .downloads-pack { min-width: 0; overflow-wrap: anywhere }
 .downloads-price {
   display: flex;

@@ -1,7 +1,7 @@
 export const designs = {
-  gold: { name: 'Золото', background: 'linear-gradient(130deg,#fff0b2,#ffb703)' },
-  ocean: { name: 'Океан', background: 'linear-gradient(130deg,#99f6e4,#4286ff)' },
-  lilac: { name: 'Сирень', background: 'linear-gradient(130deg,#ffceed,#9164ff)' },
+  gold: { name: 'Золото', background: 'radial-gradient(ellipse at 54% 100%, #fff9b5, transparent 61%), linear-gradient(140deg,#ffe090,#ffad11 58%,#fa7020)' },
+  ocean: { name: 'Океан', background: 'radial-gradient(ellipse at 55% 94%, #81ffee, transparent 57%), linear-gradient(135deg,#87edff,#3b9dff 54%,#4544dd)' },
+  lilac: { name: 'Сирень', background: 'radial-gradient(ellipse at 48% 100%, #ffe0ef, transparent 60%), linear-gradient(125deg,#ffbdee,#aa73ff 54%,#724bf7)' },
 }
 
 // Center-crop in the browser and send only the bounded cover with the bundle.
