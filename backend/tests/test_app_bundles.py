@@ -17,7 +17,7 @@ ADMIN = BASE + "/admin"
 
 def sample(**changes):
     return dict(dict(id=str(uuid4()), app_ids=["online", "strata12", "1advance"],
-                     name="Банки", price=1200, published=False), **changes)
+                     name="Банки", price=1200, published=False, theme="gold", banner=None), **changes)
 
 
 @pytest.fixture
@@ -75,7 +75,8 @@ def test_lifecycle_and_stale_edits(client):
 
 
 @pytest.mark.parametrize("changes", [
-    {"name": " "}, {"price": 0}, {"price": -5}, {"price": 1.5}, {"price": 1500}, {"price": True},
+    {"theme": "unknown"}, {"banner": "data:image/svg+xml;base64,PHN2Zy8+"},
+    {"banner": "data:image/jpeg;base64,dGVzdA=="}, {"name": " "}, {"price": 0}, {"price": -5}, {"price": 1.5}, {"price": 1500}, {"price": True},
     {"app_ids": ["online"]}, {"app_ids": ["online", "online"]},
     {"app_ids": ["online", "private-app"]}, {"published": 1}, {"staff_note": "x"},
 ])

@@ -1,20 +1,28 @@
-"""Каталог приложений и наборы TakeSmart. Никаких обращений к Apple или выдачи доступа."""
+"""Приватная витрина и настройки наборов TakeSmart."""
 from __future__ import annotations
 
+from base64 import b64decode
+from io import BytesIO
 from os import getenv
+from typing import Literal
+
+from PIL import Image
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 
-from src.app.core.config import settings
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
 from sqlalchemy import text
 
 from src.app.api.admin.endpoints import get_current_admin
 from src.app.core.app_catalog import APPS, UNIT_PRICE
+from src.app.core.config import settings
+from src.app.api.routers.appdostup import router as partner_router
 from src.app.database.unit_of_work import UnitOfWork
 
 router = APIRouter(prefix="/app-bundles", tags=["App bundles"])
+
+
 async def owner_only(response: Response, admin=Depends(get_current_admin)):
     response.headers["Cache-Control"] = "private, no-store"
     owner = getenv("APPDOSTUP_OWNER", settings.ADMIN_USERNAME).strip()
@@ -24,6 +32,7 @@ async def owner_only(response: Response, admin=Depends(get_current_admin)):
 
 
 ADMIN = [Depends(owner_only)]
+router.include_router(partner_router, dependencies=ADMIN)
 KEY = "app_bundles_v1"
 
 
@@ -34,6 +43,8 @@ class Bundle(BaseModel):
     app_ids: list[str] = Field(min_length=2, max_length=len(APPS))
     price: StrictInt = Field(gt=0)
     published: StrictBool
+    theme: Literal["gold", "ocean", "lilac"] = "gold"
+    banner: str | None = Field(default=None, max_length=155000)
 
     @model_validator(mode="after")
     def check_contents(self) -> Bundle:
@@ -41,6 +52,17 @@ class Bundle(BaseModel):
             raise ValueError("Нужны разные приложения из каталога")
         if self.price >= UNIT_PRICE * len(self.app_ids):
             raise ValueError("Цена набора должна быть ниже суммы по отдельности")
+        if self.banner is not None:
+            try:
+                prefix, payload = self.banner.split(",", 1)
+                if prefix != "data:image/jpeg;base64":
+                    raise ValueError
+                with Image.open(BytesIO(b64decode(payload, validate=True)), formats=["JPEG"]) as img:
+                    if img.size != (960, 400):
+                        raise ValueError
+                    img.verify()
+            except (ValueError, OSError, Image.DecompressionBombError) as exc:
+                raise ValueError("Неверный формат баннера") from exc
         return self
 
 
@@ -74,11 +96,13 @@ class Catalog(BaseModel):
 
 class AdminCatalog(Catalog):
     revision: int
+    partner_configured: bool
 
 
 def _catalog(settings: BundleSettings) -> AdminCatalog:
     return AdminCatalog(
         unit_price=UNIT_PRICE,
+        partner_configured=bool(getenv("APPDOSTUP_API_KEY", "").strip()),
         apps=[Card(id=key, name=app.name, category=app.category, aliases=app.aliases) for key, app in APPS.items()],
         **settings.model_dump(),
     )

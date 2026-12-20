@@ -15,7 +15,9 @@ class SiteSettingRepository:
         self.session = session
 
     async def get_all(self) -> dict[str, Any]:
-        result = await self.session.execute(select(SiteSetting))
+        result = await self.session.execute(
+            select(SiteSetting).where(SiteSetting.key.notin_(("app_bundles_v1", "appdostup_window")))
+        )
         return {row.key: row.value for row in result.scalars().all()}
 
     async def get(self, key: str) -> Any | None:
