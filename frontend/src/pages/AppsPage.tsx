@@ -7,7 +7,7 @@ import {
 } from '../components/ui/Icons'
 import {
   catalogUrl, emptyChoice, filterApps, iconUrl, itemsIn, money, prepareInquiry, summarize, toggleBundle, toggleId,
-  promoPattern, type Catalog, type Choice, type Summary, type PromoQuote,
+  draftMatches, promoPattern, type AppDraft, type Catalog, type Choice, type Summary, type PromoQuote,
 } from '../lib/appDownloads'
 import './AppsPage.css'
 
@@ -48,7 +48,6 @@ function Selection({ catalog, cart, remove, clear, close, promo, onPromo }: {
   const [code, setCode] = useState('')
   const [busy, setBusy] = useState(false)
   const [issue, setIssue] = useState('')
-  const inquiry = prepareInquiry(catalog, cart, promo)
   function drop(kind: keyof Choice, id: string) {
     setCopied('')
     setIssue('')
@@ -69,6 +68,7 @@ function Selection({ catalog, cart, remove, clear, close, promo, onPromo }: {
         body: JSON.stringify({ code: code.trim(), packs: cart.packs.map(b => b.id), singles: cart.singles.map(a => a.id) }),
       })
       const result = await res.json()
+      if (res.status === 429) return setIssue('Слишком много попыток. Подождите минуту.')
       if (res.status === 400 && typeof result.detail === 'string') return setIssue(result.detail)
       if (res.status === 409 || (res.ok && result.subtotal !== cart.total)) return setIssue('Каталог изменился. Обновите страницу.')
       if (!res.ok || result.code !== code.trim().toUpperCase() || !Number.isSafeInteger(result.discount)
@@ -95,12 +95,50 @@ function Selection({ catalog, cart, remove, clear, close, promo, onPromo }: {
       document.body.style.overflow = overflow
     }
   }, [])
-  async function copy() {
+  async function checkout(action: 'telegram' | 'copy') {
+    if (busy) return
+    if (!promo && code.trim()) return setIssue('Примените промокод или очистите поле.')
+    setBusy(true)
+    setIssue('')
+    const controller = new AbortController()
+    const timeout = window.setTimeout(() => controller.abort(), 12000)
     try {
-      await navigator.clipboard.writeText(inquiry.text)
-      setCopied(inquiry.text)
+      const res = await fetch(catalogUrl + '/drafts', {
+        method: 'POST', credentials: 'omit', cache: 'no-store', signal: controller.signal,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ packs: cart.packs.map(b => b.id), singles: cart.singles.map(a => a.id),
+          promo: promo ? { code: promo.code } : null }),
+      })
+      if (!ref.current?.open) return
+      if (res.status === 429) return setIssue('Слишком много попыток. Подождите минуту.')
+      if (res.status === 409) return setIssue('Набор изменился. Обновите страницу.')
+      if (res.status === 400 && promo) {
+        onPromo(null)
+        setCode(promo.code)
+        return setIssue('Промокод больше не действует. Проверьте сумму заказа.')
+      }
+      if (!res.ok) throw Error()
+      const draft: AppDraft = await res.json()
+      if (!ref.current?.open) return
+      if (!draftMatches(catalog, cart, promo, draft)) {
+        return setIssue('Состав заказа или цена изменились. Обновите страницу и проверьте корзину.')
+      }
+      const inquiry = prepareInquiry(draft)
+      if (action === 'telegram') {
+        window.location.assign(inquiry.href)
+      } else {
+        try {
+          await navigator.clipboard.writeText(inquiry.text)
+          setCopied('done')
+        } catch {
+          setCopied(inquiry.text)
+        }
+      }
     } catch {
-      setCopied('manual')
+      setIssue('Не удалось подтвердить заказ. Проверьте соединение и повторите попытку.')
+    } finally {
+      window.clearTimeout(timeout)
+      setBusy(false)
     }
   }
   return (
@@ -117,7 +155,7 @@ function Selection({ catalog, cart, remove, clear, close, promo, onPromo }: {
             <li key={pack.id} className="cart-bundle">
               <div className="cart-line">
                 <strong>Набор «{pack.name}»</strong><b>{money(pack.price)}</b>
-                <button onClick={() => drop('packs', pack.id)} aria-label={'Убрать набор ' + pack.name}><CloseIcon className="h-4 w-4" /></button>
+                <button disabled={busy} onClick={() => drop('packs', pack.id)} aria-label={'Убрать набор ' + pack.name}><CloseIcon className="h-4 w-4" /></button>
               </div>
               {itemsIn(catalog, pack.app_ids).map(app =>
                 <div className="cart-member" key={app.id}><img alt="" src={iconUrl(app.id)} width="24" height="24" />{app.name}</div>)}
@@ -127,17 +165,17 @@ function Selection({ catalog, cart, remove, clear, close, promo, onPromo }: {
             <li key={app.id} className="cart-line">
               <img alt="" src={iconUrl(app.id)} width="36" height="36" />
               <strong>{app.name}</strong><b>{money(catalog.unit_price)}</b>
-              <button onClick={() => drop('singles', app.id)} aria-label={'Убрать ' + app.name}><CloseIcon className="h-4 w-4" /></button>
+              <button disabled={busy} onClick={() => drop('singles', app.id)} aria-label={'Убрать ' + app.name}><CloseIcon className="h-4 w-4" /></button>
             </li>
           ))}
         </ul>
         <footer>
           {promo ? <div className="cart-applied" role="status">
             <CheckIcon className="h-5 w-5 shrink-0" /><strong>{promo.code}</strong>
-            <button onClick={() => { onPromo(null); setCode(''); setCopied('') }}>Убрать</button>
+            <button disabled={busy} onClick={() => { setIssue(''); onPromo(null); setCode(''); setCopied('') }}>Убрать</button>
           </div> : <form className="cart-code" onSubmit={e => { e.preventDefault(); void apply() }}>
             <input aria-label="Промокод" placeholder="Промокод" autoComplete="off" spellCheck={false}
-              value={code} disabled={busy} maxLength={32} onChange={e => { setCode(e.target.value); setIssue('') }} />
+              value={code} disabled={busy} maxLength={32} onChange={e => { setCode(e.target.value); setIssue(''); setCopied('') }} />
             <button type="submit" disabled={!code.trim() || busy}>{busy ? 'Проверяем…' : 'Применить'}</button>
           </form>}
           {issue && <div role="alert" className="mt-2 text-sm text-red-700">{issue}</div>}
@@ -147,13 +185,13 @@ function Selection({ catalog, cart, remove, clear, close, promo, onPromo }: {
             {promo && <div className="cart-saving">По промокоду <span>−{money(promo.discount)}</span></div>}
             <div className="cart-total">Итого <span>{money(promo?.total ?? cart.total)}</span></div>
           </div>
-          <a className="downloads-primary" href={busy ? undefined : inquiry.href} aria-disabled={busy} target="_blank" rel="noopener noreferrer">
-            <TelegramIcon /> Продолжить в Telegram
-          </a>
-          <button className="downloads-copy" disabled={busy} onClick={copy} aria-live="polite">
-            {copied === inquiry.text ? 'Заказ скопирован' : 'Скопировать заказ'}
+          <button className="downloads-primary" disabled={busy} onClick={() => checkout('telegram')}>
+            <TelegramIcon /> {busy ? 'Проверяем заказ…' : 'Продолжить в Telegram'}
           </button>
-          {copied === 'manual' && <textarea aria-label="Скопируйте заказ вручную" readOnly value={inquiry.text} onFocus={e => e.target.select()} />}
+          <button className="downloads-copy" disabled={busy} onClick={() => checkout('copy')} aria-live="polite">
+            {copied === 'done' ? 'Заказ скопирован' : 'Скопировать заказ'}
+          </button>
+          {copied && copied !== 'done' && <textarea aria-label="Скопируйте заказ вручную" readOnly value={copied} onFocus={e => e.target.select()} />}
         </footer>
       </div>
     </dialog>

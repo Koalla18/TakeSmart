@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { catalogUrl, filterApps, iconUrl, itemsIn, money, toggleId, promoPattern, type AdminCatalog, type Bundle, type Promotion } from '../../lib/appDownloads'
+import { catalogUrl, filterApps, iconUrl, itemsIn, money, toggleId, promoPattern, type AdminCatalog, type AppDraft, type Bundle, type Promotion } from '../../lib/appDownloads'
 import { BundleCover } from '../../components/BundleCover'
 import { designs, makeBanner } from '../../lib/bundleArtwork'
 import { PartnerPanel } from '../../components/PartnerPanel'
@@ -11,6 +11,56 @@ const panel = 'rounded-3xl border border-white/10 bg-[#18191f] p-4 sm:p-6'
 const field = 'w-full rounded-xl border border-white/15 bg-black/25 px-4 py-3 text-white outline-none focus:border-yellow-400'
 const secondary = 'rounded-xl bg-white/10 px-4 py-3 text-sm font-semibold text-white hover:bg-white/15 disabled:opacity-50'
 const primary = 'inline-flex items-center justify-center gap-2 rounded-xl bg-yellow-400 px-5 py-3 text-sm font-bold text-gray-950 hover:bg-yellow-300 disabled:opacity-50'
+
+function CheckDraft({ authFetch }: { authFetch: AuthFetch }) {
+  const [input, setInput] = useState('')
+  const [order, setOrder] = useState<AppDraft & { current: boolean }>()
+  const [error, setError] = useState('')
+  const [checking, setChecking] = useState(false)
+  const number = input.trim().replace(/^№\s*/, '').toUpperCase()
+  async function check() {
+    if (checking) return
+    setOrder(undefined)
+    if (!/^[0-9A-F]{16}$/.test(number)) return setError('Вставьте 16 символов после знака № из сообщения клиента.')
+    setChecking(true)
+    setError('')
+    try {
+      const res = await authFetch(catalogUrl + '/drafts/' + number, { cache: 'no-store' })
+      if (res.status === 404) return setError('Заказ не найден или прошло больше суток. Попросите клиента отправить заказ заново.')
+      if (!res.ok) throw Error()
+      const result = await res.json()
+      if (result.number !== number || result.status !== 'unpaid') throw Error()
+      setOrder(result)
+    } catch {
+      setError('Не удалось проверить заказ. Повторите попытку.')
+    } finally {
+      setChecking(false)
+    }
+  }
+  return <section className={panel}>
+    <h3 className="text-xl font-bold">Проверка заказа из Telegram</h3>
+    <p className="mt-1 text-sm text-slate-300">Заказ хранится сутки. Сверьте состав и сумму здесь, а поступление денег проверьте отдельно.</p>
+    <form onSubmit={e => { e.preventDefault(); void check() }} className="mt-4 flex flex-wrap gap-2">
+      <input className={field + ' min-w-0 flex-1 basis-52'} placeholder="Номер заказа из Telegram" aria-label="Номер заказа из Telegram"
+        disabled={checking} autoComplete="off" value={input} onChange={e => { setInput(e.target.value); setOrder(undefined); setError('') }} />
+      <button className={primary} disabled={checking || !number}>{checking ? 'Проверяем…' : 'Проверить заказ'}</button>
+    </form>
+    {error && <p role="alert" className="mt-3 text-sm text-red-300">{error}</p>}
+    {order && <div className="mt-4 space-y-3 rounded-2xl bg-black/20 p-4" aria-live="polite">
+      <div className="flex flex-wrap justify-between gap-2">
+        <b>№{order.number}</b><span className="text-yellow-300">Оплата не подтверждена</span>
+      </div>
+      {!order.current && <p className="text-red-300">Состав, цена или промокод изменились. Попросите покупателя собрать заказ заново.</p>}
+      {order.lines.map((line, i) => <div className="flex justify-between gap-3 text-sm" key={i}>
+        <div className="min-w-0 break-words">{line.name}
+          {!!line.apps.length && <div className="text-slate-400">{line.apps.join(' · ')}</div>}
+        </div><b className="whitespace-nowrap">{money(line.price)}</b>
+      </div>)}
+      {order.code && <p className="break-all text-sm text-emerald-300">Промокод {order.code} · −{money(order.discount)}</p>}
+      <div className="border-t border-white/10 pt-3 text-lg font-bold">Итого {money(order.total)}</div>
+    </div>}
+  </section>
+}
 
 function PromoManager({ promos, limit, saving, save }: {
   promos: Promotion[]
@@ -163,6 +213,7 @@ export function AppBundles({ authFetch }: { authFetch: AuthFetch }) {
         })}><PlusIcon /> Создать набор</button>
       </div>
       {warning}
+      <CheckDraft authFetch={authFetch} />
       {Array.isArray(data.promos)
         ? <PromoManager promos={data.promos} limit={data.apps.length * data.unit_price} saving={saving}
             save={promos => persist(data.bundles, promos)} />

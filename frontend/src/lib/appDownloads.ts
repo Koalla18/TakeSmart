@@ -61,15 +61,44 @@ export function summarize(catalog: Catalog, selection: Choice) {
 
 export type Summary = ReturnType<typeof summarize>
 
-// The draft is never a paid order. Future partner checkout must recalculate prices on the server.
-export function prepareInquiry(catalog: Catalog, cart: Summary, quote?: PromoQuote | null) {
-  const promo = quote?.subtotal === cart.total ? quote : null
-  const lines = [
-    ...cart.packs.map(b => '«' + b.name + '» (' + itemsIn(catalog, b.app_ids).map(a => a.name).join(', ') + ') — ' + money(b.price)),
-    ...cart.singles.map(a => a.name + ' — ' + money(catalog.unit_price)),
+export type AppDraft = {
+  number: string
+  created_at: number
+  status: 'unpaid'
+  code: string | null
+  subtotal: number
+  discount: number
+  total: number
+  lines: { name: string; apps: string[]; price: number }[]
+}
+
+export function draftMatches(catalog: Catalog, cart: Summary, promo: PromoQuote | null, draft: AppDraft) {
+  if (!/^[A-F0-9]{16}$/.test(draft.number) || draft.status !== 'unpaid'
+    || draft.code !== (promo?.code ?? null) || draft.subtotal !== cart.total
+    || draft.discount !== (promo?.discount ?? 0) || draft.total !== (promo?.total ?? cart.total)
+    || draft.lines.length !== cart.packs.length + cart.singles.length) return false
+  const apps = new Map(catalog.apps.map(app => [app.id, app.name]))
+  return cart.packs.every((pack, i) => {
+    const line = draft.lines[i]
+    return pack.name === line.name && pack.price === line.price && line.apps.length === pack.app_ids.length
+      && pack.app_ids.every((id, j) => apps.get(id) === line.apps[j])
+  }) && cart.singles.every((app, i) => {
+    const line = draft.lines[cart.packs.length + i]
+    return app.name === line.name && line.price === catalog.unit_price && line.apps.length === 0
+  })
+}
+
+// The Telegram message is editable. Never include a reusable promo or an installation link.
+export function prepareInquiry(draft: AppDraft) {
+  const lines = draft.lines.map(line => (line.apps.length
+    ? '«' + line.name + '» (' + line.apps.join(', ') + ')' : line.name) + ' — ' + money(line.price))
+  const title = 'Здравствуйте! Заказ приложений №' + draft.number
+  const summary = [
+    ...(draft.discount ? ['Скидка по промокоду −' + money(draft.discount)] : []),
+    'Итого ' + money(draft.total) + '. Подтвердите, пожалуйста, доступность.',
   ]
-  const text = ['Здравствуйте! Хочу установить приложения на iPhone.', ...lines,
-    ...(promo ? ['Промокод ' + promo.code + ' · −' + money(promo.discount)] : []),
-    'Итого ' + money(promo?.total ?? cart.total) + '. Подтвердите, пожалуйста, доступность.'].join('\n')
-  return { text, href: 'https://t.me/takesmart_manager?text=' + encodeURIComponent(text) }
+  const text = [title, ...lines, ...summary].join('\n')
+  const encoded = encodeURIComponent(text)
+  const query = encoded.length > 1800 ? encodeURIComponent([title, ...summary].join('\n')) : encoded
+  return { text, href: 'https://t.me/takesmart_manager?text=' + query }
 }
