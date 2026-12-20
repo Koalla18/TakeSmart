@@ -18,7 +18,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 function exactMatch(app: DownloadApp, offers: Offer[]) {
   const names: Record<string, string> = {
-    online: 'Сбербанк', vk_ole: 'VK', sirius_ks: 'Втб', app_2gis: '2GIS', vk_video_nik: 'VK Video', vk_music1: 'VK Music',
+    online: 'Сбербанк', vk_ole: 'VK', sirius_ks: 'Втб', app_2gis: '2GIS', vk_video_nik: 'VK Video', vk_music1: 'VK Music', proskorost: 'ДомРУ',
   }
   const norm = (s: string) => s.toLowerCase().replace(/[\s.-]/g, '')
   return offers.find(o => norm(o.name) === norm(app.name))?.name ||
@@ -48,6 +48,8 @@ export function PartnerPanel({ selected }: { selected?: DownloadApp[] }) {
   }
 
   async function load() {
+    setData(undefined)
+    setMapping([])
     const [offers, balance] = await Promise.all([
       request<Pick<Partner, 'apps' | 'price'>>('apps'),
       request<Pick<Partner, 'balance' | 'can_issue'>>('balance'),
@@ -84,6 +86,7 @@ export function PartnerPanel({ selected }: { selected?: DownloadApp[] }) {
   const offers = data?.apps.filter(a => a.name.toLowerCase().includes(query.trim().toLowerCase())) || []
   const prices = mapping.map(name => data?.apps.find(item => item.name === name)?.price ?? data?.price)
   const cost = prices.length && prices.every(p => p != null) ? prices.reduce((s, p) => s + Number(p!.replace(',', '.')), 0) : null
+  const insufficient = cost != null && data?.balance != null && Number(data.balance.replace(',', '.')) < cost
   const order = <div className="space-y-3">
     <div className="flex flex-wrap gap-2">
       <input className={field + ' min-w-0 flex-1'} aria-label="Номер заказа AppDostup" value={id} placeholder="Номер заказа"
@@ -128,8 +131,10 @@ export function PartnerPanel({ selected }: { selected?: DownloadApp[] }) {
               </select>
             </label>)}
             {valid && cost != null && <div>По тарифу партнёра {cost.toLocaleString('ru-RU')} ₽</div>}
-            {!valid && <div>Выберите разные приложения для каждой позиции.</div>}
-            <button className={button} disabled={!valid || !client.trim() || data.can_issue !== true}
+            {mapping.some(name => !name) && <div>У партнёра нет точного совпадения. Проверьте название или уберите приложение из корзины.</div>}
+            {mapping.every(Boolean) && !valid && <div>Выберите разные приложения для каждой позиции.</div>}
+            {insufficient && <div>На этот заказ не хватает аванса AppDostup.</div>}
+            <button className={button} disabled={!valid || insufficient || !client.trim() || data.can_issue !== true}
               onClick={() => run(issue)}>{pending ? 'Повторить с тем же ключом' : 'Выдать ссылки с аванса'}</button>
           </>)}
       </>}
