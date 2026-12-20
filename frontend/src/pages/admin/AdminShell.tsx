@@ -286,19 +286,13 @@ export function AdminShell({
         </div>
       )}
 
-      {active === 'visits' ? (
-        <main className={`relative z-[1] mx-auto max-w-7xl px-3 pt-3 sm:px-6 lg:px-8 ${isDock ? '' : 'lg:pl-[17.5rem]'}`}>
-          {children}
-        </main>
-      ) : (
-      <main data-install-layout={active === 'installs' ? layout : undefined} className={`relative z-[1] ${isDock ? 'pb-32' : 'pb-16 lg:pl-64'}`}>
+      <main className={`relative z-[1] ${isDock ? 'pb-32' : 'pb-16 lg:pl-64'}`}>
         <div className="mx-auto w-full max-w-7xl px-4 pt-7 sm:px-6 lg:px-8 lg:pt-9">
-          {active !== 'installs' && <PageHero title={title} eyebrow={eyebrow} description={description} live={live} actions={actions} />}
+          <PageHero title={title} eyebrow={eyebrow} description={description} live={live} actions={actions} />
           {/* key=active: содержимое нового раздела монтируется заново и «приезжает» */}
           <div key={active} className="deck-enter">{children}</div>
         </div>
       </main>
-      )}
 
       {isDock && <Dock active={active} attention={attention} onNavigate={onNavigate} />}
     </div>

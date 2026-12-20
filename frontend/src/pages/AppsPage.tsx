@@ -1,377 +1,269 @@
-import { useEffect, useMemo, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { useEffect, useRef, useState } from 'react'
 import { Container } from '../components/ui/Layout'
-import { resolveApp } from '../lib/appCatalog'
-import { APPS_DEFAULT_SUBTITLE, APPS_DEFAULT_TITLE, orderPrice, publicInstalls, rub, type PublicCatalog, type PublicCatalogApp } from '../lib/installs'
+import {
+  ArrowRightIcon, CheckIcon, ChevronDownIcon, CloseIcon, GridIcon,
+  PlusIcon, SearchIcon, TelegramIcon,
+} from '../components/ui/Icons'
+import {
+  catalogUrl, emptyChoice, filterApps, iconUrl, itemsIn, money, prepareInquiry, summarize, toggleBundle, toggleId,
+  type Catalog, type Choice, type Summary,
+} from '../lib/appDownloads'
+import './AppsPage.css'
 
-// Витрина услуги «Приложения на iPhone»: /apps.
-// Обычный посетитель выбирает приложения и оставляет заявку (если приём с сайта включён).
-// Менеджер открывает «Режим сотрудника» своим паролем — тогда то же самое можно поставить
-// сразу (кнопка «Установить»). Пароль знает только менеджер, у обычного пользователя его нет.
+const pageSize = 24
 
-const CATEGORY_ORDER = ['Банки', 'Маркетплейсы', 'Транспорт', 'Сервисы', 'Связь', 'Госуслуги']
-const STAFF_KEY = 'ts-apps-staff'
-
-function Tile({ app, selected, onToggle }: { app: PublicCatalogApp; selected: boolean; onToggle: () => void }) {
-  const r = resolveApp({ name: app.name, bundle_id: app.bundle_id, icon: app.icon_url, genre: app.genre })
-  const [broken, setBroken] = useState(false)
-  const size = 48
-  const style = { width: size, height: size, borderRadius: 12 }
-  const icon = r.icon && !broken
-    ? <img src={r.icon} alt="" width={size} height={size} loading="lazy" style={style} className="shrink-0 bg-gray-100 object-cover" onError={() => setBroken(true)} />
-    : <span aria-hidden="true" style={{ ...style, background: `hsl(${r.hue} 45% 42%)`, fontSize: 20 }} className="flex shrink-0 items-center justify-center font-bold text-white">{r.letter}</span>
+function PhoneArtwork() {
   return (
-    <button type="button" onClick={onToggle} aria-pressed={selected} data-app-tile={app.bundle_id}
-      className={`flex items-center gap-3 rounded-2xl border p-3 text-left transition ${selected ? 'border-yellow-400 bg-yellow-50 ring-1 ring-yellow-400' : 'border-gray-200 bg-white hover:border-gray-300 hover:shadow-sm'}`}>
-      {icon}
-      <span className="min-w-0 flex-1">
-        <span className="block truncate font-semibold text-gray-900">{app.name}</span>
-        <span className="block truncate text-xs text-gray-500">{app.version ? `версия ${app.version}` : (app.category || 'Приложение')}</span>
-      </span>
-      <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border text-sm ${selected ? 'border-yellow-400 bg-yellow-400 text-gray-900' : 'border-gray-300 text-transparent'}`}>✓</span>
-    </button>
-  )
-}
-
-const STEPS = [
-  ['Выбираете приложения', 'Банки, маркетплейсы и сервисы, которых больше нет в App Store.'],
-  ['Входите в аккаунт TakeSmart', 'Только в разделе «Контент и покупки». Из iCloud выходить не нужно.'],
-  ['Скачиваете из App Store', 'Возможность повторной загрузки проверяем в App Store.'],
-  ['Возвращаете свой аккаунт', 'Проверяем, что приложения запускаются.'],
-] as const
-
-const FAQ = [
-  ['Что будет с моими данными?', 'Из iCloud вы не выходите: фото, контакты, пароли и «Локатор» остаются как были. Аккаунт TakeSmart вводится только в разделе «Контент и покупки» и только на время установки.'],
-  ['Приложения будут обновляться?', 'Это зависит от доступности приложения в App Store и аккаунта, с которого оно загружено.'],
-  ['Сколько это занимает?', 'Обычно 10–15 минут на всё.'],
-  ['Нужного приложения нет в списке', 'Напишите или позвоните — подскажем, можно ли его поставить.'],
-] as const
-
-export function AppsPage() {
-  const navigate = useNavigate()
-  const [catalog, setCatalog] = useState<PublicCatalog | null>(null)
-  const [failed, setFailed] = useState(false)
-  const [picked, setPicked] = useState<string[]>([])
-  const [q, setQ] = useState('')
-  const [cat, setCat] = useState<string>('Все')
-  // Заявка (обычный посетитель)
-  const [name, setName] = useState('')
-  const [phone, setPhone] = useState('')
-  const [consent, setConsent] = useState(false)
-  const [sending, setSending] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  // Режим сотрудника
-  const [staffCode, setStaffCode] = useState<string | null>(null)
-  const [askStaff, setAskStaff] = useState(false)
-
-  useEffect(() => {
-    // Заголовок вкладки ставит SeoTracker (App.tsx) — тексты с бэкенда, те же, что видят поисковики
-    try { sessionStorage.removeItem(STAFF_KEY) } catch { /* приватный режим */ }
-    let alive = true
-    publicInstalls.catalog().then(c => { if (alive) setCatalog(c) }).catch(() => { if (alive) setFailed(true) })
-    return () => { alive = false }
-  }, [])
-
-  const apps = useMemo(() => catalog?.apps || [], [catalog])
-  const categories = useMemo(() => {
-    const present = new Set(apps.map(a => a.category || 'Прочее'))
-    return CATEGORY_ORDER.filter(c => present.has(c)).concat([...present].filter(c => !CATEGORY_ORDER.includes(c)))
-  }, [apps])
-  const counts = useMemo(() => {
-    const m: Record<string, number> = {}
-    for (const a of apps) m[a.category || 'Прочее'] = (m[a.category || 'Прочее'] || 0) + 1
-    return m
-  }, [apps])
-  const filtered = useMemo(() => {
-    const needle = q.trim().toLowerCase()
-    return apps.filter(a => {
-      if (needle && !`${a.name} ${a.bundle_id}`.toLowerCase().includes(needle)) return false
-      if (cat !== 'Все' && (a.category || 'Прочее') !== cat) return false
-      return true
-    })
-  }, [apps, q, cat])
-  // При «Все» без поиска — группируем по категориям; иначе плоский список
-  const grouped = useMemo(() => {
-    if (cat !== 'Все' || q.trim()) return null
-    return categories.map(c => ({ cat: c, items: filtered.filter(a => (a.category || 'Прочее') === c) })).filter(g => g.items.length)
-  }, [categories, filtered, cat, q])
-
-  const chosen = picked.map(id => apps.find(a => a.id === id)).filter((a): a is PublicCatalogApp => Boolean(a))
-  const total = catalog ? orderPrice(catalog, chosen.length) : 0
-  const toggle = (id: string) => setPicked(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]))
-  const digits = phone.replace(/\D/g, '')
-  const staffMode = Boolean(staffCode)
-
-  const leaveStaff = () => {
-    setStaffCode(null)
-    setPicked([])
-    setCat('Все')
-    setQ('')
-    setCatalog(c => c?.enabled || !c ? c : { ...c, apps: [] })
-  }
-
-  const submitRequest = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!chosen.length || name.trim().length < 2 || digits.length < 10 || !consent || sending) return
-    setSending(true); setError(null)
-    try {
-      const res = await publicInstalls.createOrder({ app_ids: chosen.map(a => a.id), name: name.trim(), phone, consent })
-      navigate(`/i/${res.token}`)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Не получилось отправить заявку. Попробуйте ещё раз.')
-      setSending(false)
-    }
-  }
-  const staffInstall = async () => {
-    if (!chosen.length || !staffCode || sending) return
-    setSending(true); setError(null)
-    try {
-      const res = await publicInstalls.staffOrder({ app_ids: chosen.map(a => a.id), code: staffCode })
-      navigate(`/i/${res.token}`)
-    } catch (err) {
-      const status = (err as { status?: number }).status
-      if (status === 401) { leaveStaff(); setAskStaff(true); setError('Неверный пароль менеджера.') }
-      else setError(err instanceof Error ? err.message : 'Не получилось начать установку.')
-      setSending(false)
-    }
-  }
-
-  const tg = (catalog?.support_telegram || '').trim().replace(/^@/, '').replace(/^https?:\/\/t\.me\//, '')
-  const supportPhone = (catalog?.support_phone || '').trim()
-  // Показ каталога покупателям и приём заявок настраиваются в админке отдельно
-  const showToVisitors = Boolean(catalog?.enabled)
-  const canOrder = Boolean(catalog?.requests_enabled)
-  const showPrice = catalog ? catalog.show_price : true
-  const hasCatalog = apps.length > 0
-  const canUseStaff = Boolean(catalog?.staff_mode)
-  // Показ каталога выключен в админке — обычный посетитель видит только «приходите в салон»,
-  // менеджер — каталог после ввода пароля
-  const showCatalog = hasCatalog && (showToVisitors || staffMode)
-
-  return (
-    <div className="bg-white" data-apps-page data-enabled={catalog ? (showToVisitors ? '1' : '0') : undefined} data-requests={canOrder ? '1' : '0'} data-staff={staffMode ? '1' : '0'}>
-      <section className="relative overflow-hidden bg-gray-900 text-white">
-        <div className="pointer-events-none absolute -right-24 -top-24 h-72 w-72 rounded-full bg-yellow-400/20 blur-3xl" />
-        <Container size="md" className="relative py-12 sm:py-16">
-          <p className="text-sm font-semibold uppercase tracking-wider text-yellow-400">Услуга TakeSmart</p>
-          {!catalog && !failed ? (
-            <div aria-hidden="true"><div className="mt-3 h-10 max-w-2xl animate-pulse rounded-xl bg-white/10 sm:h-14" /><div className="mt-5 h-5 max-w-xl animate-pulse rounded bg-white/10" /></div>
-          ) : (
-            <>
-              <h1 className="mt-2 max-w-3xl text-3xl font-bold leading-tight sm:text-5xl" data-apps-title>{catalog?.page_title || APPS_DEFAULT_TITLE}</h1>
-              <p className="mt-4 max-w-2xl whitespace-pre-line text-lg text-gray-300" data-apps-subtitle>{catalog?.page_subtitle || APPS_DEFAULT_SUBTITLE}</p>
-            </>
-          )}
-          {catalog && showPrice && (
-            <p className="mt-6 inline-flex flex-wrap items-baseline gap-x-3 gap-y-1 rounded-2xl bg-white/10 px-5 py-3">
-              <span className="text-3xl font-bold text-yellow-400">{rub(catalog.price)}</span><span className="text-gray-300">за приложение</span>
-              {/* На телефоне скидка — отдельной строкой: иначе перенос начинает строку с «·» */}
-              {catalog.bulk_price < catalog.price && <span className="basis-full text-gray-400 sm:basis-auto"><span className="hidden sm:inline">· </span>от {catalog.bulk_min} шт. — по {rub(catalog.bulk_price)}</span>}
-            </p>
-          )}
-          {staffMode && (
-            <div className="mt-4 inline-flex items-center gap-3 rounded-xl bg-yellow-400/15 px-4 py-2 text-sm text-yellow-100" data-staff-banner>
-              Режим сотрудника включён — можно ставить приложения сразу.
-              <button type="button" onClick={() => leaveStaff()} className="underline decoration-dotted hover:text-white">выйти</button>
-            </div>
-          )}
-        </Container>
-      </section>
-
-      <Container size="md" className="py-10">
-        {!catalog && !failed && <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">{Array.from({ length: 9 }).map((_, i) => <div key={i} className="h-20 animate-pulse rounded-2xl bg-gray-100" />)}</div>}
-
-        {catalog && showCatalog && (
-          <div className="grid gap-8 lg:grid-cols-[1fr_340px]">
-            <div className="min-w-0">
-              <div className="sticky top-16 z-10 -mx-4 bg-white/95 px-4 py-3 backdrop-blur sm:top-20">
-                <input value={q} onChange={e => setQ(e.target.value)} type="search" placeholder="Поиск: Сбер, ВТБ, Госуслуги…" className="w-full rounded-xl border border-gray-200 px-4 py-2.5 text-[15px] focus:border-yellow-400 focus:outline-none" data-apps-search />
-                <div className="mt-2 flex gap-1.5 overflow-x-auto pb-1">
-                  {['Все', ...categories].map(c => (
-                    <button key={c} type="button" onClick={() => setCat(c)} data-cat={c}
-                      className={`shrink-0 rounded-full px-3.5 py-1.5 text-sm font-medium transition ${cat === c ? 'bg-gray-900 text-white' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'}`}>
-                      {c}{c !== 'Все' && <span className="ml-1.5 text-xs opacity-60">{counts[c]}</span>}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {filtered.length === 0 ? (
-                <p className="mt-6 text-gray-500">Ничего не найдено.</p>
-              ) : grouped ? (
-                <div className="mt-4 space-y-7">
-                  {grouped.map(g => (
-                    <section key={g.cat} data-cat-section={g.cat}>
-                      <h2 className="mb-3 text-lg font-bold text-gray-900">{g.cat} <span className="text-sm font-normal text-gray-400">{g.items.length}</span></h2>
-                      <div className="grid gap-2 sm:grid-cols-2">
-                        {g.items.map(a => <Tile key={a.id} app={a} selected={picked.includes(a.id)} onToggle={() => toggle(a.id)} />)}
-                      </div>
-                    </section>
-                  ))}
-                </div>
-              ) : (
-                <div className="mt-4 grid gap-2 sm:grid-cols-2">
-                  {filtered.map(a => <Tile key={a.id} app={a} selected={picked.includes(a.id)} onToggle={() => toggle(a.id)} />)}
-                </div>
-              )}
-            </div>
-
-            {/* Панель заказа: справа на компьютере, под каталогом на телефоне */}
-            <div id="order" className="scroll-mt-24">
-              <div className="rounded-3xl border border-gray-200 p-5 lg:sticky lg:top-24">
-                <SummaryBody
-                  chosen={chosen} total={total} showPrice={showPrice} canOrder={canOrder} staffMode={staffMode} sending={sending} error={error}
-                  name={name} setName={setName} phone={phone} setPhone={setPhone} consent={consent} setConsent={setConsent}
-                  onToggle={toggle} onRequest={submitRequest} onStaffInstall={staffInstall}
-                  canRequest={chosen.length > 0 && name.trim().length >= 2 && digits.length >= 10 && consent} />
-              </div>
-            </div>
-          </div>
-        )}
-
-        {((catalog && !showCatalog) || failed) && (
-          <div className="rounded-3xl border border-gray-200 p-6 sm:p-8" data-apps-offline>
-            <h2 className="text-2xl font-bold text-gray-900">Приходите в салон TakeSmart</h2>
-            <p className="mt-2 max-w-2xl text-gray-600">Проверим, какие приложения доступны для загрузки на ваш iPhone.</p>
-            {(supportPhone || tg) && (
-              <div className="mt-4 flex flex-wrap gap-2">
-                {supportPhone && <a href={`tel:${supportPhone.replace(/[^\d+]/g, '')}`} className="rounded-xl bg-yellow-400 px-5 py-3 font-semibold text-gray-900 hover:bg-yellow-300">Позвонить {supportPhone}</a>}
-                {tg && <a href={`https://t.me/${encodeURIComponent(tg)}`} target="_blank" rel="noreferrer noopener" className="rounded-xl bg-gray-100 px-5 py-3 font-semibold text-gray-900 hover:bg-gray-200">Написать в Telegram</a>}
-              </div>
+    <div className="downloads-art" aria-hidden="true">
+      <div className="downloads-phone">
+        <div className="downloads-screen">
+          <div className="downloads-island" />
+          <div className="downloads-home">
+            {['app_2gis', 'max1', 'au', 'ozon_fresh', 'sirius_ks', 'wildberries', 'slicingdices', 'pobeda', 'vk_video_nik', 'passazhiram_1', 'sibir', 'mts_link'].map(id =>
+              <img key={id} src={iconUrl(id)} alt="" width="49" height="49" />
             )}
           </div>
-        )}
+        </div>
+      </div>
+      {['sber', 'alfa', 'tbank', 'vk'].map(id =>
+        <img key={id} src={'/app-icons/' + id + '.png'} className={'downloads-orbit downloads-' + id} alt="" />
+      )}
+    </div>
+  )
+}
 
-        <h2 className="mt-14 text-2xl font-bold text-gray-900">Как это работает</h2>
-        <ol className="mt-4 grid gap-3 sm:grid-cols-2">
-          {STEPS.map(([title, text], i) => (
-            <li key={title} className="flex gap-4 rounded-2xl bg-gray-50 p-5">
-              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gray-900 font-bold text-white">{i + 1}</span>
-              <span><span className="block font-semibold text-gray-900">{title}</span><span className="mt-0.5 block text-sm text-gray-600">{text}</span></span>
+function Selection({ catalog, cart, remove, clear, close }: {
+  catalog: Catalog
+  cart: Summary
+  remove: (kind: keyof Choice, id: string) => void
+  clear: () => void
+  close: () => void
+}) {
+  const ref = useRef<HTMLDialogElement>(null)
+  const [copied, setCopied] = useState('')
+  const inquiry = prepareInquiry(catalog, cart)
+  useEffect(() => {
+    const dialog = ref.current!
+    const overflow = document.body.style.overflow
+    dialog.showModal()
+    document.body.style.overflow = 'hidden'
+    return () => {
+      dialog.close()
+      document.body.style.overflow = overflow
+    }
+  }, [])
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(inquiry.text)
+      setCopied(inquiry.text)
+    } catch {
+      setCopied('manual')
+    }
+  }
+  return (
+    <dialog ref={ref} className="downloads-sheet" aria-labelledby="downloads-list"
+      onCancel={close} onClick={e => { if (e.target === e.currentTarget) close() }}>
+      <div className="downloads-sheet-content">
+        <header>
+          <h2 id="downloads-list">Корзина <span>{cart.count}</span></h2>
+          <button onClick={close} aria-label="Закрыть список"><CloseIcon className="h-5 w-5" /></button>
+        </header>
+        <ul>
+          {cart.packs.map(pack => (
+            <li key={pack.id}>
+              <div className="flex-1"><strong>{pack.name} · {money(pack.price)}</strong>
+                <small className="block text-gray-500">{itemsIn(catalog, pack.app_ids).map(a => a.name).join(', ')}</small></div>
+              <button onClick={() => { setCopied(''); remove('packs', pack.id) }} aria-label={'Убрать набор ' + pack.name}>
+                <CloseIcon className="h-4 w-4" />
+              </button>
             </li>
           ))}
-        </ol>
-
-        <h2 className="mt-12 text-2xl font-bold text-gray-900">Частые вопросы</h2>
-        <div className="mt-4 divide-y divide-gray-200 rounded-2xl border border-gray-200">
-          {FAQ.map(([question, answer]) => (
-            <details key={question} className="group px-5 py-4">
-              <summary className="flex cursor-pointer list-none items-center justify-between gap-3 font-semibold text-gray-900">{question}<span className="text-gray-400 transition group-open:rotate-45">+</span></summary>
-              <p className="mt-2 text-gray-600">{answer}</p>
-            </details>
+          {cart.singles.map(app => (
+            <li key={app.id}>
+              <img alt="" src={iconUrl(app.id)} width="42" height="42" />
+              <div className="flex-1"><strong>{app.name}</strong><small className="block">{money(catalog.unit_price)}</small></div>
+              <button onClick={() => { setCopied(''); remove('singles', app.id) }} aria-label={'Убрать ' + app.name}>
+                <CloseIcon className="h-4 w-4" />
+              </button>
+            </li>
           ))}
-        </div>
+        </ul>
+        <footer>
+          {cart.saved > 0 && <div className="mb-2 text-sm text-emerald-700">Экономия {money(cart.saved)}</div>}
+          <div className="mb-3 flex items-center justify-between">
+            <strong className="text-xl">Итого {money(cart.total)}</strong>
+            <button className="text-sm text-gray-600" onClick={clear}>Очистить</button>
+          </div>
+          <p>В Telegram откроется готовый список. Отправьте его менеджеру TakeSmart, чтобы подтвердить наличие и получить ссылку на установку.</p>
+          <a className="downloads-primary" href={inquiry.href} target="_blank" rel="noopener noreferrer">
+            <TelegramIcon /> Продолжить в Telegram
+          </a>
+          <button className="downloads-copy" onClick={copy} aria-live="polite">
+            {copied === inquiry.text ? 'Список скопирован' : 'Скопировать список'}
+          </button>
+          {copied === 'manual' && <textarea aria-label="Скопируйте список вручную" readOnly value={inquiry.text} onFocus={e => e.target.select()} />}
+        </footer>
+      </div>
+    </dialog>
+  )
+}
 
-        {canUseStaff && !staffMode && (
-          <div className="mt-10 text-center">
-            <button type="button" onClick={() => setAskStaff(true)} data-staff-open className="text-sm text-gray-400 underline decoration-dotted hover:text-gray-700">Я сотрудник TakeSmart</button>
+export function AppsPage() {
+  const [catalog, setCatalog] = useState<Catalog>()
+  const [failed, setFailed] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+  const [category, setCategory] = useState('Все')
+  const [limit, setLimit] = useState(pageSize)
+  const [query, setQuery] = useState('')
+  const [alphabetical, setAlphabetical] = useState(false)
+  const [selected, setSelected] = useState(emptyChoice)
+  const [review, setReview] = useState(false)
+  const search = useRef<HTMLInputElement>(null)
+  const guide = useRef<HTMLElement>(null)
+  useEffect(() => {
+    const controller = new AbortController()
+    fetch(catalogUrl, { signal: controller.signal, cache: 'no-store' })
+      .then(res => { if (!res.ok) throw Error(); return res.json() })
+      .then(value => { if (!controller.signal.aborted) setCatalog(value) })
+      .catch(() => { if (!controller.signal.aborted) setFailed(true) })
+    return () => controller.abort()
+  }, [attempt])
+
+  if (!catalog) return <Container className="py-20 text-center">
+    <div role="status">{failed ? 'Каталог временно недоступен' : 'Загружаем приложения…'}</div>
+    {failed && <button className="downloads-primary mt-5" onClick={() => { setFailed(false); setAttempt(a => a + 1) }}>Повторить</button>}
+  </Container>
+  const filters = ['Все', ...new Set(catalog.apps.map(app => app.category))]
+  const visible = filterApps(catalog.apps, category, query, alphabetical)
+  const elsewhere = category !== 'Все' && !visible.length && filterApps(catalog.apps, 'Все', query).length > 0
+  const cart = summarize(catalog, selected)
+  const icons = [...cart.included, ...selected.singles].slice(0, 3)
+  const remove = (kind: keyof Choice, id: string) => {
+    if (selected.packs.length + selected.singles.length === 1) setReview(false)
+    setSelected({ ...selected, [kind]: selected[kind].filter(i => i !== id) })
+  }
+
+  return (
+    <div className="downloads">
+      <Container>
+        <section className="downloads-hero">
+          <PhoneArtwork />
+          <div className="downloads-intro">
+            <h1>Приложения <br />для iPhone</h1>
+            <p><b>{money(catalog.unit_price)} за приложение.</b> Выберите нужные, отправьте список и получите ссылку на установку.</p>
+            <button onClick={() => { guide.current?.focus({ preventScroll: true }); guide.current?.scrollIntoView({ block: 'start' }) }}>
+              Как это работает <ChevronDownIcon className="h-4 w-4" />
+            </button>
+          </div>
+        </section>
+
+        {catalog.bundles.length > 0 && <section className="mt-8" aria-label="Готовые наборы">
+          <h2>Готовые наборы</h2>
+          <div className="mt-4 grid gap-4 md:grid-cols-2">
+            {catalog.bundles.map(pack => {
+              const active = selected.packs.includes(pack.id)
+              const conflict = !active && pack.app_ids.some(id => cart.included.has(id))
+              const apps = itemsIn(catalog, pack.app_ids)
+              return <article className="downloads-pack" key={pack.id}>
+                <div className="flex flex-wrap items-center gap-2">
+                  {apps.slice(0, 5).map(app => <img key={app.id} alt="" src={iconUrl(app.id)} width="46" height="46" className="rounded-xl" />)}
+                  {apps.length > 5 && <span>+{apps.length - 5}</span>}
+                </div>
+                <h3 className="mt-4 break-words text-xl font-bold">{pack.name}</h3>
+                <p className="mb-5 mt-1 text-sm text-gray-300">{apps.map(app => app.name).join(', ')}</p>
+                <div className="mt-auto flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xl font-bold">{money(pack.price)} <s className="ml-1 text-sm font-normal text-gray-400">{money(apps.length * catalog.unit_price)}</s></span>
+                  <button className="downloads-primary" aria-pressed={active} onClick={() => {
+                    if (conflict) setReview(true)
+                    else setSelected(toggleBundle(catalog, selected, pack))
+                  }}>{active ? 'Убрать набор' : conflict ? 'Открыть корзину' : 'В корзину'}</button>
+                </div>
+                {conflict && <small className="mt-3">Сначала уберите из корзины набор с теми же приложениями.</small>}
+              </article>
+            })}
+          </div>
+        </section>}
+        <section aria-labelledby="downloads-heading" className="downloads-catalog">
+          <div className="downloads-toolbar">
+            <h2 id="downloads-heading">Каталог <span aria-live="polite">{visible.length}</span></h2>
+            <div className="downloads-search">
+              <SearchIcon />
+              <input ref={search} type="search" aria-label="Поиск приложений" placeholder="Поиск по названию"
+                value={query} onChange={e => { setQuery(e.target.value); setLimit(pageSize) }} />
+              {query && <button aria-label="Очистить поиск" onClick={() => { setQuery(''); search.current?.focus() }}>
+                <CloseIcon className="h-4 w-4" />
+              </button>}
+            </div>
+            <div className="downloads-sort">
+              <select aria-label="Сортировка" value={alphabetical ? 'abc' : 'top'} onChange={e => setAlphabetical(e.target.value === 'abc')}>
+                <option value="top">Популярные</option>
+                <option value="abc">По алфавиту</option>
+              </select>
+              <ChevronDownIcon className="h-4 w-4" />
+            </div>
+          </div>
+          <div className="downloads-filters scrollbar-hide" role="group" aria-label="Категория">
+            {filters.map(filter => (
+              <button key={filter} aria-pressed={filter === category} onClick={e => {
+                setCategory(filter); setLimit(pageSize)
+                e.currentTarget.scrollIntoView({ inline: 'nearest', block: 'nearest' })
+              }}>
+                {filter === 'Все' && <GridIcon className="h-4 w-4" />}{filter}
+              </button>
+            ))}
+          </div>
+          {visible.length ? (
+            <div className="downloads-grid">
+              {visible.slice(0, limit).map(app => {
+                const packed = cart.included.has(app.id)
+                const active = packed || selected.singles.includes(app.id)
+                return (
+                  <button key={app.id} className="downloads-card" aria-pressed={active} aria-label={app.name + (packed ? ' в наборе' : '')}
+                    onClick={() => packed ? setReview(true) : setSelected({ ...selected, singles: toggleId(selected.singles, app.id) })}>
+                    <img src={iconUrl(app.id)} width="60" height="60" alt="" loading="lazy" />
+                    <span><strong>{app.name}</strong><small>{app.category}</small></span>
+                    <i aria-hidden="true">{active ? <CheckIcon /> : <PlusIcon />}</i>
+                    <span className="downloads-price">{money(catalog.unit_price)}
+                      <span>{packed ? 'В наборе' : active ? 'В корзине' : 'В корзину'}</span>
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+          ) : (
+            <div className="downloads-empty">
+              <strong>{elsewhere ? 'Есть в другой категории' : 'Ничего не нашли'}</strong>
+              <button onClick={() => { setCategory('Все'); if (!elsewhere) setQuery(''); search.current?.focus() }}>
+                {elsewhere ? 'Показать во всех категориях' : 'Сбросить поиск и фильтры'}
+              </button>
+            </div>
+          )}
+          {visible.length > limit && <button className="mx-auto mt-6 block rounded-xl bg-gray-100 px-6 py-3 font-semibold hover:bg-gray-200" onClick={() => setLimit(n => n + pageSize)}>Показать ещё {Math.min(pageSize, visible.length - limit)}</button>}
+          <p className="downloads-help">Нет нужного приложения? <a href="https://t.me/takesmart_manager" target="_blank" rel="noopener noreferrer">Спросите в TakeSmart <ArrowRightIcon className="h-4 w-4" /></a></p>
+        </section>
+
+        <section className="downloads-guide" ref={guide} tabIndex={-1} aria-labelledby="downloads-how">
+          <h2 id="downloads-how">Как это работает</h2>
+          <ol>
+            <li><strong>Выберите приложения</strong>Нажмите «+» на карточке. Чтобы убрать приложение из списка, нажмите ещё раз.</li>
+            <li><strong>Подтвердите заказ</strong>Откройте корзину, проверьте сумму и отправьте список в Telegram. Менеджер подтвердит наличие и расскажет об оплате.</li>
+            <li><strong>Получите инструкцию</strong>Менеджер пришлёт персональную ссылку AppDostup. Откройте её на iPhone и следуйте инструкции.</li>
+          </ol>
+        </section>
+        {cart.count > 0 && (
+          <div className="downloads-dock">
+            <button className="downloads-review" onClick={() => setReview(true)} aria-haspopup="dialog">
+              <span className="downloads-stack" aria-hidden="true">
+                {icons.map(id => <img alt="" key={id} width="36" height="36" src={iconUrl(id)} />)}
+              </span>
+              <span aria-live="polite">Итого <b>{money(cart.total)}</b></span>
+              <span className="downloads-primary">Корзина · {cart.count} <ArrowRightIcon className="h-4 w-4" /></span>
+            </button>
           </div>
         )}
+        {review && <Selection catalog={catalog} cart={cart} close={() => setReview(false)}
+          clear={() => { setSelected(emptyChoice); setReview(false) }} remove={remove} />}
       </Container>
-
-      {/* Нижняя панель на телефоне */}
-      {catalog && showCatalog && chosen.length > 0 && (
-        <div className="sticky bottom-0 z-20 border-t border-gray-200 bg-white/95 p-3 backdrop-blur lg:hidden" data-apps-bar>
-          {/* справа место под круглую кнопку Telegram сайта — иначе она закрывает «Установить» */}
-          <div className="mx-auto flex max-w-md items-center gap-3 pr-16">
-            <div className="min-w-0 flex-1"><div className="text-xs text-gray-500">{chosen.length} выбрано</div>{showPrice && <div className="text-lg font-bold text-gray-900">{rub(total)}</div>}</div>
-            {staffMode
-              ? <button type="button" onClick={staffInstall} disabled={sending} className="rounded-2xl bg-gray-900 px-5 py-3 font-semibold text-white disabled:opacity-50" data-mobile-install>{sending ? '…' : 'Установить'}</button>
-              : canOrder
-                ? <a href="#order" className="rounded-2xl bg-yellow-400 px-5 py-3 font-semibold text-gray-900">Оформить</a>
-                : supportPhone
-                  ? <a href={`tel:${supportPhone.replace(/[^\d+]/g, '')}`} className="rounded-2xl bg-yellow-400 px-5 py-3 font-semibold text-gray-900">Позвонить</a>
-                  : null}
-          </div>
-        </div>
-      )}
-
-      {askStaff && <StaffModal onClose={() => setAskStaff(false)} onSubmit={(code, data) => { setCatalog(data); setStaffCode(code); setAskStaff(false); setError(null) }} />}
-    </div>
-  )
-}
-
-function SummaryBody({ chosen, total, showPrice, canOrder, staffMode, sending, error, name, setName, phone, setPhone, consent, setConsent, onToggle, onRequest, onStaffInstall, canRequest }: {
-  chosen: PublicCatalogApp[]; total: number; showPrice: boolean; canOrder: boolean; staffMode: boolean; sending: boolean; error: string | null
-  name: string; setName: (v: string) => void; phone: string; setPhone: (v: string) => void; consent: boolean; setConsent: (v: boolean) => void
-  onToggle: (id: string) => void; onRequest: (e: React.FormEvent) => void; onStaffInstall: () => void; canRequest: boolean
-}) {
-  return (
-    <div>
-      <h3 className="text-lg font-bold text-gray-900">{staffMode ? 'Установка' : 'Заявка'}</h3>
-      {chosen.length === 0 ? <p className="mt-2 text-sm text-gray-500">Отметьте приложения слева — посчитаем стоимость.</p> : (
-        <ul className="mt-3 space-y-2">
-          {chosen.map(a => {
-            const r = resolveApp({ name: a.name, bundle_id: a.bundle_id, icon: a.icon_url })
-            return (
-              <li key={a.id} className="flex items-center gap-2.5 text-sm">
-                {r.icon ? <img src={r.icon} alt="" width={26} height={26} className="rounded-md bg-gray-100 object-cover" /> : <span style={{ background: `hsl(${r.hue} 45% 42%)` }} className="flex h-[26px] w-[26px] items-center justify-center rounded-md text-xs font-bold text-white">{r.letter}</span>}
-                <span className="min-w-0 flex-1 truncate text-gray-900">{a.name}</span>
-                <button type="button" onClick={() => onToggle(a.id)} aria-label={`Убрать ${a.name}`} className="rounded p-0.5 text-gray-400 hover:bg-gray-100 hover:text-gray-700">✕</button>
-              </li>
-            )
-          })}
-        </ul>
-      )}
-      {showPrice && <div className="mt-3 flex items-baseline justify-between border-t border-gray-100 pt-3"><span className="text-gray-500">Итого</span><span className="text-2xl font-bold text-gray-900" data-apps-total>{rub(total)}</span></div>}
-
-      {staffMode ? (
-        <>
-          <button type="button" onClick={onStaffInstall} disabled={!chosen.length || sending} className="mt-4 w-full rounded-2xl bg-gray-900 px-5 py-3.5 text-base font-semibold text-white transition hover:bg-gray-800 disabled:opacity-50" data-staff-install>
-            {sending ? 'Начинаем…' : chosen.length ? `Установить ${chosen.length}` : 'Выберите приложения'}
-          </button>
-          <p className="mt-2 text-xs text-gray-500">Откроется страница установки: вход в аккаунт TakeSmart и шаги по скачиванию.</p>
-        </>
-      ) : canOrder ? (
-        <form onSubmit={onRequest} className="mt-3">
-          <input value={name} onChange={e => setName(e.target.value)} required minLength={2} maxLength={80} autoComplete="name" placeholder="Ваше имя" className="w-full rounded-xl border border-gray-200 px-4 py-3 text-[15px] focus:border-yellow-400 focus:outline-none" data-apps-name />
-          <input value={phone} onChange={e => setPhone(e.target.value)} required type="tel" autoComplete="tel" placeholder="+7 900 000-00-00" className="mt-2 w-full rounded-xl border border-gray-200 px-4 py-3 text-[15px] focus:border-yellow-400 focus:outline-none" data-apps-phone />
-          <label className="mt-3 flex items-start gap-2.5 text-sm text-gray-600">
-            <input type="checkbox" checked={consent} onChange={e => setConsent(e.target.checked)} className="mt-0.5 h-4 w-4 shrink-0 accent-yellow-400" data-apps-consent />
-            <span>Согласен на <Link to="/personal-data" className="underline">обработку персональных данных</Link></span>
-          </label>
-          <button type="submit" disabled={!canRequest || sending} className="mt-4 w-full rounded-2xl bg-yellow-400 px-5 py-3.5 text-base font-semibold text-gray-900 transition hover:bg-yellow-300 disabled:opacity-50" data-apps-submit>{sending ? 'Отправляем…' : 'Оставить заявку'}</button>
-          <p className="mt-2 text-xs text-gray-500">Менеджер свяжется с вами, подтвердит оплату и поможет с установкой.</p>
-        </form>
-      ) : (
-        <p className="mt-3 text-sm text-gray-600" data-apps-no-requests>Эти приложения ставят в салоне TakeSmart. Отметьте нужное и приходите — или позвоните нам, подскажем.</p>
-      )}
-      {error && <p role="alert" className="mt-3 rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
-    </div>
-  )
-}
-
-function StaffModal({ onClose, onSubmit }: { onClose: () => void; onSubmit: (code: string, catalog: PublicCatalog) => void }) {
-  const [code, setCode] = useState('')
-  const [checking, setChecking] = useState(false)
-  const [err, setErr] = useState<string | null>(null)
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault()
-    const value = code.trim()
-    if (!value || checking) return
-    setChecking(true); setErr(null)
-    try { const data = await publicInstalls.staffCatalog(value); onSubmit(value, data) } catch (x) { setErr(x instanceof Error ? x.message : 'Не получилось проверить пароль') }
-    setChecking(false)
-  }
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
-  return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-0 sm:items-center sm:p-6" onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}>
-      <div role="dialog" aria-label="Режим сотрудника" className="w-full rounded-t-3xl bg-white p-6 shadow-2xl sm:max-w-sm sm:rounded-3xl">
-        <h3 className="text-lg font-bold text-gray-900">Режим сотрудника</h3>
-        <p className="mt-1 text-sm text-gray-600">Введите пароль менеджера, чтобы ставить приложения сразу. У покупателей этого пароля нет.</p>
-        <form onSubmit={submit}>
-          <input value={code} onChange={e => { setCode(e.target.value); setErr(null) }} type="password" autoFocus autoComplete="off" placeholder="Пароль менеджера" className={`mt-4 w-full rounded-xl border px-4 py-3 text-[15px] focus:border-yellow-400 focus:outline-none ${err ? 'border-red-300' : 'border-gray-200'}`} data-staff-code />
-          {err && <p role="alert" className="mt-2 text-sm text-red-600" data-staff-error>{err}</p>}
-          <div className="mt-4 flex gap-2">
-            <button type="button" onClick={onClose} className="flex-1 rounded-2xl border border-gray-200 px-4 py-3 font-medium text-gray-700">Отмена</button>
-            <button type="submit" disabled={!code.trim() || checking} className="flex-1 rounded-2xl bg-gray-900 px-4 py-3 font-semibold text-white disabled:opacity-50" data-staff-submit>{checking ? 'Проверяем…' : 'Войти'}</button>
-          </div>
-        </form>
-      </div>
     </div>
   )
 }

@@ -45,6 +45,10 @@ function ScrollToTop() {
  * (см. index.html).
  */
 const INTERNAL_ROUTE_PREFIXES = ['/admin', '/app', '/login', '/i/']
+// /app is the staff PWA, /apps is the public catalog.
+function isInternalRoute(path: string) {
+  return !/^\/apps\/?$/.test(path) && INTERNAL_ROUTE_PREFIXES.some(prefix => path.startsWith(prefix))
+}
 
 /**
  * SPA-трекинг для Яндекс.Метрики: первый просмотр отправляет сам сниппет в
@@ -60,7 +64,7 @@ function MetrikaRouteTracker() {
       return
     }
     // Не считаем внутренние инструменты (админка/PWA-заказы/вход) — только витрину.
-    if (INTERNAL_ROUTE_PREFIXES.some(p => location.pathname.startsWith(p))) return
+    if (isInternalRoute(location.pathname)) return
     ymHit(location.pathname + location.search)
   }, [location.pathname, location.search])
   return null
@@ -78,7 +82,7 @@ function VisitTracker() {
   const prevPath = useRef<string | null>(null)
   useEffect(() => {
     const path = location.pathname
-    if (INTERNAL_ROUTE_PREFIXES.some(p => path.startsWith(p))) {
+    if (isInternalRoute(path)) {
       // Ключ заказа из /i/<ключ> не должен попасть в «источник перехода» следующей страницы
       prevPath.current = path.startsWith('/i/') ? '/i' : path
       return
@@ -99,7 +103,7 @@ function VisitTracker() {
 function SeoTracker() {
   const { pathname, search } = useLocation()
   useEffect(() => {
-    if (INTERNAL_ROUTE_PREFIXES.some(p => pathname.startsWith(p))) return
+    if (isInternalRoute(pathname)) return
     let cancelled = false
     fetchSeoMeta(pathname, search).then(meta => { if (meta && !cancelled) applySeoMeta(meta) })
     return () => { cancelled = true }

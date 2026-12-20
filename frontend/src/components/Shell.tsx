@@ -18,7 +18,7 @@ import {
   type MenuBrandGroup,
 } from '../lib/catalogMenu'
 import { API_BASE_URL } from '../lib/config'
-import { useAppsMenuEnabled, usePreorderAvailable } from '../lib/preorder'
+import { usePreorderAvailable } from '../lib/preorder'
 import { useGta6Flags } from '../lib/gta6'
 
 // Подсказка о медленной загрузке: замеряем реальную задержку до нашего сервера
@@ -401,7 +401,6 @@ const legalDocumentPaths = ['/offer', '/privacy-policy', '/personal-data', '/coo
 
 function MobileMenu({ isOpen, onClose }: { isOpen: boolean; onClose: () => void }) {
   const preorderAvailable = usePreorderAvailable()
-  const appsMenu = useAppsMenuEnabled()
   const gta6Menu = useGta6Flags().menu
   const [categories, setCategories] = useState<MenuCategory[]>([])
   const [groupsByCat, setGroupsByCat] = useState<Record<string, MenuBrandGroup[]>>({})
@@ -487,7 +486,7 @@ function MobileMenu({ isOpen, onClose }: { isOpen: boolean; onClose: () => void 
                 ...(preorderAvailable ? [{ to: '/preorder', label: 'Предзаказ новинок' }] : []),
                 { to: '/delivery', label: 'Доставка и оплата' },
                 { to: '/trade-in', label: 'Trade-in' },
-                ...(appsMenu ? [{ to: '/apps', label: 'Приложения на iPhone' }] : []),
+                { to: '/apps', label: 'Скачать приложения' },
                 { to: '/cart', label: 'Корзина' },
               ].map(item => (
                 <NavLink
@@ -728,7 +727,6 @@ function CookieConsent() {
 
 export function Shell({ children }: PropsWithChildren) {
   const preorderAvailable = usePreorderAvailable()
-  const appsMenu = useAppsMenuEnabled()
   const gta6Menu = useGta6Flags().menu
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [scrolled, setScrolled] = useState(false)
@@ -794,9 +792,7 @@ export function Shell({ children }: PropsWithChildren) {
             
             {/* Desktop nav */}
             <nav className="hidden items-center gap-4 lg:flex xl:gap-6">
-              {/* На ноутбуках 1024–1279 px меню тесно: «Главная» (туда ведёт логотип) и «Заявка»
-                  (её дублирует кнопка корзины справа) остаются только на широких экранах */}
-              <NavItem to="/" label="Главная" className="hidden xl:block" />
+              <NavItem to="/" label="Главная" className="hidden 2xl:block" />
               <CatalogMegaMenu />
               {gta6Menu && (
                 <NavLink
@@ -819,9 +815,8 @@ export function Shell({ children }: PropsWithChildren) {
               )}
               <NavItem to="/delivery" label="Доставка" />
               <NavItem to="/trade-in" label="Trade-in" />
-              {/* На ноутбуках 1024–1279 px лишний пункт сжимает поиск до иконки — там ссылка есть в подвале */}
-              {appsMenu && <NavItem to="/apps" label="Приложения" className="hidden xl:block" />}
-              <NavItem to="/cart" label="Заявка" className="hidden xl:block" />
+              <NavItem to="/apps" label="Скачать приложения" className="whitespace-nowrap" />
+              <NavItem to="/cart" label="Заявка" className="hidden 2xl:block" />
             </nav>
 
             {/* Desktop search */}
@@ -1013,7 +1008,7 @@ export function Shell({ children }: PropsWithChildren) {
                     { label: 'Гарантия', to: '/delivery#warranty' },
                     { label: 'Рассрочка', to: '/delivery#installment' },
                     { label: 'Trade-in', to: '/trade-in' },
-                    ...(appsMenu ? [{ label: 'Приложения на iPhone', to: '/apps' }] : []),
+                    { label: 'Скачать приложения', to: '/apps' },
                     { label: 'Контакты', to: '/#contacts' },
                   ].map(item => (
                     <li key={item.to}>
@@ -1112,7 +1107,7 @@ export function Shell({ children }: PropsWithChildren) {
         target="_blank"
         rel="noopener noreferrer"
         className={`fixed bottom-5 right-4 z-30 h-12 w-12 items-center justify-center rounded-full bg-[#0088cc] text-white shadow-lg transition-transform hover:scale-110 hover:shadow-xl sm:bottom-6 sm:right-6 sm:h-14 sm:w-14 ${
-          isLegalDocument ? 'hidden sm:flex' : 'flex'
+          pathname === '/apps' ? 'hidden' : isLegalDocument ? 'hidden sm:flex' : 'flex'
         }`}
       >
         <TelegramIcon className="h-6 w-6 sm:h-7 sm:w-7" />

@@ -3,8 +3,6 @@ import { useAuth } from '../lib/auth'
 import { authFetch } from '../lib/adminSession'
 import { API_BASE_URL } from '../lib/config'
 import { PricesPanel } from './PricesPanel'
-import { IphoneTab } from './IphoneTab'
-import { useStations } from '../lib/installStations'
 import { OrderComments, LastCommentLine } from '../components/OrderComments'
 import { commentsPreview, type OrderComment, type OrderCommentPreview, type OrderCommentsRequest } from '../components/orderCommentData'
 
@@ -989,20 +987,19 @@ function OrdersFeed() {
   )
 }
 
-// ── Нижний таб-бар PWA: «Заказы» + «Цены» + «iPhone» ────────────────────────────
-type AppTab = 'orders' | 'prices' | 'iphone'
+// ── Нижний таб-бар PWA: «Заказы» + «Цены» ────────────────────────────
+type AppTab = 'orders' | 'prices'
 const TAB_KEY = 'takesmart_app_tab'
-const TABS: readonly AppTab[] = ['orders', 'prices', 'iphone']
+const TABS: readonly AppTab[] = ['orders', 'prices']
 
-function AppTabBar({ tab, onTab, pricesBadge, phoneConnected }: { tab: AppTab; onTab: (t: AppTab) => void; pricesBadge: number; phoneConnected: boolean }) {
+function AppTabBar({ tab, onTab, pricesBadge }: { tab: AppTab; onTab: (t: AppTab) => void; pricesBadge: number }) {
   const tabs: { key: AppTab; icon: string; label: string }[] = [
     { key: 'orders', icon: '📦', label: 'Заказы' },
     { key: 'prices', icon: '🏷', label: 'Цены' },
-    { key: 'iphone', icon: '📱', label: 'iPhone' },
   ]
   return (
     <nav aria-label="Разделы приложения" className="fixed inset-x-0 bottom-0 z-40 border-t border-white/10 bg-slate-950/90 backdrop-blur-xl" style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}>
-      <div className="mx-auto grid max-w-xl grid-cols-4">
+      <div className="mx-auto grid max-w-xl grid-cols-2">
         {tabs.map((t) => {
           const active = tab === t.key
           return (
@@ -1015,17 +1012,11 @@ function AppTabBar({ tab, onTab, pricesBadge, phoneConnected }: { tab: AppTab; o
                     {pricesBadge > 99 ? '99+' : pricesBadge}
                   </span>
                 )}
-                {t.key === 'iphone' && phoneConnected && <span aria-label="iPhone подключён" className="absolute -right-1.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-emerald-400 ring-2 ring-slate-950" />}
               </span>
               {t.label}
             </button>
           )
         })}
-        <a href="/api/v1/admin/visits" target="_blank" rel="noopener"
-          className="flex flex-col items-center gap-0.5 py-2 text-[11px] font-medium text-slate-400 hover:text-slate-200 focus-visible:ring-2 focus-visible:ring-yellow-400/70">
-          <span aria-hidden="true" className="text-xl leading-none">📅</span>
-          Заявки
-        </a>
       </div>
     </nav>
   )
@@ -1048,14 +1039,6 @@ function AppShell() {
   const [pricesMounted, setPricesMounted] = useState(tab === 'prices')
   if (tab === 'prices' && !pricesMounted) setPricesMounted(true)
   const [pricesDirty, setPricesDirty] = useState(0)
-  // Помощники на Mac опрашиваются всегда: подключили к Mac новый iPhone — сами
-  // открываем вкладку «iPhone» с его приложениями. Тот же телефон второй раз не дёргает.
-  const { stations, connectedUdid } = useStations()
-  const [seenUdid, setSeenUdid] = useState<string | null>(null)
-  if (connectedUdid !== seenUdid) {
-    setSeenUdid(connectedUdid)
-    if (connectedUdid) setTab('iphone')
-  }
 
   return (
     <div className="min-h-[100dvh] bg-slate-950">
@@ -1065,8 +1048,7 @@ function AppShell() {
           <PricesPanel onDirtyChange={setPricesDirty} />
         </div>
       )}
-      {tab === 'iphone' && <div className="pb-[calc(64px+env(safe-area-inset-bottom))]"><IphoneTab stations={stations} /></div>}
-      <AppTabBar tab={tab} onTab={setTab} pricesBadge={pricesDirty} phoneConnected={Boolean(connectedUdid)} />
+      <AppTabBar tab={tab} onTab={setTab} pricesBadge={pricesDirty} />
     </div>
   )
 }

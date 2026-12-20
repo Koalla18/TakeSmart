@@ -18,7 +18,7 @@ import { ADMIN_NAV, ADMIN_SECTION_META, CATEGORY_SEGMENTS, isAdminSection, type 
 import { CommandPalette, type PaletteItem } from './admin/CommandPalette'
 import { OverviewTab } from './admin/OverviewTab'
 import { PreorderSection } from './admin/PreorderSection'
-import { InstallsSection } from './admin/InstallsSection'
+import { AppBundles } from './admin/AppBundles'
 import { Gta6Section } from './admin/Gta6Section'
 import { AvitoBotSection } from './admin/AvitoBotSection'
 import { PriceCommandBar } from '../components/PriceCommand'
@@ -420,6 +420,12 @@ export function AdminPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const tabParam = searchParams.get('tab')
   const activeTab: TabType = isAdminSection(tabParam) ? tabParam : 'overview'
+  useEffect(() => {
+    // Retired section bookmarks and old notifications should land on a clean overview.
+    if (isAuthenticated && (tabParam === 'installs' || tabParam === 'visits')) {
+      setSearchParams({}, { replace: true })
+    }
+  }, [isAuthenticated, tabParam, setSearchParams])
   const setActiveTab = (tab: TabType) => {
     if (tab === activeTab) return
     setSearchParams(tab === 'overview' ? {} : { tab })
@@ -1096,15 +1102,6 @@ export function AdminPage() {
         onOpenSearch={() => setPaletteOpen(true)}
         onLogout={() => { logout(); navigate('/login') }}
       >
-        {activeTab === 'visits' && (
-          <iframe
-            title="Заявки на визит"
-            src="/api/v1/admin/visits/embedded"
-            className={`block w-full border-0 ${layout === 'dock'
-              ? 'h-[calc(100dvh-10.75rem-env(safe-area-inset-bottom))] sm:h-[calc(100dvh-11.75rem-env(safe-area-inset-bottom))]'
-              : 'h-[calc(100dvh-5rem)] lg:h-[calc(100dvh-1.5rem)]'}`}
-          />
-        )}
         {/* ============ OVERVIEW ============ */}
         {activeTab === 'overview' && (
           <OverviewTab
@@ -1350,10 +1347,9 @@ export function AdminPage() {
           />
         )}
 
-        {activeTab === 'installs' && <InstallsSection authFetch={authFetch} />}
-
         {activeTab === 'avito' && <AvitoBotSection authFetch={authFetch} />}
 
+        {activeTab === 'bundles' && <AppBundles authFetch={authFetch} />}
         {activeTab === 'gta6' && (
           <Gta6Section
             products={products}
