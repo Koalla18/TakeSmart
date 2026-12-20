@@ -39,21 +39,26 @@ def client(monkeypatch):
     assert store["installs_config"] == {"menu_link": False, "storefront_enabled": False}
 
 
-def test_no_access_without_owner(client):
+def test_unlisted_storefront_does_not_grant_owner_access(client):
     client.app.dependency_overrides.clear()
     assert client.get(ADMIN).status_code in {401, 403}
     assert client.put(ADMIN, json={"bundles": [], "revision": 0}).status_code in {401, 403}
-    assert client.get(BASE).status_code in {401, 403}
+    assert client.get(BASE).status_code == 200
+    assert client.get(BASE + "/owner").status_code in {401, 403}
     client.app.dependency_overrides[get_current_admin] = lambda: SimpleNamespace(username="staff")
-    assert client.get(BASE).status_code == client.get(ADMIN).status_code == 403
+    assert client.get(BASE).status_code == 200
+    assert client.get(BASE + "/owner").status_code == client.get(ADMIN).status_code == 403
     assert client.put(ADMIN, json={"bundles": [], "revision": 0}).status_code == 403
 
 
-def test_owner_preview(client):
+def test_unlisted_catalog(client):
+    assert client.get(BASE + "/owner").json() == {"owner": True}
+    client.app.dependency_overrides.clear()
+    assert "noindex" in client.get(BASE).headers["x-robots-tag"]
     assert "no-store" in client.get(BASE).headers["cache-control"]
     result = client.get(BASE).json()
     assert result["bundles"] == [] and result["unit_price"] == 500
-    assert "revision" not in result
+    assert set(result) == {"unit_price", "bundles", "apps"}
     assert len(result["apps"]) == len(api.APPS)
     assert {a["id"] for a in result["apps"]} >= {"online", "strata12", "vk_ole", "wildberries"}
 
@@ -67,7 +72,9 @@ def test_lifecycle_and_stale_edits(client):
     published = {**draft, "price": 990, "published": True}
     assert client.put(ADMIN, json={"revision": 1, "bundles": [published, sample()]}).status_code == 200
     assert client.put(ADMIN, json={"revision": 1, "bundles": []}).status_code == 409
+    admin = client.app.dependency_overrides.pop(get_current_admin)
     assert client.get(BASE).json()["bundles"] == [published]
+    client.app.dependency_overrides[get_current_admin] = admin
     assert client.put(ADMIN, json={"revision": 2, "bundles": [draft]}).status_code == 200
     assert client.get(BASE).json()["bundles"] == []
     assert client.put(ADMIN, json={"revision": 3, "bundles": []}).status_code == 200
@@ -93,6 +100,6 @@ def test_no_ambiguous_live_price(client):
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("anyio_backend", ["asyncio"])
-async def test_private_apps_and_staff_pwa(client, anyio_backend):
+async def test_noindex_apps_and_staff_pwa(client, anyio_backend):
     assert "noindex" in (await seo._build("/apps", {})).robots
     assert "noindex" in (await seo._build("/app", {})).robots

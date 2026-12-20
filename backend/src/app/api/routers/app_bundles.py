@@ -1,4 +1,4 @@
-"""Приватная витрина и настройки наборов TakeSmart."""
+"""Витрина по прямой ссылке и закрытые настройки наборов TakeSmart."""
 from __future__ import annotations
 
 from base64 import b64decode
@@ -113,8 +113,16 @@ async def _read(uow: UnitOfWork) -> BundleSettings:
     return BundleSettings(revision=0, bundles=[]) if raw is None else BundleSettings.model_validate(raw)
 
 
-@router.get("", response_model=Catalog, dependencies=ADMIN)
-async def public_catalog() -> Catalog:
+@router.get("/owner", dependencies=ADMIN)
+async def owner_access() -> dict[str, bool]:
+    return {"owner": True}
+
+
+@router.get("", response_model=Catalog)
+async def public_catalog(response: Response) -> Catalog:
+    # Unlisted retail catalog. Never include drafts, configuration or partner pricing.
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Robots-Tag"] = "noindex, nofollow"
     async with UnitOfWork() as uow:
         catalog = _catalog(await _read(uow))
     return Catalog(unit_price=catalog.unit_price, apps=catalog.apps,
