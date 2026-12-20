@@ -275,6 +275,14 @@ export function AppsPage() {
             <li><strong>Получите инструкцию</strong>Менеджер пришлёт персональную ссылку AppDostup. Откройте её на iPhone и следуйте инструкции.</li>
           </ol>
         </section>
+        <aside aria-labelledby="downloads-rights" className="mt-8 border-t border-gray-200 pt-5 text-sm leading-6 text-gray-600">
+          <h3 id="downloads-rights" className="mb-1 font-semibold text-gray-800">Права на логотипы и товарные знаки</h3>
+          <p>
+            Исключительные права на логотипы, значки приложений и товарные знаки в каталоге принадлежат соответствующим правообладателям.
+            TakeSmart не претендует на эти права и использует обозначения для идентификации приложений.
+            Само по себе размещение этих обозначений не свидетельствует о партнёрстве с правообладателями или об одобрении ими услуг TakeSmart.
+          </p>
+        </aside>
         {cart.count > 0 && (
           <div className="downloads-dock">
             <button className="downloads-review" onClick={() => setReview(true)} aria-haspopup="dialog">
