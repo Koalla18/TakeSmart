@@ -1,8 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { useAuth } from '../lib/auth'
-import { authFetch } from '../lib/adminSession'
 import { BundleCover } from '../components/BundleCover'
-import { PartnerPanel } from '../components/PartnerPanel'
 import { Container } from '../components/ui/Layout'
 import {
   ArrowRightIcon, CheckIcon, ChevronDownIcon, CloseIcon, GridIcon,
@@ -10,7 +7,7 @@ import {
 } from '../components/ui/Icons'
 import {
   catalogUrl, emptyChoice, filterApps, iconUrl, itemsIn, money, prepareInquiry, summarize, toggleBundle, toggleId,
-  type Catalog, type Choice, type Summary,
+  promoPattern, type Catalog, type Choice, type Summary, type PromoQuote,
 } from '../lib/appDownloads'
 import './AppsPage.css'
 
@@ -36,8 +33,9 @@ function PhoneArtwork() {
   )
 }
 
-function Selection({ catalog, cart, remove, clear, close, owner }: {
-  owner: boolean
+function Selection({ catalog, cart, remove, clear, close, promo, onPromo }: {
+  promo: PromoQuote | null
+  onPromo: (value: PromoQuote | null) => void
   catalog: Catalog
   cart: Summary
   remove: (kind: keyof Choice, id: string) => void
@@ -46,7 +44,45 @@ function Selection({ catalog, cart, remove, clear, close, owner }: {
 }) {
   const ref = useRef<HTMLDialogElement>(null)
   const [copied, setCopied] = useState('')
-  const inquiry = prepareInquiry(catalog, cart)
+  const [code, setCode] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [issue, setIssue] = useState('')
+  const inquiry = prepareInquiry(catalog, cart, promo)
+  function drop(kind: keyof Choice, id: string) {
+    setCopied('')
+    setIssue('')
+    if (promo) setCode(promo.code)
+    remove(kind, id)
+  }
+  async function apply() {
+    if (busy) return
+    if (!promoPattern.test(code.trim())) return setIssue('Проверьте промокод. Нужно от 3 до 32 символов без пробелов.')
+    setBusy(true)
+    setIssue('')
+    const controller = new AbortController()
+    const timeout = window.setTimeout(() => controller.abort(), 10000)
+    try {
+      const res = await fetch(catalogUrl + '/promo', {
+        method: 'POST', credentials: 'omit', cache: 'no-store', signal: controller.signal,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: code.trim(), packs: cart.packs.map(b => b.id), singles: cart.singles.map(a => a.id) }),
+      })
+      const result = await res.json()
+      if (res.status === 400 && typeof result.detail === 'string') return setIssue(result.detail)
+      if (res.status === 409 || (res.ok && result.subtotal !== cart.total)) return setIssue('Каталог изменился. Обновите страницу.')
+      if (!res.ok || result.code !== code.trim().toUpperCase() || !Number.isSafeInteger(result.discount)
+        || result.discount <= 0 || result.total < 0 || result.total !== cart.total - result.discount) throw Error()
+      if (ref.current?.open) {
+        setCopied('')
+        onPromo(result)
+      }
+    } catch {
+      setIssue('Не удалось проверить промокод. Попробуйте ещё раз.')
+    } finally {
+      window.clearTimeout(timeout)
+      setBusy(false)
+    }
+  }
   useEffect(() => {
     const dialog = ref.current!
     const overflow = document.body.style.overflow
@@ -70,45 +106,52 @@ function Selection({ catalog, cart, remove, clear, close, owner }: {
       onCancel={close} onClick={e => { if (e.target === e.currentTarget) close() }}>
       <div className="downloads-sheet-content">
         <header>
-          <h2 id="downloads-list">Корзина <span>{cart.count}</span></h2>
-          <button onClick={close} aria-label="Закрыть список"><CloseIcon className="h-5 w-5" /></button>
+          <h2 id="downloads-list">Корзина</h2>
+          <button className="cart-clear" onClick={clear}>Очистить</button>
+          <button onClick={close} aria-label="Закрыть корзину"><CloseIcon className="h-5 w-5" /></button>
         </header>
         <ul>
           {cart.packs.map(pack => (
-            <li key={pack.id}>
-              <div className="flex-1"><strong>{pack.name} · {money(pack.price)}</strong>
-                <small className="block text-gray-500">{itemsIn(catalog, pack.app_ids).map(a => a.name).join(', ')}</small></div>
-              <button onClick={() => { setCopied(''); remove('packs', pack.id) }} aria-label={'Убрать набор ' + pack.name}>
-                <CloseIcon className="h-4 w-4" />
-              </button>
+            <li key={pack.id} className="cart-bundle">
+              <div className="cart-line">
+                <strong>Набор «{pack.name}»</strong><b>{money(pack.price)}</b>
+                <button onClick={() => drop('packs', pack.id)} aria-label={'Убрать набор ' + pack.name}><CloseIcon className="h-4 w-4" /></button>
+              </div>
+              {itemsIn(catalog, pack.app_ids).map(app =>
+                <div className="cart-member" key={app.id}><img alt="" src={iconUrl(app.id)} width="24" height="24" />{app.name}</div>)}
             </li>
           ))}
           {cart.singles.map(app => (
-            <li key={app.id}>
-              <img alt="" src={iconUrl(app.id)} width="42" height="42" />
-              <div className="flex-1"><strong>{app.name}</strong><small className="block">{money(catalog.unit_price)}</small></div>
-              <button onClick={() => { setCopied(''); remove('singles', app.id) }} aria-label={'Убрать ' + app.name}>
-                <CloseIcon className="h-4 w-4" />
-              </button>
+            <li key={app.id} className="cart-line">
+              <img alt="" src={iconUrl(app.id)} width="36" height="36" />
+              <strong>{app.name}</strong><b>{money(catalog.unit_price)}</b>
+              <button onClick={() => drop('singles', app.id)} aria-label={'Убрать ' + app.name}><CloseIcon className="h-4 w-4" /></button>
             </li>
           ))}
         </ul>
         <footer>
-          {cart.saved > 0 && <div className="mb-2 text-sm text-emerald-700">Экономия {money(cart.saved)}</div>}
-          <div className="mb-3 flex items-center justify-between">
-            <strong className="text-xl">Итого {money(cart.total)}</strong>
-            <button className="text-sm text-gray-600" onClick={clear}>Очистить</button>
+          {promo ? <div className="cart-applied" role="status">
+            <CheckIcon className="h-5 w-5 shrink-0" /><strong>{promo.code}</strong>
+            <button onClick={() => { onPromo(null); setCode(''); setCopied('') }}>Убрать</button>
+          </div> : <form className="cart-code" onSubmit={e => { e.preventDefault(); void apply() }}>
+            <input aria-label="Промокод" placeholder="Промокод" autoComplete="off" spellCheck={false}
+              value={code} disabled={busy} maxLength={32} onChange={e => { setCode(e.target.value); setIssue('') }} />
+            <button type="submit" disabled={!code.trim() || busy}>{busy ? 'Проверяем…' : 'Применить'}</button>
+          </form>}
+          {issue && <div role="alert" className="mt-2 text-sm text-red-700">{issue}</div>}
+          <div className="cart-summary" aria-live="polite">
+            {(cart.saved > 0 || promo) && <div>По отдельности <span>{money(cart.total + cart.saved)}</span></div>}
+            {cart.saved > 0 && <div className="cart-saving">Скидка за {cart.packs.length === 1 ? 'набор' : 'наборы'} <span>−{money(cart.saved)}</span></div>}
+            {promo && <div className="cart-saving">По промокоду <span>−{money(promo.discount)}</span></div>}
+            <div className="cart-total">Итого <span>{money(promo?.total ?? cart.total)}</span></div>
           </div>
-          {owner && <PartnerPanel key={JSON.stringify([cart.packs.map(b => b.id), cart.singles.map(a => a.id)])}
-            selected={[...itemsIn(catalog, [...cart.included]), ...cart.singles]} />}
-          <p>В Telegram откроется готовый список. Отправьте его менеджеру TakeSmart, чтобы подтвердить наличие и получить ссылку на установку.</p>
-          <a className="downloads-primary" href={inquiry.href} target="_blank" rel="noopener noreferrer">
+          <a className="downloads-primary" href={busy ? undefined : inquiry.href} aria-disabled={busy} target="_blank" rel="noopener noreferrer">
             <TelegramIcon /> Продолжить в Telegram
           </a>
-          <button className="downloads-copy" onClick={copy} aria-live="polite">
-            {copied === inquiry.text ? 'Список скопирован' : 'Скопировать список'}
+          <button className="downloads-copy" disabled={busy} onClick={copy} aria-live="polite">
+            {copied === inquiry.text ? 'Заказ скопирован' : 'Скопировать заказ'}
           </button>
-          {copied === 'manual' && <textarea aria-label="Скопируйте список вручную" readOnly value={inquiry.text} onFocus={e => e.target.select()} />}
+          {copied === 'manual' && <textarea aria-label="Скопируйте заказ вручную" readOnly value={inquiry.text} onFocus={e => e.target.select()} />}
         </footer>
       </div>
     </dialog>
@@ -116,17 +159,6 @@ function Selection({ catalog, cart, remove, clear, close, owner }: {
 }
 
 export function AppsPage() {
-  const { token } = useAuth()
-  const [verifiedToken, setVerifiedToken] = useState<string | null>(null)
-  useEffect(() => {
-    if (!token) return
-    const controller = new AbortController()
-    authFetch(catalogUrl + '/owner', { signal: controller.signal, cache: 'no-store' })
-      .then(res => res.ok ? res.json() : null)
-      .then(result => { if (result?.owner && !controller.signal.aborted) setVerifiedToken(token) })
-      .catch(() => { /* Owner tools are optional for shoppers. */ })
-    return () => controller.abort()
-  }, [token])
   useEffect(() => {
     const robots = document.createElement('meta')
     robots.name = 'robots'
@@ -142,6 +174,8 @@ export function AppsPage() {
   const [query, setQuery] = useState('')
   const [alphabetical, setAlphabetical] = useState(false)
   const [selected, setSelected] = useState(emptyChoice)
+  const [promotion, setPromotion] = useState<{ selection: Choice; quote: PromoQuote } | null>(null)
+  const promo = promotion?.selection === selected ? promotion.quote : null
   const [review, setReview] = useState(false)
   const search = useRef<HTMLInputElement>(null)
   const guide = useRef<HTMLElement>(null)
@@ -305,12 +339,13 @@ export function AppsPage() {
               <span className="downloads-stack" aria-hidden="true">
                 {icons.map(id => <img alt="" key={id} width="36" height="36" src={iconUrl(id)} />)}
               </span>
-              <span aria-live="polite">Итого <b>{money(cart.total)}</b></span>
+              <span aria-live="polite">Итого <b>{money(promo?.total ?? cart.total)}</b></span>
               <span className="downloads-primary">Корзина · {cart.count} <ArrowRightIcon className="h-4 w-4" /></span>
             </button>
           </div>
         )}
-        {review && <Selection owner={!!token && token === verifiedToken} catalog={catalog} cart={cart} close={() => setReview(false)}
+        {review && <Selection promo={promo} onPromo={quote => setPromotion(quote ? { selection: selected, quote } : null)}
+          catalog={catalog} cart={cart} close={() => setReview(false)}
           clear={() => { setSelected(emptyChoice); setReview(false) }} remove={remove} />}
       </Container>
     </div>

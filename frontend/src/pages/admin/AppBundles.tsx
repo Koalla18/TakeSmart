@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { catalogUrl, filterApps, iconUrl, itemsIn, money, toggleId, type AdminCatalog, type Bundle } from '../../lib/appDownloads'
+import { catalogUrl, filterApps, iconUrl, itemsIn, money, toggleId, promoPattern, type AdminCatalog, type Bundle, type Promotion } from '../../lib/appDownloads'
 import { BundleCover } from '../../components/BundleCover'
 import { designs, makeBanner } from '../../lib/bundleArtwork'
 import { PartnerPanel } from '../../components/PartnerPanel'
@@ -11,6 +11,76 @@ const panel = 'rounded-3xl border border-white/10 bg-[#18191f] p-4 sm:p-6'
 const field = 'w-full rounded-xl border border-white/15 bg-black/25 px-4 py-3 text-white outline-none focus:border-yellow-400'
 const secondary = 'rounded-xl bg-white/10 px-4 py-3 text-sm font-semibold text-white hover:bg-white/15 disabled:opacity-50'
 const primary = 'inline-flex items-center justify-center gap-2 rounded-xl bg-yellow-400 px-5 py-3 text-sm font-bold text-gray-950 hover:bg-yellow-300 disabled:opacity-50'
+
+function PromoManager({ promos, limit, saving, save }: {
+  promos: Promotion[]
+  limit: number
+  saving: boolean
+  save: (next: Promotion[]) => Promise<boolean>
+}) {
+  const [editing, setEditing] = useState('')
+  const [code, setCode] = useState('')
+  const [kind, setKind] = useState<Promotion['kind']>('percent')
+  const [value, setValue] = useState('')
+  const normalized = code.trim().toUpperCase()
+  const max = kind === 'percent' ? 100 : limit
+  const error = code && !promoPattern.test(code.trim()) ? 'От 3 до 32 символов. Используйте буквы, цифры, дефис или подчёркивание.'
+    : promos.some(p => p.code === normalized && p.code !== editing) ? 'Такой код уже существует.'
+    : !editing && promos.length >= 100 ? 'Уже создано 100 кодов. Удалите ненужные, чтобы добавить новый.'
+    : value && (!Number.isInteger(Number(value)) || Number(value) < 1 || Number(value) > max)
+      ? 'Введите целое число от 1 до ' + max + '.' : ''
+  function editPromo(item?: Promotion) {
+    setEditing(item?.code || '')
+    setCode(item?.code || '')
+    setValue(item ? String(item.value) : '')
+    setKind(item?.kind || 'percent')
+  }
+  async function submit() {
+    if (saving || !normalized || !value || error) return
+    const item = { code: normalized, kind, value: Number(value), enabled: true }
+    const next = editing ? promos.map(p => p.code === editing ? { ...item, enabled: p.enabled } : p) : [item, ...promos]
+    if (await save(next)) editPromo()
+  }
+  return <section className={panel}>
+    <h3 className="text-xl font-bold">Промокоды</h3>
+    <p className="mt-1 text-sm text-slate-300">Один код на всю корзину. Скидка действует и на наборы, пока вы не отключите код.</p>
+    <form onSubmit={e => { e.preventDefault(); void submit() }} className="mt-4">
+      <fieldset disabled={saving} className="flex min-w-0 flex-wrap items-end gap-3">
+        <label className="min-w-0 grow basis-48 text-sm">Промокод
+          <input className={field + ' mt-2 uppercase'} value={code} required maxLength={32} autoComplete="off" spellCheck={false}
+            onChange={e => setCode(e.target.value)} placeholder="TAKE10" />
+        </label>
+        <div className="flex grow basis-44 items-end gap-2">
+          <label className="min-w-0 flex-1 text-sm">Скидка
+            <input className={field + ' mt-2'} type="number" inputMode="numeric" required min={1} max={max} step={1}
+              value={value} onChange={e => setValue(e.target.value)} placeholder={kind === 'percent' ? '10' : '100'} />
+          </label>
+          <select aria-label="Вид скидки" className="h-12 rounded-xl border border-white/15 bg-[#121317] px-3 text-white"
+            value={kind} onChange={e => setKind(e.target.value === 'rub' ? 'rub' : 'percent')}>
+            <option value="percent">%</option><option value="rub">₽</option>
+          </select>
+        </div>
+        <button className={primary} disabled={!!error || !normalized || !value}>{editing ? 'Сохранить' : 'Создать промокод'}</button>
+        {editing && <button className={secondary} type="button" onClick={() => editPromo()}>Отмена</button>}
+      </fieldset>
+      {error && <div role="alert" className="mt-2 text-sm text-red-300">{error}</div>}
+    </form>
+    {promos.length > 0 && <ul className="mt-5 divide-y divide-white/10">
+      {promos.map(p => <li key={p.code} className="flex flex-wrap items-center gap-3 py-3">
+        <strong className="break-all">{p.code}</strong>
+        <b className="text-yellow-300">−{p.kind === 'rub' ? money(p.value) : p.value + '%'}</b>
+        <span className={p.enabled ? 'text-sm text-emerald-300' : 'text-sm text-slate-400'}>{p.enabled ? 'Активен' : 'Отключён'}</span>
+        <div className="ml-auto flex flex-wrap gap-2">
+          <button disabled={saving || !!editing} className={secondary} onClick={() => editPromo(p)}>Изменить</button>
+          <button className={secondary} disabled={saving || !!editing}
+            onClick={() => save(promos.map(item => item === p ? { ...p, enabled: !p.enabled } : item))}>{p.enabled ? 'Отключить' : 'Включить'}</button>
+          <button disabled={saving || !!editing} className="p-2 text-sm text-red-300 disabled:opacity-50"
+            onClick={() => { if (window.confirm('Удалить промокод «' + p.code + '»?')) void save(promos.filter(item => item !== p)) }}>Удалить</button>
+        </div>
+      </li>)}
+    </ul>}
+  </section>
+}
 
 export function AppBundles({ authFetch }: { authFetch: AuthFetch }) {
   const [data, setData] = useState<AdminCatalog>()
@@ -46,19 +116,35 @@ export function AppBundles({ authFetch }: { authFetch: AuthFetch }) {
     }
     const bundles = remove ? others : others.length === data.bundles.length ? [item, ...others]
       : data.bundles.map(b => b.id === item.id ? item : b)
+    if (await persist(bundles)) edit()
+  }
+
+  async function persist(bundles: Bundle[], promos?: Promotion[]) {
+    if (!data || saving) return false
     setSaving(true)
     setError('')
     try {
       const res = await authFetch(endpoint, {
         method: 'PUT', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ bundles, revision: data.revision }),
+        body: JSON.stringify({ bundles, promos, revision: data.revision }),
       })
-      if (res.status === 409) return setError('Другой сотрудник изменил наборы. Обновите список и повторите правки.')
-      if (res.status === 422) return setError('Проверьте название, цену и состав набора.')
+      if (res.status === 409) {
+        setError('Настройки изменились. Обновите список и повторите правки.')
+        return false
+      }
+      if (res.status === 422) {
+        setError(promos ? 'Проверьте код и размер скидки.' : 'Проверьте название, цену и состав набора.')
+        return false
+      }
       if (!res.ok) throw Error()
-      setData(await res.json())
-      edit()
-    } catch { setError('Сохранение не подтверждено. Проверьте соединение и обновите список.') }
+      const updated = await res.json()
+      if (promos && !Array.isArray(updated.promos)) throw Error()
+      setData(updated)
+      return true
+    } catch {
+      setError('Сохранение не подтверждено. Проверьте соединение и обновите список.')
+      return false
+    }
     finally { setSaving(false) }
   }
   const warning = error && <div role="alert" className="rounded-xl bg-red-500/10 p-4 text-red-200">{error}
@@ -77,6 +163,10 @@ export function AppBundles({ authFetch }: { authFetch: AuthFetch }) {
         })}><PlusIcon /> Создать набор</button>
       </div>
       {warning}
+      {Array.isArray(data.promos)
+        ? <PromoManager promos={data.promos} limit={data.apps.length * data.unit_price} saving={saving}
+            save={promos => persist(data.bundles, promos)} />
+        : <p>Настройка промокодов появится после обновления сервера.</p>}
       <section className={panel}>
         <h3 className="mb-2 text-lg font-bold">AppDostup</h3>
         {data.partner_configured ? <PartnerPanel /> :

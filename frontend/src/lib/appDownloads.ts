@@ -3,7 +3,10 @@ import { API_BASE_URL } from './config'
 export type DownloadApp = { id: string; name: string; category: string; aliases: string }
 export type Bundle = { id: string; name: string; app_ids: string[]; price: number; published: boolean; theme?: 'gold' | 'ocean' | 'lilac'; banner?: string | null }
 export type Catalog = { apps: DownloadApp[]; bundles: Bundle[]; unit_price: number }
-export type AdminCatalog = Catalog & { revision: number; partner_configured: boolean }
+export type Promotion = { code: string; kind: 'percent' | 'rub'; value: number; enabled: boolean }
+export type PromoQuote = { code: string; subtotal: number; discount: number; total: number }
+export const promoPattern = /^[A-Za-zА-Яа-яЁё0-9_-]{3,32}$/
+export type AdminCatalog = Catalog & { promos: Promotion[]; revision: number; partner_configured: boolean }
 export const catalogUrl = API_BASE_URL + '/api/settings/app-bundles'
 export const iconUrl = (id: string) => '/app-icons/appdostup/' + encodeURIComponent(id) + '.png'
 export const money = (price: number) => price.toLocaleString('ru-RU') + '\u00a0₽'
@@ -59,12 +62,14 @@ export function summarize(catalog: Catalog, selection: Choice) {
 export type Summary = ReturnType<typeof summarize>
 
 // The draft is never a paid order. Future partner checkout must recalculate prices on the server.
-export function prepareInquiry(catalog: Catalog, cart: Summary) {
+export function prepareInquiry(catalog: Catalog, cart: Summary, quote?: PromoQuote | null) {
+  const promo = quote?.subtotal === cart.total ? quote : null
   const lines = [
     ...cart.packs.map(b => '«' + b.name + '» (' + itemsIn(catalog, b.app_ids).map(a => a.name).join(', ') + ') — ' + money(b.price)),
     ...cart.singles.map(a => a.name + ' — ' + money(catalog.unit_price)),
   ]
   const text = ['Здравствуйте! Хочу установить приложения на iPhone.', ...lines,
-    'Итого ' + money(cart.total) + '. Подтвердите, пожалуйста, доступность.'].join('\n')
+    ...(promo ? ['Промокод ' + promo.code + ' · −' + money(promo.discount)] : []),
+    'Итого ' + money(promo?.total ?? cart.total) + '. Подтвердите, пожалуйста, доступность.'].join('\n')
   return { text, href: 'https://t.me/takesmart_manager?text=' + encodeURIComponent(text) }
 }
