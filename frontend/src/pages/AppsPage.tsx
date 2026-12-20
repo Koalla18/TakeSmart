@@ -1,4 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
+import { Navigate } from 'react-router-dom'
+import { useAuth } from '../lib/auth'
+import { authFetch } from '../lib/adminSession'
 import { Container } from '../components/ui/Layout'
 import {
   ArrowRightIcon, CheckIcon, ChevronDownIcon, CloseIcon, GridIcon,
@@ -109,6 +112,12 @@ function Selection({ catalog, cart, remove, clear, close }: {
 }
 
 export function AppsPage() {
+  const { isAuthenticated } = useAuth()
+  return isAuthenticated ? <Preview /> : <Navigate replace to="/" />
+}
+
+function Preview() {
+  const [denied, setDenied] = useState(false)
   const [catalog, setCatalog] = useState<Catalog>()
   const [failed, setFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)
@@ -122,13 +131,18 @@ export function AppsPage() {
   const guide = useRef<HTMLElement>(null)
   useEffect(() => {
     const controller = new AbortController()
-    fetch(catalogUrl, { signal: controller.signal, cache: 'no-store' })
-      .then(res => { if (!res.ok) throw Error(); return res.json() })
+    authFetch(catalogUrl, { signal: controller.signal, cache: 'no-store' })
+      .then(res => {
+        if (res.status === 401 || res.status === 403) setDenied(true)
+        if (!res.ok) throw Error()
+        return res.json()
+      })
       .then(value => { if (!controller.signal.aborted) setCatalog(value) })
       .catch(() => { if (!controller.signal.aborted) setFailed(true) })
     return () => controller.abort()
   }, [attempt])
 
+  if (denied) return <Navigate replace to="/" />
   if (!catalog) return <Container className="py-20 text-center">
     <div role="status">{failed ? 'Каталог временно недоступен' : 'Загружаем приложения…'}</div>
     {failed && <button className="downloads-primary mt-5" onClick={() => { setFailed(false); setAttempt(a => a + 1) }}>Повторить</button>}

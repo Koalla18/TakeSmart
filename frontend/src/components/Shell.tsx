@@ -486,7 +486,6 @@ function MobileMenu({ isOpen, onClose }: { isOpen: boolean; onClose: () => void 
                 ...(preorderAvailable ? [{ to: '/preorder', label: 'Предзаказ новинок' }] : []),
                 { to: '/delivery', label: 'Доставка и оплата' },
                 { to: '/trade-in', label: 'Trade-in' },
-                { to: '/apps', label: 'Скачать приложения' },
                 { to: '/cart', label: 'Корзина' },
               ].map(item => (
                 <NavLink
@@ -815,7 +814,6 @@ export function Shell({ children }: PropsWithChildren) {
               )}
               <NavItem to="/delivery" label="Доставка" />
               <NavItem to="/trade-in" label="Trade-in" />
-              <NavItem to="/apps" label="Скачать приложения" className="whitespace-nowrap" />
               <NavItem to="/cart" label="Заявка" className="hidden 2xl:block" />
             </nav>
 
@@ -1008,7 +1006,6 @@ export function Shell({ children }: PropsWithChildren) {
                     { label: 'Гарантия', to: '/delivery#warranty' },
                     { label: 'Рассрочка', to: '/delivery#installment' },
                     { label: 'Trade-in', to: '/trade-in' },
-                    { label: 'Скачать приложения', to: '/apps' },
                     { label: 'Контакты', to: '/#contacts' },
                   ].map(item => (
                     <li key={item.to}>

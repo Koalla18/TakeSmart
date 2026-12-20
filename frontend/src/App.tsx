@@ -45,9 +45,8 @@ function ScrollToTop() {
  * (см. index.html).
  */
 const INTERNAL_ROUTE_PREFIXES = ['/admin', '/app', '/login', '/i/']
-// /app is the staff PWA, /apps is the public catalog.
 function isInternalRoute(path: string) {
-  return !/^\/apps\/?$/.test(path) && INTERNAL_ROUTE_PREFIXES.some(prefix => path.startsWith(prefix))
+  return INTERNAL_ROUTE_PREFIXES.some(prefix => path.startsWith(prefix))
 }
 
 /**
