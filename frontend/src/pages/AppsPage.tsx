@@ -43,6 +43,7 @@ function Selection({ catalog, cart, remove, clear, close, promo, onPromo }: {
   close: () => void
 }) {
   const ref = useRef<HTMLDialogElement>(null)
+  const closeButton = useRef<HTMLButtonElement>(null)
   const [copied, setCopied] = useState('')
   const [code, setCode] = useState('')
   const [busy, setBusy] = useState(false)
@@ -87,6 +88,7 @@ function Selection({ catalog, cart, remove, clear, close, promo, onPromo }: {
     const dialog = ref.current!
     const overflow = document.body.style.overflow
     dialog.showModal()
+    closeButton.current?.focus({ preventScroll: true })
     document.body.style.overflow = 'hidden'
     return () => {
       dialog.close()
@@ -108,7 +110,7 @@ function Selection({ catalog, cart, remove, clear, close, promo, onPromo }: {
         <header>
           <h2 id="downloads-list">Корзина</h2>
           <button className="cart-clear" onClick={clear}>Очистить</button>
-          <button onClick={close} aria-label="Закрыть корзину"><CloseIcon className="h-5 w-5" /></button>
+          <button ref={closeButton} onClick={close} aria-label="Закрыть корзину"><CloseIcon className="h-5 w-5" /></button>
         </header>
         <ul>
           {cart.packs.map(pack => (
