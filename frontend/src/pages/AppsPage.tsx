@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react'
-import { Navigate } from 'react-router-dom'
 import { useAuth } from '../lib/auth'
 import { authFetch } from '../lib/adminSession'
 import { BundleCover } from '../components/BundleCover'
@@ -37,7 +36,8 @@ function PhoneArtwork() {
   )
 }
 
-function Selection({ catalog, cart, remove, clear, close }: {
+function Selection({ catalog, cart, remove, clear, close, owner }: {
+  owner: boolean
   catalog: Catalog
   cart: Summary
   remove: (kind: keyof Choice, id: string) => void
@@ -99,8 +99,8 @@ function Selection({ catalog, cart, remove, clear, close }: {
             <strong className="text-xl">Итого {money(cart.total)}</strong>
             <button className="text-sm text-gray-600" onClick={clear}>Очистить</button>
           </div>
-          <PartnerPanel key={JSON.stringify([cart.packs.map(b => b.id), cart.singles.map(a => a.id)])}
-            selected={[...itemsIn(catalog, [...cart.included]), ...cart.singles]} />
+          {owner && <PartnerPanel key={JSON.stringify([cart.packs.map(b => b.id), cart.singles.map(a => a.id)])}
+            selected={[...itemsIn(catalog, [...cart.included]), ...cart.singles]} />}
           <p>В Telegram откроется готовый список. Отправьте его менеджеру TakeSmart, чтобы подтвердить наличие и получить ссылку на установку.</p>
           <a className="downloads-primary" href={inquiry.href} target="_blank" rel="noopener noreferrer">
             <TelegramIcon /> Продолжить в Telegram
@@ -116,12 +116,24 @@ function Selection({ catalog, cart, remove, clear, close }: {
 }
 
 export function AppsPage() {
-  const { isAuthenticated } = useAuth()
-  return isAuthenticated ? <Preview /> : <Navigate replace to="/" />
-}
-
-function Preview() {
-  const [denied, setDenied] = useState(false)
+  const { token } = useAuth()
+  const [verifiedToken, setVerifiedToken] = useState<string | null>(null)
+  useEffect(() => {
+    if (!token) return
+    const controller = new AbortController()
+    authFetch(catalogUrl + '/owner', { signal: controller.signal, cache: 'no-store' })
+      .then(res => res.ok ? res.json() : null)
+      .then(result => { if (result?.owner && !controller.signal.aborted) setVerifiedToken(token) })
+      .catch(() => { /* Owner tools are optional for shoppers. */ })
+    return () => controller.abort()
+  }, [token])
+  useEffect(() => {
+    const robots = document.createElement('meta')
+    robots.name = 'robots'
+    robots.content = 'noindex, nofollow'
+    document.head.appendChild(robots)
+    return () => robots.remove()
+  }, [])
   const [catalog, setCatalog] = useState<Catalog>()
   const [failed, setFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)
@@ -135,9 +147,8 @@ function Preview() {
   const guide = useRef<HTMLElement>(null)
   useEffect(() => {
     const controller = new AbortController()
-    authFetch(catalogUrl, { signal: controller.signal, cache: 'no-store' })
+    fetch(catalogUrl, { signal: controller.signal, cache: 'no-store', credentials: 'omit' })
       .then(res => {
-        if (res.status === 401 || res.status === 403) setDenied(true)
         if (!res.ok) throw Error()
         return res.json()
       })
@@ -146,7 +157,6 @@ function Preview() {
     return () => controller.abort()
   }, [attempt])
 
-  if (denied) return <Navigate replace to="/" />
   if (!catalog) return <Container className="py-20 text-center">
     <div role="status">{failed ? 'Каталог временно недоступен' : 'Загружаем приложения…'}</div>
     {failed && <button className="downloads-primary mt-5" onClick={() => { setFailed(false); setAttempt(a => a + 1) }}>Повторить</button>}
@@ -276,7 +286,7 @@ function Preview() {
             </button>
           </div>
         )}
-        {review && <Selection catalog={catalog} cart={cart} close={() => setReview(false)}
+        {review && <Selection owner={!!token && token === verifiedToken} catalog={catalog} cart={cart} close={() => setReview(false)}
           clear={() => { setSelected(emptyChoice); setReview(false) }} remove={remove} />}
       </Container>
     </div>
