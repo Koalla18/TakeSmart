@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert'
 import test from 'node:test'
 import { ADMIN_NAV, isAdminSection } from '../src/pages/admin/adminNav'
-import { draftMatches, emptyChoice, filterApps, money, prepareInquiry, summarize, toggleBundle, type Catalog } from '../src/lib/appDownloads'
+import { draftMatches, emptyChoice, filterApps, money, orderNumber, prepareInquiry, summarize, toggleBundle, type Catalog } from '../src/lib/appDownloads'
 
 const banks = { id: 'banks', app_ids: ['alpha', 'sber'], name: 'Банки', published: true, price: 800 }
 const other = { ...banks, id: 'other', app_ids: ['sber', 'vk'] }
@@ -74,4 +74,13 @@ test('Telegram and copy include the order number, never the reusable code', () =
   assert.equal(inquiry.text.split('Альфа-Банк').length, 2)
   const long = prepareInquiry({ ...receipt, lines: Array(92).fill(receipt.lines[0]) })
   assert.ok(long.href.length < 2000 && long.href.includes(receipt.number))
+})
+
+test('Order verification accepts a single reference or a full Telegram message', () => {
+  const { number } = receipt
+  assert.equal(orderNumber(prepareInquiry(receipt).text.replaceAll('\n', '')), number)
+  assert.equal(orderNumber('№ ' + number.toLowerCase()), number)
+  assert.equal(orderNumber(number), number)
+  assert.equal(orderNumber('№' + number + ' №' + number), '')
+  assert.equal(orderNumber('№' + number + 'A'), '')
 })

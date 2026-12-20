@@ -72,6 +72,13 @@ export type AppDraft = {
   lines: { name: string; apps: string[]; price: number }[]
 }
 
+export function orderNumber(value: string) {
+  const text = value.trim().toUpperCase()
+  if (/^[0-9A-F]{16}$/.test(text)) return text
+  const matches = [...text.matchAll(/№\s*([0-9A-F]{16})(?=\s|$|[.,·])/g)]
+  return matches.length === 1 ? matches[0][1] : ''
+}
+
 export function draftMatches(catalog: Catalog, cart: Summary, promo: PromoQuote | null, draft: AppDraft) {
   if (!/^[A-F0-9]{16}$/.test(draft.number) || draft.status !== 'unpaid'
     || draft.code !== (promo?.code ?? null) || draft.subtotal !== cart.total
@@ -92,7 +99,7 @@ export function draftMatches(catalog: Catalog, cart: Summary, promo: PromoQuote 
 export function prepareInquiry(draft: AppDraft) {
   const lines = draft.lines.map(line => (line.apps.length
     ? '«' + line.name + '» (' + line.apps.join(', ') + ')' : line.name) + ' — ' + money(line.price))
-  const title = 'Здравствуйте! Заказ приложений №' + draft.number
+  const title = 'Здравствуйте! Заказ приложений №' + draft.number + '.'
   const summary = [
     ...(draft.discount ? ['Скидка по промокоду −' + money(draft.discount)] : []),
     'Итого ' + money(draft.total) + '. Подтвердите, пожалуйста, доступность.',

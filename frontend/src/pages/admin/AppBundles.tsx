@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { catalogUrl, filterApps, iconUrl, itemsIn, money, toggleId, promoPattern, type AdminCatalog, type AppDraft, type Bundle, type Promotion } from '../../lib/appDownloads'
+import { catalogUrl, filterApps, iconUrl, itemsIn, money, toggleId, orderNumber, promoPattern, type AdminCatalog, type AppDraft, type Bundle, type Promotion } from '../../lib/appDownloads'
 import { BundleCover } from '../../components/BundleCover'
 import { designs, makeBanner } from '../../lib/bundleArtwork'
 import { PartnerPanel } from '../../components/PartnerPanel'
@@ -17,11 +17,11 @@ function CheckDraft({ authFetch }: { authFetch: AuthFetch }) {
   const [order, setOrder] = useState<AppDraft & { current: boolean }>()
   const [error, setError] = useState('')
   const [checking, setChecking] = useState(false)
-  const number = input.trim().replace(/^№\s*/, '').toUpperCase()
+  const number = orderNumber(input)
   async function check() {
     if (checking) return
     setOrder(undefined)
-    if (!/^[0-9A-F]{16}$/.test(number)) return setError('Вставьте 16 символов после знака № из сообщения клиента.')
+    if (!number) return setError('Вставьте 16 символов после знака № из сообщения клиента.')
     setChecking(true)
     setError('')
     try {
@@ -41,9 +41,9 @@ function CheckDraft({ authFetch }: { authFetch: AuthFetch }) {
     <h3 className="text-xl font-bold">Проверка заказа из Telegram</h3>
     <p className="mt-1 text-sm text-slate-300">Заказ хранится сутки. Сверьте состав и сумму здесь, а поступление денег проверьте отдельно.</p>
     <form onSubmit={e => { e.preventDefault(); void check() }} className="mt-4 flex flex-wrap gap-2">
-      <input className={field + ' min-w-0 flex-1 basis-52'} placeholder="Номер заказа из Telegram" aria-label="Номер заказа из Telegram"
-        disabled={checking} autoComplete="off" value={input} onChange={e => { setInput(e.target.value); setOrder(undefined); setError('') }} />
-      <button className={primary} disabled={checking || !number}>{checking ? 'Проверяем…' : 'Проверить заказ'}</button>
+      <input className={field + ' min-w-0 flex-1 basis-52'} placeholder="Номер или сообщение из Telegram" aria-label="Номер заказа из Telegram"
+        disabled={checking} autoComplete="off" value={input} onChange={e => { setInput(orderNumber(e.target.value) || e.target.value); setOrder(undefined); setError('') }} />
+      <button className={primary} disabled={checking || !input.trim()}>{checking ? 'Проверяем…' : 'Проверить заказ'}</button>
     </form>
     {error && <p role="alert" className="mt-3 text-sm text-red-300">{error}</p>}
     {order && <div className="mt-4 space-y-3 rounded-2xl bg-black/20 p-4" aria-live="polite">

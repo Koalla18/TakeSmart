@@ -44,12 +44,12 @@ function Selection({ catalog, cart, remove, clear, close, promo, onPromo }: {
 }) {
   const ref = useRef<HTMLDialogElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
-  const [copied, setCopied] = useState('')
+  const [copied, setCopied] = useState<{ number: string; text: string; manual: boolean }>()
   const [code, setCode] = useState('')
   const [busy, setBusy] = useState(false)
   const [issue, setIssue] = useState('')
   function drop(kind: keyof Choice, id: string) {
-    setCopied('')
+    setCopied(undefined)
     setIssue('')
     if (promo) setCode(promo.code)
     remove(kind, id)
@@ -74,7 +74,7 @@ function Selection({ catalog, cart, remove, clear, close, promo, onPromo }: {
       if (!res.ok || result.code !== code.trim().toUpperCase() || !Number.isSafeInteger(result.discount)
         || result.discount <= 0 || result.total < 0 || result.total !== cart.total - result.discount) throw Error()
       if (ref.current?.open) {
-        setCopied('')
+        setCopied(undefined)
         onPromo(result)
       }
     } catch {
@@ -97,6 +97,7 @@ function Selection({ catalog, cart, remove, clear, close, promo, onPromo }: {
   }, [])
   async function checkout(action: 'telegram' | 'copy') {
     if (busy) return
+    setCopied(undefined)
     if (!promo && code.trim()) return setIssue('Примените промокод или очистите поле.')
     setBusy(true)
     setIssue('')
@@ -129,9 +130,9 @@ function Selection({ catalog, cart, remove, clear, close, promo, onPromo }: {
       } else {
         try {
           await navigator.clipboard.writeText(inquiry.text)
-          setCopied('done')
+          setCopied({ number: draft.number, text: inquiry.text, manual: false })
         } catch {
-          setCopied(inquiry.text)
+          setCopied({ number: draft.number, text: inquiry.text, manual: true })
         }
       }
     } catch {
@@ -172,10 +173,10 @@ function Selection({ catalog, cart, remove, clear, close, promo, onPromo }: {
         <footer>
           {promo ? <div className="cart-applied" role="status">
             <CheckIcon className="h-5 w-5 shrink-0" /><strong>{promo.code}</strong>
-            <button disabled={busy} onClick={() => { setIssue(''); onPromo(null); setCode(''); setCopied('') }}>Убрать</button>
+            <button disabled={busy} onClick={() => { setIssue(''); onPromo(null); setCode(''); setCopied(undefined) }}>Убрать</button>
           </div> : <form className="cart-code" onSubmit={e => { e.preventDefault(); void apply() }}>
             <input aria-label="Промокод" placeholder="Промокод" autoComplete="off" spellCheck={false}
-              value={code} disabled={busy} maxLength={32} onChange={e => { setCode(e.target.value); setIssue(''); setCopied('') }} />
+              value={code} disabled={busy} maxLength={32} onChange={e => { setCode(e.target.value); setIssue(''); setCopied(undefined) }} />
             <button type="submit" disabled={!code.trim() || busy}>{busy ? 'Проверяем…' : 'Применить'}</button>
           </form>}
           {issue && <div role="alert" className="mt-2 text-sm text-red-700">{issue}</div>}
@@ -189,9 +190,12 @@ function Selection({ catalog, cart, remove, clear, close, promo, onPromo }: {
             <TelegramIcon /> {busy ? 'Проверяем заказ…' : 'Продолжить в Telegram'}
           </button>
           <button className="downloads-copy" disabled={busy} onClick={() => checkout('copy')} aria-live="polite">
-            {copied === 'done' ? 'Заказ скопирован' : 'Скопировать заказ'}
+            {copied && !copied.manual ? 'Заказ скопирован' : 'Скопировать заказ'}
           </button>
-          {copied && copied !== 'done' && <textarea aria-label="Скопируйте заказ вручную" readOnly value={copied} onFocus={e => e.target.select()} />}
+          {copied && <details className="pb-3 text-center text-sm" open={copied.manual}>
+            <summary className="cursor-pointer">Заказ №<b className="select-all">{copied.number}</b> · Показать текст</summary>
+            <textarea className="mt-2" rows={5} aria-label="Скопируйте заказ вручную" readOnly value={copied.text} onFocus={e => e.target.select()} />
+          </details>}
         </footer>
       </div>
     </dialog>
