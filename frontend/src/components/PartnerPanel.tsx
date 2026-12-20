@@ -50,12 +50,15 @@ export function PartnerPanel({ selected }: { selected?: DownloadApp[] }) {
   async function load() {
     setData(undefined)
     setMapping([])
-    const [offers, balance] = await Promise.all([
+    const [offers, balance] = await Promise.allSettled([
       request<Pick<Partner, 'apps' | 'price'>>('apps'),
       request<Pick<Partner, 'balance' | 'can_issue'>>('balance'),
     ])
-    setData({ ...offers, ...balance })
-    setMapping((selected || []).map(app => exactMatch(app, offers.apps)))
+    if (offers.status === 'rejected') throw offers.reason
+    const credit = balance.status === 'fulfilled' ? balance.value : { balance: null, can_issue: null }
+    setData({ ...offers.value, ...credit })
+    setMapping((selected || []).map(app => exactMatch(app, offers.value.apps)))
+    if (balance.status === 'rejected') throw balance.reason
   }
 
   async function issue() {
@@ -134,7 +137,7 @@ export function PartnerPanel({ selected }: { selected?: DownloadApp[] }) {
             {mapping.some(name => !name) && <div>У партнёра нет точного совпадения. Проверьте название или уберите приложение из корзины.</div>}
             {mapping.every(Boolean) && !valid && <div>Выберите разные приложения для каждой позиции.</div>}
             {insufficient && <div>На этот заказ не хватает аванса AppDostup.</div>}
-            <button className={button} disabled={!valid || insufficient || !client.trim() || data.can_issue !== true}
+            <button className={button} disabled={!valid || data.balance == null || insufficient || !client.trim() || data.can_issue !== true}
               onClick={() => run(issue)}>{pending ? 'Повторить с тем же ключом' : 'Выдать ссылки с аванса'}</button>
           </>)}
       </>}
