@@ -1,5 +1,8 @@
 import { useEffect, useState } from 'react'
 import { catalogUrl, filterApps, iconUrl, itemsIn, money, toggleId, type AdminCatalog, type Bundle } from '../../lib/appDownloads'
+import { BundleCover } from '../../components/BundleCover'
+import { designs, makeBanner } from '../../lib/bundleArtwork'
+import { PartnerPanel } from '../../components/PartnerPanel'
 import { CheckIcon, PlusIcon } from '../../components/ui/Icons'
 
 type AuthFetch = (url: string, init?: RequestInit) => Promise<Response>
@@ -13,6 +16,7 @@ export function AppBundles({ authFetch }: { authFetch: AuthFetch }) {
   const [data, setData] = useState<AdminCatalog>()
   const [draft, setDraft] = useState<Bundle>()
   const [query, setQuery] = useState('')
+  const [processing, setProcessing] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [attempt, setAttempt] = useState(0)
@@ -73,6 +77,11 @@ export function AppBundles({ authFetch }: { authFetch: AuthFetch }) {
         })}><PlusIcon /> Создать набор</button>
       </div>
       {warning}
+      <section className={panel}>
+        <h3 className="mb-2 text-lg font-bold">AppDostup</h3>
+        {data.partner_configured ? <PartnerPanel /> :
+          <p className="text-sm text-slate-300">Ключ пока не настроен. Добавьте APPDOSTUP_API_KEY в переменные окружения бэкенда на Timeweb и перезапустите сервис.</p>}
+      </section>
       {!data.bundles.length && <div className={panel + ' py-12 text-center'}>
         <h3 className="text-xl font-bold">Наборов пока нет</h3>
         <p className="mt-2 text-slate-400">Сейчас каждое приложение стоит {money(data.unit_price)}. Объедините два или больше и задайте спеццену.</p>
@@ -80,6 +89,7 @@ export function AppBundles({ authFetch }: { authFetch: AuthFetch }) {
       {data.bundles.map(bundle => {
         const apps = itemsIn(data, bundle.app_ids)
         return <section className={panel} key={bundle.id}>
+          <div className="mb-4 max-w-sm"><BundleCover pack={bundle} /></div>
           <div className="flex flex-wrap items-center gap-3">
             <h3 className="break-all text-xl font-bold">{bundle.name}</h3>
             <span className={bundle.published ? 'text-emerald-300' : 'text-slate-400'}>{bundle.published ? 'На сайте' : 'Черновик'}</span>
@@ -105,7 +115,7 @@ export function AppBundles({ authFetch }: { authFetch: AuthFetch }) {
   const matches = filterApps(data.apps, 'Все', query)
   const toggle = (id: string) => setDraft({ ...draft, app_ids: toggleId(draft.app_ids, id) })
   return (
-    <fieldset disabled={saving} className="grid min-w-0 items-start gap-4 text-white lg:grid-cols-2">
+    <fieldset disabled={saving || processing} className="grid min-w-0 items-start gap-4 text-white lg:grid-cols-2">
       <section className={panel}>
         <h3 className="mb-3 text-lg font-bold">1. Выберите приложения</h3>
         <input type="search" aria-label="Поиск приложений" placeholder="Сбер, Альфа, Тинькофф…" className={field}
@@ -128,6 +138,30 @@ export function AppBundles({ authFetch }: { authFetch: AuthFetch }) {
           <input className={field + ' mt-2'} maxLength={64} placeholder="Например, Банки на каждый день"
             value={draft.name} onChange={e => setDraft({ ...draft, name: e.target.value })} />
         </label>
+        <div className="space-y-3">
+          <h4 className="text-sm font-semibold">Обложка набора</h4>
+          <BundleCover pack={draft} />
+          <div className="flex flex-wrap gap-2">
+            {(Object.keys(designs) as Array<keyof typeof designs>).map(key =>
+              <button key={key} className="rounded-xl px-3 py-2 text-sm font-semibold text-gray-950 aria-pressed:ring-2 aria-pressed:ring-white"
+                aria-pressed={!draft.banner && (draft.theme || 'gold') === key} style={{ background: designs[key].background }}
+                onClick={() => setDraft({ ...draft, theme: key, banner: null })}>{designs[key].name}</button>)}
+          </div>
+          <label className="inline-block cursor-pointer rounded-xl bg-white/10 px-4 py-2 text-sm focus-within:ring-2">
+            {processing ? 'Готовим обложку…' : draft.banner ? 'Заменить баннер' : 'Загрузить свой баннер'}
+            <input type="file" accept="image/jpeg,image/png,image/webp" className="sr-only" onChange={async e => {
+              const file = e.target.files?.[0]
+              e.target.value = ''
+              if (!file) return
+              setProcessing(true)
+              setError('')
+              try { setDraft({ ...draft, banner: await makeBanner(file) }) }
+              catch { setError('Не удалось открыть изображение. Выберите JPG, PNG или WebP до 12 МБ.') }
+              finally { setProcessing(false) }
+            }} />
+          </label>
+          <p className="text-xs text-slate-400">960 × 400 пикселей. Кадрируем по центру. Выберите цвет, чтобы вернуться к обложке с иконками.</p>
+        </div>
         <div className="flex flex-wrap gap-2">
           {selected.map(app => <button key={app.id} className="rounded-lg bg-white/10 px-3 py-2 text-sm"
             aria-label={'Убрать ' + app.name} onClick={() => toggle(app.id)}>{app.name} ×</button>)}

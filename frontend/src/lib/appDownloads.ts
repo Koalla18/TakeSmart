@@ -1,9 +1,9 @@
 import { API_BASE_URL } from './config'
 
 export type DownloadApp = { id: string; name: string; category: string; aliases: string }
-export type Bundle = { id: string; name: string; app_ids: string[]; price: number; published: boolean }
+export type Bundle = { id: string; name: string; app_ids: string[]; price: number; published: boolean; theme?: 'gold' | 'ocean' | 'lilac'; banner?: string | null }
 export type Catalog = { apps: DownloadApp[]; bundles: Bundle[]; unit_price: number }
-export type AdminCatalog = Catalog & { revision: number }
+export type AdminCatalog = Catalog & { revision: number; partner_configured: boolean }
 export const catalogUrl = API_BASE_URL + '/api/settings/app-bundles'
 export const iconUrl = (id: string) => '/app-icons/appdostup/' + encodeURIComponent(id) + '.png'
 export const money = (price: number) => price.toLocaleString('ru-RU') + '\u00a0₽'

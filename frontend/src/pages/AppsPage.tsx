@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { Navigate } from 'react-router-dom'
 import { useAuth } from '../lib/auth'
 import { authFetch } from '../lib/adminSession'
+import { BundleCover } from '../components/BundleCover'
+import { PartnerPanel } from '../components/PartnerPanel'
 import { Container } from '../components/ui/Layout'
 import {
   ArrowRightIcon, CheckIcon, ChevronDownIcon, CloseIcon, GridIcon,
@@ -97,6 +99,8 @@ function Selection({ catalog, cart, remove, clear, close }: {
             <strong className="text-xl">Итого {money(cart.total)}</strong>
             <button className="text-sm text-gray-600" onClick={clear}>Очистить</button>
           </div>
+          <PartnerPanel key={JSON.stringify([cart.packs.map(b => b.id), cart.singles.map(a => a.id)])}
+            selected={[...itemsIn(catalog, [...cart.included]), ...cart.singles]} />
           <p>В Telegram откроется готовый список. Отправьте его менеджеру TakeSmart, чтобы подтвердить наличие и получить ссылку на установку.</p>
           <a className="downloads-primary" href={inquiry.href} target="_blank" rel="noopener noreferrer">
             <TelegramIcon /> Продолжить в Telegram
@@ -179,10 +183,7 @@ function Preview() {
               const conflict = !active && pack.app_ids.some(id => cart.included.has(id))
               const apps = itemsIn(catalog, pack.app_ids)
               return <article className="downloads-pack" key={pack.id}>
-                <div className="flex flex-wrap items-center gap-2">
-                  {apps.slice(0, 5).map(app => <img key={app.id} alt="" src={iconUrl(app.id)} width="46" height="46" className="rounded-xl" />)}
-                  {apps.length > 5 && <span>+{apps.length - 5}</span>}
-                </div>
+                <BundleCover pack={pack} />
                 <h3 className="mt-4 break-words text-xl font-bold">{pack.name}</h3>
                 <p className="mb-5 mt-1 text-sm text-gray-300">{apps.map(app => app.name).join(', ')}</p>
                 <div className="mt-auto flex flex-wrap items-center justify-between gap-2">
