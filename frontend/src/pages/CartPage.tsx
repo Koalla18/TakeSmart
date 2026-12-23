@@ -93,7 +93,7 @@ const PAYMENT_METHODS = [
 const DELIVERY_METHODS = [
   { id: 'pickup', label: 'Самовывоз', icon: '🏪', desc: 'Бесплатно', price: 0 },
   { id: 'courier', label: 'Курьер', icon: '🚗', desc: 'По Москве', price: 1000 },
-  { id: 'post', label: 'Почта', icon: '📦', desc: 'По России', price: 800 },
+  { id: 'post', label: 'Почта', icon: '📦', desc: 'По России', price: 1000 },
 ]
 
 const STORE_ADDRESS = 'г. Москва, ул. Барклая, д. 10, ТЦ «Багратионовский», павильон А60'
@@ -426,7 +426,7 @@ export function CartPage() {
               <div className="mb-4 rounded-xl bg-yellow-50 px-6 py-3 text-center">
                 <span className="text-sm text-gray-500">Номер заказа</span>
                 <div className="text-2xl font-bold text-yellow-600">{orderNumber}</div>
-                {savedTotal !== null && <div className="mt-1 text-sm text-gray-700">К оплате {formatPrice(savedTotal)}</div>}
+                {savedTotal !== null && <div className="mt-1 text-sm text-gray-700">{deliveryMethod === 'pickup' ? 'К оплате' : 'Предварительно'} {formatPrice(savedTotal)}</div>}
               </div>
             )}
             {orderGift && (
@@ -653,7 +653,7 @@ export function CartPage() {
                         <span className="font-semibold">{method.label}</span>
                         <span className="text-sm text-gray-500">{method.desc}</span>
                         <span className="font-medium text-yellow-600">
-                          {deliveryPriceFor(method.id) === 0 ? 'Бесплатно' : `+${formatPrice(deliveryPriceFor(method.id))}`}
+                          {deliveryPriceFor(method.id) === 0 ? 'Бесплатно' : `от ${formatPrice(deliveryPriceFor(method.id))}`}
                         </span>
                         {deliveryMethod === method.id && (
                           <span className="absolute right-2 top-2 text-yellow-500">✓</span>
@@ -663,6 +663,11 @@ export function CartPage() {
                   })}
                 </div>
                 
+                <p className="mt-4 text-sm text-gray-600">
+                  Стоимость доставки — от {formatPrice(Math.min(deliveryPriceFor('courier'), deliveryPriceFor('post')))}.
+                  Точную стоимость и условия доставки с вами согласует менеджер при подтверждении заказа.
+                </p>
+
                 {/* Самовывоз — показываем адрес */}
                 {deliveryMethod === 'pickup' && (
                   <div className="mt-6 rounded-xl bg-gray-50 p-4">
@@ -881,11 +886,11 @@ export function CartPage() {
                   )}
                   <div className="flex justify-between">
                     <span className="text-gray-500">Доставка</span>
-                    <span>{deliveryPrice === 0 ? 'Бесплатно' : formatPrice(deliveryPrice)}</span>
+                    <span>{deliveryPrice === 0 ? 'Бесплатно' : `от ${formatPrice(deliveryPrice)}`}</span>
                   </div>
                   <div className="border-t pt-3">
                     <div className="flex justify-between text-lg font-bold">
-                      <span>К оплате</span>
+                      <span>{deliveryMethod === 'pickup' ? 'К оплате' : 'Предварительно'}</span>
                       <span className="text-yellow-600">{formatPrice(total)}</span>
                     </div>
                   </div>
@@ -942,7 +947,7 @@ export function CartPage() {
           <div className="fixed bottom-0 left-0 right-0 z-20 border-t border-gray-200 bg-white/95 px-4 py-3 shadow-2xl shadow-gray-900/10 backdrop-blur-sm lg:hidden">
             <div className="flex items-center gap-3">
               <div className="min-w-0 flex-1">
-                <div className="truncate text-xs text-gray-500">К оплате</div>
+                <div className="truncate text-xs text-gray-500">{deliveryMethod === 'pickup' ? 'К оплате' : 'Предварительно'}</div>
                 <div className="text-lg font-bold text-yellow-600">{formatPrice(total)}</div>
                 {surcharge > 0 && (
                   <div className="text-xs text-orange-600">Надбавка +{formatPrice(surcharge)} — {PAYMENT_METHODS.find(p => p.id === paymentMethod)?.label}</div>
