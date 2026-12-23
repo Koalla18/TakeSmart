@@ -38,7 +38,7 @@ logger = get_logger(__name__)
 
 router = APIRouter(prefix="/orders", tags=["Orders"])
 CARD_MARKUP_PERCENT = 16
-DELIVERY_PRICES = {"pickup": 0, "courier": 1000, "post": 800}
+DELIVERY_PRICES = {"pickup": 0, "courier": 1000, "post": 1000}
 _LEGACY_PAYMENT = {"Наличными": "cash", "Картой": "card", "QR-код в магазине": "qr"}
 _LEGACY_DELIVERY = {"Самовывоз": "pickup", "Курьер": "courier", "Почта": "post"}
 _LEGACY_CART_NOTE = re.compile(
